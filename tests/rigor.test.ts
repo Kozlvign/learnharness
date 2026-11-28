@@ -18,7 +18,9 @@ after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const { teachTagProblems, askPurposeProblems, TEACH_INTENTS, teachQuizInputObject, teachExplainInputObject } = await import("../src/core/question-core.ts");
 const { quizMechanics, createTeacherTools, createProberTools, teachQuizToolFor, teachExplainToolFor, probeExplainTool, askUserQuestionTool, explainExampleBody, teachExampleTags } = await import("../src/agent/tools.ts");
-const { CONVERSATION_TOOL_NAMES } = await import("../src/agent/teacher-agent.ts");
+const { CONVERSATION_TOOL_NAMES, composeInstructions } = await import("../src/agent/teacher-agent.ts");
+const { composeSideChatInstructions } = await import("../src/agent/side-chat.ts");
+const { buildSubagentSteer } = await import("../src/core/contracts.ts");
 const { composeQuizMechanics } = await import("../components/settings/agent-section.tsx");
 const { sessionResumeFor, formatResumeGap, SESSION_RESUME_GAP_MS, needsContinuation, endsInDismissal, toLlmMessages } = await import("../src/core/native-messages.ts");
 const { inputAppends } = await import("../src/core/input-events.ts");
@@ -843,6 +845,84 @@ describe("the teaching audit", () => {
 		assert.equal(report.tagCoverage, 0);
 		assert.deepEqual(report.flags.map((f) => f.rule), ["C7"]);
 		assert.match(renderAuditMarkdown(report, { ...record, messages: untagged }), /sem dado/);
+	});
+
+	it("verbal anchoring (V1–V4): composes across all conversation agents, updates job steers, and audits anchored vs unanchored visuals", () => {
+		for (const kind of ["teacher", "prober", "practice"] as const) {
+			const composed = composeInstructions(kind);
+			assert.match(composed, /## Verbal anchoring/, `${kind} composes verbal anchoring`);
+			assert.match(composed, /\(V1\)/);
+			assert.match(composed, /\(V4\)/);
+		}
+		assert.match(composeSideChatInstructions(), /## Verbal anchoring/);
+
+		const demoSteer = buildSubagentSteer({ id: "j_demo", kind: "demo", toolCallId: "cd" }, { title: "Oscillator", html: "<html></html>", tested: true, notes: "Slider: damping." });
+		const visualSteer = buildSubagentSteer({ id: "j_vis", kind: "visual", toolCallId: "cv" }, { svg: "<svg/>", notes: "Blue curve f(x)." });
+		const annotatedSteer = buildSubagentSteer({ id: "j_ann", kind: "visual", toolCallId: "ca" }, { svg: "<svg/>", notes: "Arrow 1 at R1.", image: { path: "circuit.png", snapshotId: "s1" } });
+		const failedSteer = buildSubagentSteer({ id: "j_fail", kind: "visual", toolCallId: "cf" }, { svg: "", notes: "FAILED: bad" });
+		const tailPendingSteer = buildSubagentSteer({ id: "j_tail", kind: "visual", toolCallId: "ct" }, { svg: "<svg/>", notes: "Tail figure." });
+		assert.match(demoSteer.content, /verbal anchoring/i);
+		assert.match(visualSteer.content, /Anchor it verbally/i);
+		assert.match(annotatedSteer.content, /Anchor it verbally/i);
+
+		const showOkCall = assistant("sh_ok", T0 + 3000, [{ id: "si1", name: "show_image", args: { path: "board.png" } }], "Observe primeiro o bloco A à esquerda.");
+		const showOkRes = { id: "r_si1", role: "toolResult", toolCallId: "si1", toolName: "show_image", content: [{ type: "text", text: "Shown" }], isError: false, timestamp: T0 + 3001 } as unknown as LhMessage;
+		const showBareCall = assistant("sh_bare", T0 + 4000, [{ id: "si2", name: "show_image", args: { path: "bare.png" } }], "");
+		const showBareRes = { id: "r_si2", role: "toolResult", toolCallId: "si2", toolName: "show_image", content: [{ type: "text", text: "Shown" }], isError: false, timestamp: T0 + 4001 } as unknown as LhMessage;
+		const showErrCall = assistant("sh_err", T0 + 4500, [{ id: "si3", name: "show_image", args: { path: "missing.png" } }], "");
+		const showErrRes = { id: "r_si3", role: "toolResult", toolCallId: "si3", toolName: "show_image", content: [{ type: "text", text: "Error" }], isError: true, timestamp: T0 + 4501 } as unknown as LhMessage;
+		const anchoredMermaid = assistant("m_ok", T0 + 5000, [], "Observe primeiro A, que leva a B:\n\n```mermaid\ngraph LR\nA-->B\n```", "stop");
+		const bareMermaid = assistant("m_bare", T0 + 6000, [], "```mermaid\ngraph LR\nX-->Y\n```", "stop");
+
+		const visMessages: LhMessage[] = [
+			handoff,
+			demoSteer as unknown as LhMessage,
+			assistant("a_demo", T0 + 1000, [], "1. Olhe o eixo horizontal. 2. Mova o slider damping.", "stop"),
+			user("u1", T0 + 1500, "Entendi"),
+			visualSteer as unknown as LhMessage,
+			assistant("a_vis_bare", T0 + 2000, [{ id: "qv1", name: "quiz", args: quiz({ intent: "step", rung: 2 }) }], ""),
+			answer("qv1", "quiz", T0 + 2100, { correct: true, confidence: 80 }),
+			annotatedSteer as unknown as LhMessage,
+			assistant("a_ann", T0 + 2500, [], "A seta 1 aponta para R1.", "stop"),
+			failedSteer as unknown as LhMessage,
+			user("u2", T0 + 2900, "Mostre as imagens"),
+			showOkCall,
+			showOkRes,
+			user("u3", T0 + 3500, "Outra"),
+			showBareCall,
+			showBareRes,
+			user("u4", T0 + 4200, "Mais uma"),
+			showErrCall,
+			showErrRes,
+			user("u5", T0 + 4800, "Diagramas"),
+			anchoredMermaid,
+			user("u6", T0 + 5500, "Outro diagrama"),
+			bareMermaid,
+			tailPendingSteer as unknown as LhMessage,
+		];
+
+		const visRecord = { id: "vis_audit", title: "Visual anchoring audit", messages: visMessages };
+		const visReport = auditChat(visRecord);
+		assert.deepEqual(
+			visReport.visuals.map((v) => [v.kind, v.anchored]),
+			[
+				["demo", "yes"],
+				["visual", "no"],
+				["annotated-image", "yes"],
+				["show-image", "yes"],
+				["show-image", "no"],
+				["mermaid", "yes"],
+				["mermaid", "no"],
+				["visual", "pending"],
+			],
+		);
+		const v1Flags = visReport.flags.filter((f) => f.rule === "V1");
+		assert.equal(v1Flags.length, 3, "flags only the three unanchored visuals (ignores anchored, failed, errored, and tail pending)");
+		const md = renderAuditMarkdown(visReport, visRecord);
+		assert.match(md, /## Ancoragem visual \(V1–V4\)/);
+		assert.match(md, /Demo interativa: 1/);
+		assert.match(md, /pendente/);
+		assert.match(md, /\*\*não\*\*/);
 	});
 });
 

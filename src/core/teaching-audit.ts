@@ -92,6 +92,19 @@ export interface AuditPlanChange {
 	removed: string[];
 }
 
+export type AuditVisualKind = "demo" | "visual" | "annotated-image" | "show-image" | "mermaid";
+
+export interface AuditVisual {
+	/** Message index where the visual was delivered or emitted. */
+	index: number;
+	kind: AuditVisualKind;
+	/** Short title, path, or summary of the visual. */
+	label: string;
+	/** Whether accompanying user-facing prose anchored the visual.
+	 *  "pending" = steer delivered at the tail with no assistant reply yet. */
+	anchored: "yes" | "no" | "pending";
+}
+
 export interface AuditReport {
 	id: string;
 	title: string;
@@ -106,12 +119,92 @@ export interface AuditReport {
 	nodeTitles: Record<string, string>;
 	ankiCards: Record<string, number>;
 	coursesCreated: { index: number; title: string; ok: boolean }[];
+	visuals: AuditVisual[];
 	/** Share of teach questions carrying an intent tag (0–1). */
 	tagCoverage: number;
 }
 
 const QUESTION_TOOL_NAMES = new Set(["quiz", "explain", "probe", "recall", "ask_user_question"]);
 const CONFIDENT = 70;
+const MERMAID_BLOCK_RE = /```mermaid\b[^\n]*\n[\s\S]*?```/gi;
+
+function countMermaidBlocks(text: string): number {
+	return text.match(MERMAID_BLOCK_RE)?.length ?? 0;
+}
+
+function proseOutsideMermaid(text: string): string {
+	return text.replace(MERMAID_BLOCK_RE, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Whether the assistant turn containing `index` carries user-facing prose outside Mermaid blocks. */
+function turnHasProseOutsideMermaid(
+	messages: readonly LhMessage[],
+	index: number,
+	failedOutputs: ReadonlySet<string>,
+): boolean {
+	const hasProse = (m: LhMessage) =>
+		m.role === "assistant" && proseOutsideMermaid(userFacingTextOf((m as Assistant).content, failedOutputs).join(" ")).length > 0;
+	if (hasProse(messages[index]!)) return true;
+	for (let j = index - 1; j >= 0; j--) {
+		const msg = messages[j]!;
+		if (msg.role === "user") break;
+		if (msg.role === "custom") {
+			if (msg.customType === "plan-block") continue;
+			break;
+		}
+		if (msg.role === "toolResult") {
+			if (QUESTION_TOOL_NAMES.has(msg.toolName)) break;
+			continue;
+		}
+		if (msg.role === "assistant") {
+			if ((msg as Assistant).stopReason === "stop") break;
+			if (hasProse(msg)) return true;
+		}
+	}
+	if ((messages[index] as Assistant).stopReason !== "stop") {
+		for (let j = index + 1; j < messages.length; j++) {
+			const msg = messages[j]!;
+			if (msg.role === "user") break;
+			if (msg.role === "custom") {
+				if (msg.customType === "plan-block") continue;
+				break;
+			}
+			if (msg.role === "toolResult") {
+				if (QUESTION_TOOL_NAMES.has(msg.toolName)) break;
+				continue;
+			}
+			if (msg.role === "assistant") {
+				if (hasProse(msg)) return true;
+				if ((msg as Assistant).stopReason === "stop") break;
+			}
+		}
+	}
+	return false;
+}
+
+/** Whether a delivered visual/demo steer at `index` is followed by assistant prose before the next learner input. */
+function steerAnchoringStatus(
+	messages: readonly LhMessage[],
+	index: number,
+	failedOutputs: ReadonlySet<string>,
+): "yes" | "no" | "pending" {
+	let sawAssistant = false;
+	for (let j = index + 1; j < messages.length; j++) {
+		const msg = messages[j]!;
+		if (msg.role === "user") return "no";
+		if (msg.role === "toolResult" && QUESTION_TOOL_NAMES.has(msg.toolName)) return "no";
+		if (msg.role === "custom") {
+			if (msg.customType === "session-resume" || msg.customType === "practice-thinking") return "no";
+			continue;
+		}
+		if (msg.role === "assistant") {
+			sawAssistant = true;
+			const prose = proseOutsideMermaid(userFacingTextOf((msg as Assistant).content, failedOutputs).join(" "));
+			if (prose.length > 0) return "yes";
+		}
+	}
+	return sawAssistant ? "no" : "pending";
+}
 
 const AUDIT_QUESTION_HEAL_SCHEMA = {
 	properties: {
@@ -232,18 +325,57 @@ export function auditChat(record: AuditRecord): AuditReport {
 	const nodeTitles: Record<string, string> = {};
 	const ankiCards: Record<string, number> = {};
 	const coursesCreated: AuditReport["coursesCreated"] = [];
+	const visuals: AuditVisual[] = [];
 	let previousPlan: Set<string> | null = null;
 	let teachStart = Number.POSITIVE_INFINITY;
 	let firstTeachQuestionIndex = Number.POSITIVE_INFINITY;
 	messages.forEach((m, index) => {
 		if (m.role === "custom" && m.customType === "probe-handoff" && teachStart === Number.POSITIVE_INFINITY) teachStart = index;
+		if (m.role === "custom" && m.customType === "subagent-steer") {
+			const details = (m.details ?? null) as { kind?: unknown; result?: Record<string, unknown> } | null;
+			if (details?.kind === "demo" && typeof details.result?.html === "string" && details.result.html.length > 0) {
+				visuals.push({
+					index,
+					kind: "demo",
+					label: str(details.result.title) ?? "demo interativa",
+					anchored: steerAnchoringStatus(messages, index, failedOutputs),
+				});
+			} else if (details?.kind === "visual" && typeof details.result?.svg === "string" && details.result.svg.length > 0) {
+				const img = details.result.image && typeof details.result.image === "object" ? (details.result.image as { path?: unknown }) : null;
+				visuals.push({
+					index,
+					kind: img ? "annotated-image" : "visual",
+					label: img ? (str(img.path) ?? "imagem anotada") : clip(str(details.result.notes) ?? "figura SVG", 80),
+					anchored: steerAnchoringStatus(messages, index, failedOutputs),
+				});
+			}
+			return;
+		}
 		if (m.role !== "assistant") return;
 		const a = m as Assistant;
 		if (a.provider && a.model) models.add(`${a.provider}:${a.model}`);
+		const spokenText = userFacingTextOf(a.content, failedOutputs).join("\n");
+		const mermaidCount = countMermaidBlocks(spokenText);
+		if (mermaidCount > 0) {
+			visuals.push({
+				index,
+				kind: "mermaid",
+				label: mermaidCount > 1 ? `${mermaidCount} diagramas Mermaid` : "diagrama Mermaid",
+				anchored: turnHasProseOutsideMermaid(messages, index, failedOutputs) ? "yes" : "no",
+			});
+		}
 		for (const block of a.content) {
 			if (block.type !== "toolCall") continue;
 			const rawArgs = (block.arguments ?? {}) as Record<string, unknown>;
 			const result = results.get(block.id);
+			if (block.name === "show_image" && result && !result.message.isError) {
+				visuals.push({
+					index,
+					kind: "show-image",
+					label: str(rawArgs.path) ?? "imagem",
+					anchored: turnHasProseOutsideMermaid(messages, index, failedOutputs) ? "yes" : "no",
+				});
+			}
 			if (block.name === "plan_init" && result && !result.message.isError) {
 				const nodes = planNodesFromResult(result.message.details, String(rawArgs.mermaid ?? ""));
 				for (const [id, title] of nodes) nodeTitles[id] = title;
@@ -421,6 +553,19 @@ export function auditChat(record: AuditRecord): AuditReport {
 		flags.push({ rule: "C7", index, message: `Turno de ensino terminou sem pergunta: “${clip(text, 140)}”. Conferir na transcrição: um balanço após o aluno pedir para parar é uma exceção legítima.` });
 	});
 
+	// V1 — every delivered visual/demo/shown image/inline Mermaid diagram is
+	// accompanied by verbal-anchoring prose (review lead; quality of V1–V4 is
+	// checked in the transcript).
+	for (const v of visuals) {
+		if (v.anchored === "no") {
+			flags.push({
+				rule: "V1",
+				index: v.index,
+				message: `${VISUAL_LABELS[v.kind]} (${clip(v.label, 80)}) sem prosa de ancoragem acompanhando; conferir na transcrição.`,
+			});
+		}
+	}
+
 	return {
 		id: record.id,
 		title: record.title,
@@ -435,6 +580,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 		nodeTitles,
 		ankiCards,
 		coursesCreated,
+		visuals,
 		tagCoverage,
 	};
 }
@@ -502,6 +648,14 @@ const INTENT_LABELS: Record<string, string> = {
 	exam: "prova",
 	exercise: "exercício",
 	detour: "desvio",
+};
+
+const VISUAL_LABELS: Record<AuditVisualKind, string> = {
+	demo: "Demo interativa",
+	visual: "Figura SVG",
+	"annotated-image": "Imagem anotada",
+	"show-image": "Imagem exibida",
+	mermaid: "Diagrama Mermaid",
 };
 
 function row(cells: (string | number)[]): string {
@@ -641,6 +795,21 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 	L.push("## Anki (K1)", "");
 	const cards = Object.entries(report.ankiCards);
 	L.push(cards.length ? cards.map(([reason, n]) => `- ${reason}: ${n}`).join("\n") : "Nenhum card criado pelo tutor.");
+	L.push("");
+
+	L.push("## Ancoragem visual (V1–V4)", "");
+	if (report.visuals.length === 0) L.push("Nenhum visual, demo, imagem exibida ou diagrama Mermaid na sessão.");
+	else {
+		const counts = new Map<AuditVisualKind, number>();
+		for (const v of report.visuals) counts.set(v.kind, (counts.get(v.kind) ?? 0) + 1);
+		L.push(`- Total: ${report.visuals.length} (${[...counts.entries()].map(([k, n]) => `${VISUAL_LABELS[k]}: ${n}`).join(" · ")})`);
+		L.push("", row(["Msg", "Tipo", "Referência", "Prosa acompanhando?"]), row(["---", "---", "---", "---"]));
+		for (const v of report.visuals) {
+			const status = v.anchored === "yes" ? "sim" : v.anchored === "pending" ? "pendente" : "**não**";
+			L.push(row([v.index, VISUAL_LABELS[v.kind], clip(v.label, 80), status]));
+		}
+		L.push("", "A checagem automática detecta apenas ausência de prosa acompanhando (V1); a qualidade da orientação passo a passo e da decomposição verbal (V1–V4) é verificada na transcrição.");
+	}
 	L.push("");
 
 	L.push("## Mudanças do plano (C2)", "");

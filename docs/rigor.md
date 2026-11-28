@@ -74,7 +74,18 @@ The doctrine lives in the teacher's prompt fragments (`src/agent/prompts/teacher
 |---|---|
 | K1 | A card for each central definition, theorem or relation, right after the learner answers a rung-3+ check on it correctly. **Settings → Anki → Cards for central concepts** (on by default); outside **Cards per session**; tag `LearnHarness::miss::concept`. |
 
-The other fragments changed little: `10-planning.md` says the minimal tree is the course's spine, not its limit, and that teaching starts in the turn after the learner accepts the plan; `shared/20-question-tools.md` explains the mixed mechanic.
+### V: verbal anchoring (`shared/18-verbal-anchoring.md`)
+
+Composed by every conversation agent (`teacher`, `prober`, `practice`, and `side-chat`), paired with concrete labeling and structured notes from `visual-maker`, `demo-builder`, and `pdf-reader`.
+
+| Code | Rule | Why |
+|---|---|---|
+| V1 | Every visual (`visual`, `demo`, `show_image`, learner-attached image, or inline `mermaid`) is anchored in words before or alongside it: name what each element, axis, color, mark, or control represents and the order to inspect it ("look first at X, then Y"). | An unanchored visual forces unguided visuospatial decoding instead of conceptual reasoning. |
+| V2 | Keep anchoring dry and proportional (`10-voice.md`), with no ceremonial headings: direct prose for simple visuals (1–2 elements), and a short numbered sequence for 3+ elements, controls, or stages. | Clear orientation without padding or robotic templates. |
+| V3 | Decompose abstract or non-verbal problems (spatial, geometric, graphical, or structural) into explicit verbal-conceptual steps (invariants, definitions, causal relations, boundary behavior). | Leverages abstract verbal reasoning rather than relying on raw visual intuition. |
+| V4 | Avoid unguided visual picking ("which figure matches…?" with no explicit criteria); when the subject requires reading a graph or spatial layout, anchor its elements first and translate visual traits into explicit conceptual criteria. | Checks conceptual understanding instead of unguided pattern matching. |
+
+The other fragments changed little: `10-planning.md` says the minimal tree is the course's spine, not its limit, and that teaching starts in the turn after the learner accepts the plan; `shared/20-question-tools.md` explains the mixed mechanic and reinforces `V1`/`V4` on questions; `teacher/50-demos.md`, `teacher/55-images.md`, `shared/40-formatting.md`, `prober/10-probe-doctrine.md`, and `practice/10-doctrine.md` hook verbal anchoring into demos, figures, images, Mermaid blocks, probing, and practice hints/solutions.
 
 ## What the app records
 
@@ -149,12 +160,13 @@ A chat id is looked up in `<data>/chats/<id>.json`, where `<data>` is `--data`, 
 | Fontes | S2, S3 | questions with a source reference; readings offered and chosen |
 | Desvios e novas cadeiras | R3, R4, R7 | detours offered and answers, optional nodes on the map, course proposals and courses created |
 | Anki | K1 | the tutor's cards by reason |
+| Ancoragem visual | V1–V4 | delivered demos, figures, annotated images, `show_image` calls, and inline Mermaid blocks, plus whether accompanying prose was present |
 | Mudanças do plano | C2 | each `plan_init`, nodes added and removed |
 | Transcrição | — | the tutor's prose, each question with its tags, options and committed answer, and the learner's answers and reasoning |
 
-Flags raised automatically: C3 (a class that did not open with review), C7 (a teaching turn that ended without a question; pre-teaching plan presentation/revision is excluded, and a closing balance after "I'm stopping" is a legitimate exception), E3 (no climb after a confident success within the same class), E7 (a node left without a challenge), E8 (a missed check not followed by repair), L4 (a repaired gap never re-checked in a later class once a later class exists).
+Flags raised automatically: C3 (a class that did not open with review), C7 (a teaching turn that ended without a question; pre-teaching plan presentation/revision is excluded, and a closing balance after "I'm stopping" is a legitimate exception), E3 (no climb after a confident success within the same class), E7 (a node left without a challenge), E8 (a missed check not followed by repair), L4 (a repaired gap never re-checked in a later class once a later class exists), V1 (a delivered demo, figure, annotated image, `show_image`, or inline Mermaid diagram with no accompanying anchoring prose).
 
-Flags are review leads, not verdicts on teaching quality. C7 needs transcript review to distinguish a stall from an authorized closing balance. E3 compares recorded rungs (except at the ceiling of 6); it cannot determine whether two problems use the same template. The tutor supplies the tags, so their semantic accuracy also needs review. Free-response grading lives in the tutor's prose: an answer alone never counts as a successful delayed gap verification. The transcript preserves the questions' details, committed answers and explanations for that review. Rejected question calls are shown in the transcript but excluded from question metrics.
+Flags are review leads, not verdicts on teaching quality. C7 needs transcript review to distinguish a stall from an authorized closing balance. E3 compares recorded rungs (except at the ceiling of 6); it cannot determine whether two problems use the same template. V1 checks only whether prose accompanied the visual; whether the orientation actually guided the eye in order and decomposed non-verbal reasoning (V1–V4) is checked in the transcript. The tutor supplies the tags, so their semantic accuracy also needs review. Free-response grading lives in the tutor's prose: an answer alone never counts as a successful delayed gap verification. The transcript preserves the questions' details, committed answers and explanations for that review. Rejected question calls are shown in the transcript but excluded from question metrics.
 
 Chats from before the tags still get everything that does not depend on them. Classes are inferred from 3-hour gaps, and the rest reads *sem dado*.
 
@@ -162,7 +174,8 @@ Chats from before the tags still get everything that does not depend on them. Cl
 
 | File | Role |
 |---|---|
-| `src/agent/prompts/teacher/06-course.md`, `22-demand.md`, `24-gaps.md`, `26-connections.md`, `46-sources.md` | The doctrine |
+| `src/agent/prompts/teacher/06-course.md`, `22-demand.md`, `24-gaps.md`, `26-connections.md`, `46-sources.md` | The rigor doctrine |
+| `src/agent/prompts/shared/18-verbal-anchoring.md`, `src/agent/subagents/visual-maker.ts`, `demo-builder.ts`, `pdf-reader.ts`, `src/core/contracts/jobs.ts` | Verbal anchoring doctrine (`V1–V4`) and visual/PDF subagent notes contract |
 | `src/core/question-core.ts` | Tags, purposes and their checks |
 | `src/agent/tools.ts` | Mixed mechanic, tag checks at the teach tools' boundary |
 | `components/settings/agent-section.tsx` | The three-way Quizzing control |
