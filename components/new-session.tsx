@@ -20,6 +20,8 @@ import { SessionStarter } from "@/components/start-session";
 import type { ChatSettings, GraphSnapshot } from "@/src/core";
 import { imagesLabel } from "@/src/core";
 import { useComposerImages, type ComposerImages } from "@/components/attachments/use-composer-images";
+// Fork: study time (docs/study-time.md).
+import { StudyTimerPill } from "@/components/study-time/timer-pill";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
  *  bar lifts — resolved nodes as the learner SAW them at pick time. */
@@ -241,8 +243,11 @@ export function DraftShell({
 			    toggle itself (home's pattern), painted AFTER the overlay's
 			    column so nothing of it blocks the canvas area. */}
 			<header style={chromeStyle} className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 px-3 py-2">
-				<div className="pointer-events-auto">
+				<div className="pointer-events-auto contents">
 					<SidebarToggle />
+				</div>
+				<div className="pointer-events-auto">
+					<StudyTimerPill variant="floating" />
 				</div>
 			</header>
 		</div>

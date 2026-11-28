@@ -42,18 +42,23 @@
 
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { SidebarToggle } from "@/components/sidebar";
+// Fork: study time (docs/study-time.md).
+import { StudyTimerPill } from "@/components/study-time/timer-pill";
 
 export function TopBar({
 	drag = true,
 	onMouseDown,
 	children,
 	sidebarToggle = true,
+	studyTimer = sidebarToggle,
 }: {
 	drag?: boolean;
 	onMouseDown?: React.MouseEventHandler<HTMLElement>;
 	children?: ReactNode;
 	/** Host picker chrome: native clearance without changing sidebar state. */
 	sidebarToggle?: boolean;
+	/** Fork: render the study timer pill at the right edge of the bar. */
+	studyTimer?: boolean;
 }) {
 	const header = useRef<HTMLElement>(null);
 	useLayoutEffect(() => {
@@ -86,6 +91,7 @@ export function TopBar({
 		>
 			{sidebarToggle && <SidebarToggle />}
 			{children}
+			{studyTimer && <StudyTimerPill variant="topbar" />}
 		</header>
 	);
 }

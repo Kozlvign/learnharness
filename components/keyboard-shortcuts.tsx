@@ -148,6 +148,13 @@ export function KeyboardShortcuts() {
 					e.preventDefault();
 					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 					break;
+				// Fork: study time (docs/study-time.md). Claim chords so browser
+				// defaults (e.g. Ctrl+Shift+T reopen tab) never fire alongside them.
+				case "toggle-study-timer":
+				case "open-study-stats":
+					e.preventDefault();
+					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					break;
 				case "find":
 					// The mounted surface owns Find (session text / graph nodes).
 					// Claim Mod+F so Chromium's whole-window finder cannot open too.

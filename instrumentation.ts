@@ -8,6 +8,7 @@ export async function register() {
 		try { await initializePlugins(); }
 		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }
 		await registerAnki();
+		await registerStudyTimeShutdown();
 	}
 }
 
@@ -32,5 +33,19 @@ async function registerAnki(): Promise<void> {
 	} catch (err) {
 		// A broken fork feature must never keep the server from starting.
 		console.error("[anki] the card trigger could not start:", err);
+	}
+}
+
+// Fork: study time (docs/study-time.md).
+async function registerStudyTimeShutdown(): Promise<void> {
+	if (process.env.NODE_ENV === "test") return;
+	try {
+		if (process.env.NEXT_RUNTIME === "nodejs") {
+			const { onGracefulShutdown } = await import("./src/agent/graceful-shutdown.ts");
+			const { finalizeStudyTimeOnShutdown } = await import("./src/server/study-time/store.ts");
+			onGracefulShutdown("lh:study-time", () => finalizeStudyTimeOnShutdown());
+		}
+	} catch (err) {
+		console.error("[study-time] shutdown hook could not start:", err);
 	}
 }
