@@ -57,7 +57,7 @@ import {
 	type AnkiWriterDecision,
 } from "../../core/anki/contract.ts";
 import { ankiMatchMiss, ankiMissesOf, ankiTranscriptExcerpt, ankiTutorRepliedAfter, ankiTutorRepliesAfter } from "../../core/anki/misses.ts";
-import { ankiDeckName, ankiNoteFields, ankiTags } from "../../core/anki/format.ts";
+import { ankiNoteFields, ankiTags } from "../../core/anki/format.ts";
 import type { PiEngine } from "../../agent/models.ts";
 import { languageSettings } from "../../agent/language.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed } from "../../agent/subscription-connections.ts";
@@ -86,6 +86,7 @@ import { ankiSettings, readAnkiLedger, updateAnkiLedger } from "./store.ts";
 import {
 	ankiChatFolderPath,
 	ankiCountsTowardLimit,
+	ankiDeckForCard,
 	ankiRecordForMiss,
 	ankiRecordsByMiss,
 	ankiSessionCardCount,
@@ -245,17 +246,19 @@ export function createAnkiPipeline(deps: AnkiPipelineDeps): AnkiPipeline {
 		return card.chatId === chatId && card.writtenBy === "tutor" && card.kind !== "request" && card.kind !== "concept" && !card.covers && !!card.questionHint;
 	}
 
-	async function ingest(record: ChatRecord, misses: readonly AnkiMiss[]): Promise<void> {
+	async function ingest(record: ChatRecord, settings: AnkiSettings, misses: readonly AnkiMiss[]): Promise<void> {
 		if (misses.length === 0) return;
 		const nowIso = deps.now().toISOString();
+		const folderPath = deps.folderPath(record.id);
+		const locale = deps.locale();
 		const { added, linked } = await deps.updateLedger((ledger) => {
 			const known = ankiRecordsByMiss(ledger);
 			const ids = new Set(ledger.cards.map((card) => card.id));
 			let fresh = misses.filter((miss) => !known.has(miss.key));
 			// The tutor's unlinked cards take their miss first, oldest card
 			// first: that miss never gets a waiting record of its own. The card
-			// takes the miss's kind, phase, class and targets; its tags follow
-			// while it is still on its way to Anki.
+			// takes the miss's kind, phase, class and targets; its tags and deck
+			// follow while it is still on its way to Anki.
 			let linked = 0;
 			for (const card of ledger.cards) {
 				if (!unlinked(card, record.id)) continue;
@@ -264,10 +267,15 @@ export function createAnkiPipeline(deps: AnkiPipelineDeps): AnkiPipeline {
 				card.covers = miss.key;
 				card.kind = miss.kind;
 				card.phase = miss.phase;
+				card.planNode = miss.planNode;
+				card.questionIntent = miss.questionIntent;
 				card.missClass = miss.missClass;
 				card.confident = ankiRecordForMiss(miss, card.sessionTitle, nowIso).confident;
 				card.targets = [...miss.targets];
-				if (card.status === "queued") card.tags = ankiTags(card);
+				if (card.status === "queued") {
+					card.tags = ankiTags(card);
+					card.deck = ankiDeckForCard(settings.deckTemplate, card, { folderPath, sessionTitle: record.title, locale });
+				}
 				card.updatedAt = nowIso;
 				fresh = fresh.filter((m) => m.key !== miss.key);
 				linked++;
@@ -339,7 +347,7 @@ export function createAnkiPipeline(deps: AnkiPipelineDeps): AnkiPipeline {
 				// A card. The deck and tags are fixed now, with the chat's
 				// current title and folder; send attempts start over.
 				const evaluations = card.attempts;
-				const deck = ankiDeckName(settings.deckTemplate, { folderPath, sessionTitle: record.title });
+				const deck = ankiDeckForCard(settings.deckTemplate, card, { folderPath, sessionTitle: record.title, locale: deps.locale() });
 				ankiWriteCard(card, decision.card, { writtenBy: "writer", sessionTitle: record.title, deck, nowIso });
 				const host = decision.duplicateOf ? byId.get(decision.duplicateOf) : undefined;
 				if (canHostDuplicate(host) && host.id !== card.id) {
@@ -472,7 +480,7 @@ export function createAnkiPipeline(deps: AnkiPipelineDeps): AnkiPipeline {
 				await client.ensureNoteType();
 				noteTypeReady = true;
 			}
-			const deck = card.deck ?? ankiDeckName(settings.deckTemplate, { folderPath: deps.folderPath(card.chatId), sessionTitle: card.sessionTitle });
+			const deck = card.deck ?? ankiDeckForCard(settings.deckTemplate, card, { folderPath: deps.folderPath(card.chatId), sessionTitle: card.sessionTitle, locale });
 			if (!decksReady.has(deck)) {
 				await client.ensureDeck(deck);
 				decksReady.add(deck);
@@ -605,7 +613,7 @@ export function createAnkiPipeline(deps: AnkiPipelineDeps): AnkiPipeline {
 				if (!fresh.enabled) return;
 				const record = deps.getChat(chatId);
 				const misses = record ? missesOf(record, fresh) : [];
-				if (record) await ingest(record, misses);
+				if (record) await ingest(record, fresh, misses);
 				await evaluate(chatId, fresh, record, misses);
 			});
 		} else {

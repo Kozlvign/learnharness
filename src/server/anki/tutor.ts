@@ -28,10 +28,11 @@ import {
 	ankiMissExplainedOnAnswer,
 	CONFIDENT_ERROR_MIN,
 } from "../../core/anki/contract.ts";
-import { ankiCardId, ankiDeckName, ankiTags } from "../../core/anki/format.ts";
-import { ankiMatchMiss, ankiMissesOf, ankiSameConcept } from "../../core/anki/misses.ts";
+import { ankiCardCategory, ankiCardId, ankiCategoryLabel, ankiDeckName, ankiTags } from "../../core/anki/format.ts";
+import { ankiCurrentPlanNode, ankiMatchMiss, ankiMissesOf, ankiSameConcept } from "../../core/anki/misses.ts";
 import type { ChatRecord } from "../../core/contracts/chat.ts";
 import { placementOf, type SourceOrganization } from "../../core/source-organization.ts";
+import { languageSettings } from "../../agent/language.ts";
 import { chatStore } from "../../store/chats.ts";
 import { sourceOrganizationStore } from "../../store/source-organization.ts";
 import { ankiSettings, updateAnkiLedger } from "./store.ts";
@@ -81,6 +82,21 @@ export function ankiChatFolderPath(chatId: string): string[] {
 	}
 }
 
+/** Compute the Anki deck for a card using the template, folder path, session
+ *  title, plan unit, and localized category (Concepts / Exercises). */
+export function ankiDeckForCard(
+	template: string,
+	card: Pick<AnkiCardRecord, "phase" | "kind" | "planNode" | "questionIntent">,
+	opts: { folderPath: string[]; sessionTitle: string; locale: string },
+): string {
+	return ankiDeckName(template, {
+		folderPath: opts.folderPath,
+		sessionTitle: opts.sessionTitle,
+		unit: card.planNode ?? null,
+		kind: ankiCategoryLabel(ankiCardCategory(card), opts.locale),
+	});
+}
+
 /** A ledger record for a miss, not written yet (`waiting`). */
 export function ankiRecordForMiss(miss: AnkiMiss, sessionTitle: string, nowIso: string): AnkiCardRecord {
 	return {
@@ -91,6 +107,8 @@ export function ankiRecordForMiss(miss: AnkiMiss, sessionTitle: string, nowIso: 
 		sessionTitle,
 		phase: miss.phase,
 		kind: miss.kind,
+		planNode: miss.planNode,
+		questionIntent: miss.questionIntent,
 		missClass: miss.missClass,
 		confident: miss.kind === "wrong" && miss.confidence !== null && miss.confidence >= CONFIDENT_ERROR_MIN,
 		targets: [...miss.targets],
@@ -230,7 +248,15 @@ export async function createTutorCard(
 	const misses = input.reason === "mistake" ? ankiMissesOf(record, settings) : [];
 	const matched = input.reason === "mistake" ? ankiMatchMiss(misses, input.question) : null;
 	const sessionTitle = record.title;
-	const deck = ankiDeckName(settings.deckTemplate, { folderPath: ankiChatFolderPath(chatId), sessionTitle });
+	const planNode = matched ? matched.planNode : phase === "teach" ? ankiCurrentPlanNode(record) : null;
+	const questionIntent = matched ? matched.questionIntent : null;
+	const cardKind = matched ? matched.kind : input.reason === "request" ? "request" : input.reason === "concept" ? "concept" : "wrong";
+	const cardPhase = matched ? matched.phase : phase;
+	const deck = ankiDeckForCard(
+		settings.deckTemplate,
+		{ phase: cardPhase, kind: cardKind, planNode, questionIntent },
+		{ folderPath: ankiChatFolderPath(chatId), sessionTitle, locale: languageSettings().ui },
+	);
 	const limit = settings.perSessionLimit;
 	const limitReached = (ledger: AnkiLedger) => input.reason === "mistake" && limit > 0 && ankiSessionCardCount(ledger, chatId) >= limit;
 	const limitText = `This session already has its ${limit} mistake cards (the learner's limit); no card was made.`;
@@ -238,7 +264,11 @@ export async function createTutorCard(
 	let reminderText = "";
 	const decision = await updateAnkiLedger((ledger): Decision => {
 		const nowIso = new Date().toISOString();
-		const write = (card: AnkiCardRecord) => ankiWriteCard(card, draft, { writtenBy: "tutor", sessionTitle, deck, nowIso });
+		const write = (card: AnkiCardRecord) => {
+			card.planNode = planNode;
+			card.questionIntent = questionIntent;
+			ankiWriteCard(card, draft, { writtenBy: "tutor", sessionTitle, deck, nowIso });
+		};
 
 		// A retried call (same call id): the card is already saved.
 		const ownKey = `${chatId}:${toolCallId}`;

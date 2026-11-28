@@ -149,6 +149,7 @@ const missOf = (n: number, question: string, over: Partial<AnkiMiss> = {}): Anki
 	tool: "quiz",
 	kind: "wrong",
 	questionType: "check",
+	questionIntent: null,
 	question,
 	options: [],
 	correctAnswer: "",
@@ -290,7 +291,7 @@ describe("createTutorCard", () => {
 		assert.equal(rec!.kind, "wrong");
 		assert.equal(rec!.phase, "teach");
 		assert.equal(rec!.sessionTitle, "Calculus");
-		assert.equal(rec!.deck, "LearnHarness");
+		assert.equal(rec!.deck, "LearnHarness::Calculus::Concepts");
 		assert.deepEqual(rec!.card, draft);
 		assert.deepEqual(rec!.tags, ankiTags(rec!));
 		assert.match(outcome.text, /^Card saved\. It goes to the learner's Anki at the end of this reply\./);
@@ -406,6 +407,37 @@ describe("createTutorCard", () => {
 		const listed = outcome.text.split("\n").filter((line) => line.startsWith("- "));
 		assert.equal(listed.length, ANKI_REMINDER_MAX);
 		assert.deepEqual(listed, [6, 5, 4, 3, 2].map((n) => `- "Question number ${n}: which option is right?"`));
+	});
+
+	it("places concept, exercise-intent and practice cards in their plan unit and category subdecks", async () => {
+		const chatId = newChat([
+			assistant([text("Exercise."), call("q-ex", "quiz", { type: "check", nodeId: "n1", intent: "exercise", question: "Compute the derivative of x^3.", options: OPTIONS, explanation: "Power rule.", correctAnswer: "a" })]),
+			result("q-ex", "quiz", {
+				kind: "quiz",
+				tool: "quiz",
+				questionText: "Compute the derivative of x^3.",
+				options: OPTIONS.map((option, i) => ({ index: i + 1, label: option.label })),
+				dontKnow: false,
+				answers: [{ label: "Beta", value: "b", index: 2 }],
+				answeredAt: LATER(),
+				correctIndices: [1],
+				correct: false,
+				confidence: 40,
+			}),
+		]);
+		chatStore.saveTree(chatId, { nodes: [{ id: "n1", title: "Cap 03 - Derivatives" }], edges: [], version: 1 });
+
+		const ex = await createTutorCard(chatId, "teach", mistake("Compute the derivative of x^3."), "tc-ex");
+		assert.equal(ex.details.ok, true);
+		const concept = await createTutorCard(chatId, "teach", { reason: "concept", front: "Power rule?", back: "$nx^{n-1}$", why: "", pitfall: "" }, "tc-concept");
+		assert.equal(concept.details.ok, true);
+		const prac = await createTutorCard(chatId, "practice", { reason: "request", front: "Chain rule?", back: "$f'(g(x))g'(x)$", why: "", pitfall: "" }, "tc-prac");
+		assert.equal(prac.details.ok, true);
+
+		const cards = ledger();
+		assert.equal(cards.find((c) => c.key === `${chatId}:q-ex`)!.deck, "LearnHarness::Calculus::Cap 03 - Derivatives::Exercises");
+		assert.equal(cards.find((c) => c.key === `${chatId}:tc-concept`)!.deck, "LearnHarness::Calculus::Cap 03 - Derivatives::Concepts");
+		assert.equal(cards.find((c) => c.key === `${chatId}:tc-prac`)!.deck, "LearnHarness::Calculus::Exercises");
 	});
 });
 

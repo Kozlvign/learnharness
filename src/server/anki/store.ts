@@ -10,9 +10,20 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PATHS } from "../../../config.ts";
-import { ANKI_CARD_STATUSES, DEFAULT_ANKI_SETTINGS, type AnkiCardRecord, type AnkiLedger, type AnkiSettings } from "../../core/anki/contract.ts";
+import {
+	ANKI_CARD_STATUSES,
+	DEFAULT_ANKI_SETTINGS,
+	LEGACY_DEFAULT_ANKI_DECK_TEMPLATE,
+	type AnkiCardRecord,
+	type AnkiLedger,
+	type AnkiSettings,
+} from "../../core/anki/contract.ts";
 import { emit } from "../../core/events.ts";
 import { parseAnkiSettings } from "../../core/anki/settings.ts";
+
+/** Current on-disk settings schema version. Files without version >= 2 whose
+ *  deckTemplate is still the legacy default are upgraded once on read. */
+const ANKI_SETTINGS_VERSION = 2;
 
 const SETTINGS = Symbol.for("lh.anki.settings");
 const LEDGER_CHAIN = Symbol.for("lh.anki.ledger.chain");
@@ -44,7 +55,17 @@ export function ankiSettings(): AnkiSettings {
 	if (cached && cached.file === file && cached.mtimeMs === mtimeMs) return cached.settings;
 	let settings: AnkiSettings = DEFAULT_ANKI_SETTINGS;
 	if (mtimeMs >= 0) {
-		try { settings = parseAnkiSettings(JSON.parse(readFileSync(file, "utf8"))); } catch { /* unreadable: defaults */ }
+		try {
+			const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+			settings = parseAnkiSettings(raw);
+			if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+				const record = raw as Record<string, unknown>;
+				const version = typeof record.version === "number" ? record.version : 1;
+				if (version < ANKI_SETTINGS_VERSION && settings.deckTemplate === LEGACY_DEFAULT_ANKI_DECK_TEMPLATE) {
+					settings = { ...settings, deckTemplate: DEFAULT_ANKI_SETTINGS.deckTemplate };
+				}
+			}
+		} catch { /* unreadable: defaults */ }
 	}
 	globalState[SETTINGS] = { file, mtimeMs, settings };
 	return settings;
@@ -59,7 +80,7 @@ export function saveAnkiSettings(next: AnkiSettings): AnkiSettings {
 	const file = ankiSettingsFile();
 	mkdirSync(path.dirname(file), { recursive: true });
 	const temporary = temporaryFile(file);
-	writeFileSync(temporary, serialized(settings));
+	writeFileSync(temporary, serialized({ version: ANKI_SETTINGS_VERSION, ...settings }));
 	renameSync(temporary, file);
 	globalState[SETTINGS] = { file, mtimeMs: statSync(file).mtimeMs, settings };
 	return settings;

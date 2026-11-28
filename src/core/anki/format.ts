@@ -9,6 +9,7 @@ import { readContentSpans } from "../content-reader.ts";
 import { repairMathForDisplay } from "../math-delims.ts";
 import {
 	ANKI_ROOT_TAG,
+	type AnkiCardCategory,
 	type AnkiCardDraft,
 	type AnkiCardKind,
 	type AnkiCardRecord,
@@ -57,22 +58,64 @@ function deckValue(value: string): string {
 	return clip(clean, MAX_DECK_SEGMENT).replace(/[\s:]+$/, "");
 }
 
-const DECK_PLACEHOLDER = /\{(folder|pasta|session|sessao|sessão)\}/giu;
+const EXERCISE_INTENTS: ReadonlySet<string> = new Set(["exercise", "challenge", "exam"]);
+
+/** Which leaf subdeck a card belongs to: practice cards and teach misses on
+ *  exercises, challenges or exams go to "exercises"; central concepts, probe
+ *  misses, conceptual checks and in-lesson requests go to "concepts". */
+export function ankiCardCategory(
+	card: Pick<AnkiCardRecord, "phase" | "kind" | "questionIntent">,
+): AnkiCardCategory {
+	if (card.phase === "practice") return "exercises";
+	if (
+		card.phase === "teach" &&
+		card.kind !== "concept" &&
+		card.kind !== "request" &&
+		card.questionIntent &&
+		EXERCISE_INTENTS.has(card.questionIntent)
+	) {
+		return "exercises";
+	}
+	return "concepts";
+}
+
+const CATEGORY_LABELS: Readonly<Record<"en" | "pt-BR", Readonly<Record<AnkiCardCategory, string>>>> = {
+	en: { concepts: "Concepts", exercises: "Exercises" },
+	"pt-BR": { concepts: "Conceitos", exercises: "Exercícios" },
+};
+
+/** Localized label for a card's deck category, following the interface locale. */
+export function ankiCategoryLabel(category: AnkiCardCategory, locale: string): string {
+	return locale.toLowerCase().startsWith("pt") ? CATEGORY_LABELS["pt-BR"][category] : CATEGORY_LABELS.en[category];
+}
+
+const DECK_PLACEHOLDER = /\{(folder|pasta|session|sessao|sessão|unit|unidade|chapter|capitulo|capítulo|kind|tipo|category|categoria)\}/giu;
 
 /**
  * The deck a card goes to. `{folder}` (alias `{pasta}`) becomes the
  * session's folder path in the sources list, nested with `::`; `{session}`
- * (alias `{sessao}`) becomes the session title. Placeholders match in any
+ * (alias `{sessao}`) becomes the session title; `{unit}` (aliases
+ * `{unidade}`, `{chapter}`, `{capitulo}`) becomes the plan node's title;
+ * `{kind}` (aliases `{tipo}`, `{category}`, `{categoria}`) becomes the
+ * localized category (Concepts / Exercises). Placeholders match in any
  * letter case. Empty segments and stray `::` are dropped, so an empty
  * placeholder drops its segment; an empty result falls back to
  * "LearnHarness".
  */
-export function ankiDeckName(template: string, ctx: { folderPath: string[]; sessionTitle: string }): string {
+export function ankiDeckName(
+	template: string,
+	ctx: { folderPath: string[]; sessionTitle: string; unit?: string | null; kind?: string | null },
+): string {
 	const folder = ctx.folderPath.map(deckValue).filter((segment) => segment !== "").join("::");
 	const session = deckValue(ctx.sessionTitle);
-	const filled = template.replace(DECK_PLACEHOLDER, (_match, name: string) =>
-		/^(folder|pasta)$/i.test(name) ? folder : session,
-	);
+	const unit = ctx.unit ? deckValue(ctx.unit) : "";
+	const kind = ctx.kind ? deckValue(ctx.kind) : "";
+	const filled = template.replace(DECK_PLACEHOLDER, (_match, name: string) => {
+		if (/^(folder|pasta)$/i.test(name)) return folder;
+		if (/^(session|sessao|sessão)$/i.test(name)) return session;
+		if (/^(unit|unidade|chapter|capitulo|capítulo)$/i.test(name)) return unit;
+		return kind;
+	});
 	const segments = filled
 		.split("::")
 		.map((segment) => segment.replace(/\s+/g, " ").trim())

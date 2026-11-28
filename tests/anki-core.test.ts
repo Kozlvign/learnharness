@@ -20,8 +20,22 @@ import {
 	ankiMissExplainedOnAnswer,
 	missNeedsTeaching,
 } from "../src/core/anki/contract.ts";
-import { ankiCardId, ankiDeckName, ankiNoteFields, ankiTags, markdownToAnkiHtml } from "../src/core/anki/format.ts";
-import { ankiMissesOf, ankiTranscriptExcerpt, ankiTutorRepliedAfter } from "../src/core/anki/misses.ts";
+import {
+	ankiCardCategory,
+	ankiCardId,
+	ankiCategoryLabel,
+	ankiDeckName,
+	ankiNoteFields,
+	ankiTags,
+	markdownToAnkiHtml,
+} from "../src/core/anki/format.ts";
+import {
+	ankiCardContextFromChat,
+	ankiCurrentPlanNode,
+	ankiMissesOf,
+	ankiTranscriptExcerpt,
+	ankiTutorRepliedAfter,
+} from "../src/core/anki/misses.ts";
 import { isLoopbackAnkiUrl, parseAnkiSettings } from "../src/core/anki/settings.ts";
 import type { ChatRecord } from "../src/core/contracts/chat.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
@@ -259,6 +273,7 @@ describe("ankiMissesOf: multiple choice", () => {
 			tool: "quiz",
 			kind: "wrong",
 			questionType: "check",
+			questionIntent: null,
 			question: "Which one?",
 			options: ["Alpha", "Beta", "Gamma"],
 			correctAnswer: "Alpha",
@@ -539,6 +554,7 @@ describe("ankiMissesOf: practice", () => {
 			tool: "problem",
 			kind: "practiceNotSolved",
 			questionType: null,
+			questionIntent: null,
 			question: "Differentiate.",
 			options: [],
 			correctAnswer: "Use the chain rule.",
@@ -833,11 +849,45 @@ describe("which misses wait for the explanation", () => {
 });
 
 describe("ankiDeckName", () => {
-	it("fills the folder path and the session title", () => {
+	it("fills the folder path, session title, plan unit and category", () => {
+		assert.equal(
+			ankiDeckName(DEFAULT_ANKI_SETTINGS.deckTemplate, {
+				folderPath: ["Books", "Stewart"],
+				sessionTitle: "Calculus",
+				unit: "Cap 01 - Funções e Modelos",
+				kind: "Conceitos",
+			}),
+			"LearnHarness::Books::Stewart::Calculus::Cap 01 - Funções e Modelos::Conceitos",
+		);
+		assert.equal(
+			ankiDeckName(DEFAULT_ANKI_SETTINGS.deckTemplate, {
+				folderPath: [],
+				sessionTitle: "Calculus",
+				unit: null,
+				kind: "Exercícios",
+			}),
+			"LearnHarness::Calculus::Exercícios",
+		);
 		assert.equal(ankiDeckName("LearnHarness::{folder}", { folderPath: ["Math", "Calculus"], sessionTitle: "Limits" }), "LearnHarness::Math::Calculus");
 		assert.equal(ankiDeckName("LearnHarness::{folder}", { folderPath: [], sessionTitle: "Limits" }), "LearnHarness");
-		assert.equal(ankiDeckName("{pasta}::{sessao}", { folderPath: ["Física"], sessionTitle: "Ondas" }), "Física::Ondas");
-		assert.equal(ankiDeckName("Study::{Session}", { folderPath: [], sessionTitle: "Ondas" }), "Study::Ondas");
+		assert.equal(
+			ankiDeckName("{pasta}::{sessao}::{unidade}::{tipo}", {
+				folderPath: ["Física"],
+				sessionTitle: "Ondas",
+				unit: "Cap 02",
+				kind: "Conceitos",
+			}),
+			"Física::Ondas::Cap 02::Conceitos",
+		);
+		assert.equal(
+			ankiDeckName("Study::{Session}::{CapÍtulo}::{Categoria}", {
+				folderPath: [],
+				sessionTitle: "Ondas",
+				unit: "Interferência",
+				kind: "Exercícios",
+			}),
+			"Study::Ondas::Interferência::Exercícios",
+		);
 		assert.equal(ankiDeckName("Plain deck", { folderPath: ["x"], sessionTitle: "y" }), "Plain deck");
 	});
 
@@ -853,6 +903,73 @@ describe("ankiDeckName", () => {
 		assert.equal(long, "x".repeat(59));
 		assert.equal(ankiDeckName("{session}", { folderPath: [], sessionTitle: "y".repeat(80) }).length, 60);
 		assert.equal(ankiDeckName("{session}::Z", { folderPath: [], sessionTitle: "Foo:" }), "Foo::Z");
+	});
+});
+
+describe("ankiCardCategory and plan context recovery", () => {
+	it("maps practice cards and exercise/challenge/exam teach misses to exercises; the rest to concepts", () => {
+		assert.equal(ankiCardCategory({ phase: "practice", kind: "practiceNotSolved", questionIntent: null }), "exercises");
+		assert.equal(ankiCardCategory({ phase: "practice", kind: "request", questionIntent: null }), "exercises");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "wrong", questionIntent: "exercise" }), "exercises");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "wrong", questionIntent: "challenge" }), "exercises");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "freeText", questionIntent: "exam" }), "exercises");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "concept", questionIntent: "challenge" }), "concepts");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "request", questionIntent: null }), "concepts");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "wrong", questionIntent: "step" }), "concepts");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "wrong", questionIntent: "repair" }), "concepts");
+		assert.equal(ankiCardCategory({ phase: "teach", kind: "wrong", questionIntent: null }), "concepts");
+		assert.equal(ankiCardCategory({ phase: "probe", kind: "wrong", questionIntent: null }), "concepts");
+
+		assert.equal(ankiCategoryLabel("concepts", "en"), "Concepts");
+		assert.equal(ankiCategoryLabel("exercises", "en"), "Exercises");
+		assert.equal(ankiCategoryLabel("concepts", "pt-BR"), "Conceitos");
+		assert.equal(ankiCategoryLabel("exercises", "pt-BR"), "Exercícios");
+	});
+
+	it("extracts questionIntent in ankiMissesOf and recovers planNode and intent from chat history", () => {
+		const multiTree = {
+			nodes: [
+				{ id: "n1", title: "Cap 01 - Funções" },
+				{ id: "n2", title: "Cap 02 - Limites" },
+			],
+			edges: [{ from: "n1", to: "n2" }],
+			version: 1,
+		};
+		const record = {
+			id: "chat_ctx_1",
+			kind: "teach" as const,
+			tree: multiTree,
+			messages: [
+				...asked("q1", "quiz", teachQuiz({ nodeId: "n1", intent: "exercise" }), mcAnswer("quiz", ["b"])),
+				assistant([call("ac1", "anki_card", { reason: "concept", front: "F", back: "B", why: "", pitfall: "" })]),
+				result("ac1", "anki_card", { ok: true, cardId: "1111111111111111", linked: false }),
+				...asked("q2", "quiz", teachQuiz({ nodeId: "n2", intent: "step" }), mcAnswer("quiz", ["a"])),
+				assistant([call("ac2", "anki_card", { reason: "concept", front: "F2", back: "B2", why: "", pitfall: "" })]),
+				result("ac2", "anki_card", { ok: true, cardId: "2222222222222222", linked: false }),
+			],
+		};
+
+		const miss = only(ankiMissesOf(record, DEFAULTS));
+		assert.equal(miss.planNode, "Cap 01 - Funções");
+		assert.equal(miss.questionIntent, "exercise");
+		assert.equal(ankiCurrentPlanNode(record), "Cap 02 - Limites");
+
+		assert.deepEqual(
+			ankiCardContextFromChat(record, { key: "chat_ctx_1:q1", toolCallId: "q1", phase: "teach", kind: "wrong" }),
+			{ planNode: "Cap 01 - Funções", questionIntent: "exercise" },
+		);
+		assert.deepEqual(
+			ankiCardContextFromChat(record, { key: "chat_ctx_1:ac1", toolCallId: "ac1", phase: "teach", kind: "concept" }),
+			{ planNode: "Cap 01 - Funções", questionIntent: null },
+		);
+		assert.deepEqual(
+			ankiCardContextFromChat(record, { key: "chat_ctx_1:ac2", toolCallId: "ac2", phase: "teach", kind: "concept" }),
+			{ planNode: "Cap 02 - Limites", questionIntent: null },
+		);
+		assert.deepEqual(
+			ankiCardContextFromChat(null, { key: "chat_ctx_1:q1", toolCallId: "q1", phase: "teach", kind: "wrong", planNode: "Saved", questionIntent: "exam" }),
+			{ planNode: "Saved", questionIntent: "exam" },
+		);
 	});
 });
 

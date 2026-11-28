@@ -22,10 +22,15 @@ import {
 	ANKI_REASONS,
 	type AnkiCardRecord,
 	type AnkiConnection,
+	type AnkiReorganizeResult,
 	type AnkiSettings,
 	type AnkiStatus,
 } from "../../core/anki/contract.ts";
+import { ankiCardContextFromChat } from "../../core/anki/misses.ts";
 import { isLoopbackAnkiUrl, parseAnkiSettings } from "../../core/anki/settings.ts";
+import type { ChatRecord } from "../../core/contracts/chat.ts";
+import { languageSettings } from "../../agent/language.ts";
+import { chatStore } from "../../store/chats.ts";
 import { subscriptionRequestOrigin } from "../web-subscription-http.ts";
 import {
 	AnkiActionError,
@@ -38,6 +43,7 @@ import {
 	type AnkiClient,
 } from "./client.ts";
 import { ankiSettings, readAnkiLedger, saveAnkiSettings, updateAnkiLedger } from "./store.ts";
+import { ankiChatFolderPath, ankiDeckForCard } from "./tutor.ts";
 
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 const MAX_SETTINGS_JSON = 4096;
@@ -146,12 +152,16 @@ export interface AnkiHttpDeps {
 	/** Runs the card pipeline once (src/server/anki/pipeline.ts). */
 	runPipeline: () => Promise<void>;
 	createClient: (settings: AnkiSettings) => AnkiClient;
+	getChat: (chatId: string) => ChatRecord | null;
+	folderPath: (chatId: string) => string[];
+	locale: () => string;
 }
 
 export interface AnkiHttp {
 	ankiStatus(): Promise<AnkiStatus>;
 	ankiResponse(request: Request): Promise<Response>;
 	ankiSyncResponse(request: Request): Promise<Response>;
+	ankiReorganizeResponse(request: Request): Promise<Response>;
 	ankiCardResponse(request: Request, id: string): Promise<Response>;
 }
 
@@ -162,6 +172,9 @@ const DEFAULT_DEPS: AnkiHttpDeps = {
 		await runAnkiPipeline();
 	},
 	createClient: (settings) => createAnkiClient({ url: settings.url, apiKey: settings.apiKey }),
+	getChat: (chatId) => chatStore.getChat(chatId),
+	folderPath: ankiChatFolderPath,
+	locale: () => languageSettings().ui,
 };
 
 /** The handlers over their dependencies; tests pass a stub pipeline. */
@@ -232,6 +245,125 @@ export function createAnkiHttp(overrides: Partial<AnkiHttpDeps> = {}): AnkiHttp 
 			return json(await status(false));
 		} catch (cause) {
 			return failure(cause, "Could not send the cards to Anki");
+		}
+	}
+
+	/** POST /api/anki/reorganize */
+	async function ankiReorganizeResponse(request: Request): Promise<Response> {
+		if (!sameOrigin(request)) return forbidden();
+		if (request.method !== "POST") return error("Unsupported method.", 405);
+		const settings = ankiSettings();
+		if (!settings.enabled) return error("Anki cards are turned off.", 409);
+		try {
+			const locale = deps.locale();
+			const ledger = readAnkiLedger();
+			const chats = new Map<string, ChatRecord | null>();
+			const folders = new Map<string, string[]>();
+			const chatOf = (chatId: string): ChatRecord | null => {
+				if (!chats.has(chatId)) chats.set(chatId, deps.getChat(chatId));
+				return chats.get(chatId) ?? null;
+			};
+			const folderOf = (chatId: string): string[] => {
+				if (!folders.has(chatId)) folders.set(chatId, deps.folderPath(chatId));
+				return folders.get(chatId)!;
+			};
+
+			interface Planned {
+				id: string;
+				noteId: number | null;
+				previousDeck: string | undefined;
+				deck: string;
+				sessionTitle: string;
+				planNode: string | null;
+				questionIntent: AnkiCardRecord["questionIntent"];
+			}
+
+			const sentPlans: Planned[] = [];
+			const queuedPlans: Planned[] = [];
+			for (const record of ledger.cards) {
+				const isSent = record.status === "sent" && !record.duplicateOf && noteIdOf(record) !== null;
+				const isQueued = record.status === "queued" && !!record.card;
+				if (!isSent && !isQueued) continue;
+				const chat = chatOf(record.chatId);
+				const sessionTitle = chat?.title ?? record.sessionTitle;
+				const { planNode, questionIntent } = ankiCardContextFromChat(chat, record);
+				const deck = ankiDeckForCard(
+					settings.deckTemplate,
+					{ phase: record.phase, kind: record.kind, planNode, questionIntent },
+					{ folderPath: folderOf(record.chatId), sessionTitle, locale },
+				);
+				const entry: Planned = {
+					id: record.id,
+					noteId: isSent ? noteIdOf(record) : null,
+					previousDeck: record.deck,
+					deck,
+					sessionTitle,
+					planNode,
+					questionIntent,
+				};
+				if (isSent) sentPlans.push(entry);
+				else queuedPlans.push(entry);
+			}
+
+			let moved = 0;
+			let skippedMissing = 0;
+			const applied = new Map<string, Planned>();
+
+			if (sentPlans.length > 0) {
+				const client = deps.createClient(settings);
+				const liveCards = await client.noteCards(sentPlans.map((entry) => entry.noteId!));
+				const byDeck = new Map<string, number[]>();
+				for (const entry of sentPlans) {
+					const cardIds = liveCards.get(entry.noteId!);
+					if (!cardIds) {
+						skippedMissing += 1;
+						continue;
+					}
+					if (cardIds.length > 0) {
+						const bucket = byDeck.get(entry.deck) ?? [];
+						bucket.push(...cardIds);
+						byDeck.set(entry.deck, bucket);
+					}
+					if (entry.previousDeck !== entry.deck) moved += 1;
+					applied.set(entry.id, entry);
+				}
+				for (const [deck, cardIds] of byDeck) {
+					await client.ensureDeck(deck);
+					await client.changeDeck(cardIds, deck);
+				}
+			}
+
+			for (const entry of queuedPlans) applied.set(entry.id, entry);
+
+			if (applied.size > 0) {
+				const nowIso = new Date().toISOString();
+				await updateAnkiLedger((current) => {
+					for (const record of current.cards) {
+						const next = applied.get(record.id);
+						if (!next) continue;
+						const changed =
+							record.deck !== next.deck ||
+							record.sessionTitle !== next.sessionTitle ||
+							(record.planNode ?? null) !== next.planNode ||
+							(record.questionIntent ?? null) !== (next.questionIntent ?? null);
+						if (!changed) continue;
+						record.deck = next.deck;
+						record.sessionTitle = next.sessionTitle;
+						record.planNode = next.planNode;
+						record.questionIntent = next.questionIntent;
+						record.updatedAt = nowIso;
+					}
+				});
+			}
+
+			const reorganized: AnkiReorganizeResult = {
+				moved,
+				total: sentPlans.length - skippedMissing,
+				skippedMissing,
+			};
+			return json({ ...(await status(false)), reorganized });
+		} catch (cause) {
+			return failure(cause, "Could not reorganize the cards in Anki");
 		}
 	}
 
@@ -327,7 +459,7 @@ export function createAnkiHttp(overrides: Partial<AnkiHttpDeps> = {}): AnkiHttp 
 		return error("Unsupported card action.", 400);
 	}
 
-	return { ankiStatus: () => status(true), ankiResponse, ankiSyncResponse, ankiCardResponse };
+	return { ankiStatus: () => status(true), ankiResponse, ankiSyncResponse, ankiReorganizeResponse, ankiCardResponse };
 }
 
 const handlers = createAnkiHttp();
@@ -338,4 +470,5 @@ const handlers = createAnkiHttp();
 export const ankiStatus = handlers.ankiStatus;
 export const ankiResponse = handlers.ankiResponse;
 export const ankiSyncResponse = handlers.ankiSyncResponse;
+export const ankiReorganizeResponse = handlers.ankiReorganizeResponse;
 export const ankiCardResponse = handlers.ankiCardResponse;
