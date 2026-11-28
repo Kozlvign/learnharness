@@ -50,7 +50,7 @@ export const ErrorHuntCard = memo(function ErrorHuntCard({
 	return (
 		<>
 			{(answer.readingThinking || answer.images?.readingThinking?.length || answer.attachments?.readingThinking?.length) && (
-				<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} attachments={answer.attachments?.readingThinking} defaultOpen />
+				<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} attachments={answer.attachments?.readingThinking} />
 			)}
 			<div className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground" data-testid="error-hunt-card">
 				<div>
