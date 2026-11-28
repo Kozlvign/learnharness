@@ -63,6 +63,9 @@ import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/sr
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { ForkUpdateButton, type ForkUpdateBridge } from "@/components/fork-update-button";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
+// Fork: study time (docs/study-time.md).
+import { StudyTimeProvider, type StudyGuardBridge } from "@/components/study-time/study-time-provider";
+import { StudyStatsDialog } from "@/components/study-time/stats-dialog";
 const SIDEBAR_AUTOCLOSE = 928;
 
 // Module scope, guarded for SSR (the server has no navigator).
@@ -98,6 +101,8 @@ declare global {
 			installUpdate?: () => void;
 			/** Fork: the update button beside Settings (electron/fork-update.cjs). */
 			forkUpdate?: ForkUpdateBridge;
+			/** Fork: study time focus guard (electron/study-guard.cjs). */
+			studyGuard?: StudyGuardBridge;
 			onOpenSettings?: (cb: (section: string) => void) => () => void;
 			takeStartupMessage?: () => Promise<StartupMessageOffer | null>;
 			dismissStartupMessage?: (id: string) => Promise<boolean>;
@@ -1203,7 +1208,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider><SettingsDialogProvider>
+			<InteractionLayersProvider><SettingsDialogProvider><StudyTimeProvider>
 				<SessionsSidebar />
 				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —
@@ -1211,8 +1216,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				    matters for the events it dispatches, never for DOM priority. */}
 				<KeyboardShortcuts />
 				<PluginWidgets />
+				<StudyStatsDialog />
 				<StartupMessage />
-			</SettingsDialogProvider></InteractionLayersProvider>
+			</StudyTimeProvider></SettingsDialogProvider></InteractionLayersProvider>
 		</HostContentRootContext.Provider>
 		</HostRouteLifetimeProvider>
 	);

@@ -48,6 +48,9 @@ export interface ServerEvents {
 	 *  the new title so open views update in place; chats-changed still
 	 *  fires for list consumers. */
 	"chat-renamed": { chatId: string; title: string };
+	/** Fork: study time (docs/study-time.md). Active timer, settings, or
+	 *  saved blocks changed; open views refetch their snapshot. */
+	"study-time-changed": Record<string, never>;
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -72,6 +75,8 @@ export const SERVER_EVENT_TYPES = [
 	"anki-changed",
 	// Fork: session titles (docs/session-titles.md).
 	"chat-renamed",
+	// Fork: study time (docs/study-time.md).
+	"study-time-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`

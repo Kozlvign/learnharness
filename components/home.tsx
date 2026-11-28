@@ -23,6 +23,8 @@ import type { TurnUsage } from "@/src/core";
 import { imagesLabel } from "@/src/core";
 import { AttachImagesButton, ComposerImageTray } from "@/components/attachments/composer-images";
 import { useComposerImages } from "@/components/attachments/use-composer-images";
+// Fork: study time (docs/study-time.md).
+import { StudyTimerPill } from "@/components/study-time/timer-pill";
 
 /**
  * Home — the knowledge graph is the main view, full-bleed edge to edge
@@ -364,6 +366,10 @@ export function Home({
 				{/* The graph's folder filter portals here (view only; graph
 				    rendering on). Empty when GraphView renders no control. */}
 				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto empty:hidden" />
+				{/* Fork: study time pill, fixed at the top beside Home controls. */}
+				<div className="pointer-events-auto">
+					<StudyTimerPill variant="floating" />
+				</div>
 			</header>
 
 			{/* First-run setup (unconfigured): the CTA's target and the send

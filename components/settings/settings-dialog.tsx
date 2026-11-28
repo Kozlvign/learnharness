@@ -33,7 +33,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BotIcon, GalleryVerticalEndIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BotIcon, ClockIcon, GalleryVerticalEndIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -64,6 +64,8 @@ import { AntigravityUIProvider } from "./antigravity-connection.tsx";
 import { LanguageSettings } from "@/components/i18n/language-settings";
 // Fork: Anki cards (docs/anki.md).
 import { AnkiSettings } from "@/components/anki/anki-settings";
+// Fork: study time (docs/study-time.md).
+import { StudyTimeSettings } from "@/components/study-time/study-time-settings";
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
@@ -73,6 +75,7 @@ const SECTIONS = [
 	{ id: "agent", label: "Agent", icon: BotIcon },
 	{ id: "appearance", label: "Appearance", icon: PaletteIcon },
 	{ id: "graph", label: "Graph", icon: WaypointsIcon },
+	{ id: "study-time", label: "Study time", icon: ClockIcon }, // Fork: study time (docs/study-time.md).
 	{ id: "anki", label: "Anki", icon: GalleryVerticalEndIcon }, // Fork: Anki cards (docs/anki.md).
 	{ id: "keyboard", label: "Keyboard", icon: KeyboardIcon, hint: "Stored on this device" },
 	{ id: "general", label: "General", icon: SettingsIcon },
@@ -563,6 +566,12 @@ export function SettingsDialogBody({
 							{active === "anki" && (
 								<SettingsSection title="Anki" testid="section-anki">
 									<AnkiSettings />
+								</SettingsSection>
+							)}
+							{/* Fork: study time (docs/study-time.md). */}
+							{active === "study-time" && (
+								<SettingsSection title="Study time" testid="section-study-time">
+									<StudyTimeSettings />
 								</SettingsSection>
 							)}
 							{active === "keyboard" && (

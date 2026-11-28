@@ -24,7 +24,8 @@
  *     would shadow every settings-page key change until restart.
  */
 
-const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session, shell, dialog, net: electronNet } = require("electron");
+const { app, BrowserWindow, Menu, Notification, ipcMain, nativeTheme, powerMonitor, session, shell, dialog, net: electronNet } = require("electron");
+const { createStudyGuard } = require("./study-guard.cjs");
 const { pickAttachmentPath } = require("./attachment-picker.cjs");
 const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
@@ -155,6 +156,7 @@ let subscriptionChild = null;
 // Per-launch request capability, never OAuth tokens and never renderer state.
 let desktopAPISecret = null;
 let reopenWindow = null;
+let studyGuard = null;
 const trustedAppWindows = new Set();
 
 // A GUI shell must never die to a stray exception (EPIPE dialogs, a race
@@ -244,10 +246,10 @@ function startServer(port) {
 		serverProcess = child;
 		chatgptChild = attachChatGPTChild(child, chatgpt);
 		subscriptionChild = attachSubscriptionChild(child, subscriptions);
-		// Fork (Claude and Antigravity connections): the server announces
-		// native CLI sessions, each connection on its own channel.
+		// Fork (Claude, Antigravity, study time): the server announces
+		// graceful-shutdown channels.
 		child.on("message", (message) => {
-			if ((message?.channel === "lh:claude" || message?.channel === "lh:antigravity") && message.op === "graceful") {
+			if ((message?.channel === "lh:claude" || message?.channel === "lh:antigravity" || message?.channel === "lh:study-time") && message.op === "graceful") {
 				child.lhGraceful = true;
 				(child.lhGracefulChannels ??= new Set()).add(message.channel);
 			}
@@ -397,6 +399,7 @@ function createWindow(url, beforeLoad) {
 	});
 
 	trustedAppWindows.add(win);
+	studyGuard?.attachWindow(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
 	const allowedOrigin = () => new URL(url).origin;
 	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
@@ -898,7 +901,10 @@ async function main() {
 			app.quit();
 		}
 	});
-	app.on("will-quit", () => forkUpdate?.installOnQuit());
+	app.on("will-quit", () => {
+		studyGuard?.dispose();
+		forkUpdate?.installOnQuit();
+	});
 
 	// Sidebar-at-narrow-window (owner, 2026-09-17): the renderer auto-closes
 	// the sidebar below SIDEBAR_AUTOCLOSE (928px); opening it again at that
@@ -922,6 +928,17 @@ async function main() {
 		appearance = normalizeAppearance(next);
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);
+	});
+	// Fork: study time desktop focus guard (docs/study-time.md).
+	studyGuard = createStudyGuard({
+		ipcMain,
+		BrowserWindow,
+		Notification,
+		powerMonitor,
+		trustedAppWindows,
+		trustedSender,
+		getOrigin: () => new URL(url).origin,
+		log,
 	});
 	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url); };
 	app.on("activate", () => {

@@ -116,6 +116,16 @@ contextBridge.exposeInMainWorld("lh", {
 			return () => ipcRenderer.removeListener("lh:fork-update-status", listener);
 		},
 	},
+	// Fork: study time desktop focus guard (docs/study-time.md).
+	studyGuard: {
+		getSnapshot: () => ipcRenderer.invoke("lh:study-guard:snapshot"),
+		notify: (payload) => ipcRenderer.invoke("lh:study-guard:notify", payload),
+		onEvent: (cb) => {
+			const listener = (_event, event) => cb(event);
+			ipcRenderer.on("lh:study-guard:event", listener);
+			return () => ipcRenderer.removeListener("lh:study-guard:event", listener);
+		},
+	},
 	onOpenSettings: (cb) => {
 		openSettingsListener = cb;
 		if (pendingOpenSettings !== null) {

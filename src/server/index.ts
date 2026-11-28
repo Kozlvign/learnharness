@@ -75,3 +75,13 @@ export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 // Fork: Anki cards (docs/anki.md).
 export { ankiCardResponse, ankiResponse, ankiStatus, ankiSyncResponse } from "./anki/http.ts";
+// Fork: study time (docs/study-time.md).
+export {
+	studyTimeActionResponse,
+	studyTimeBlockByIdResponse,
+	studyTimeBlocksResponse,
+	studyTimeExportResponse,
+	studyTimeResponse,
+	studyTimeSettingsResponse,
+	studyTimeStatsResponse,
+} from "./study-time/http.ts";

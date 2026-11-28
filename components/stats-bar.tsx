@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
+import { CLAUDE_CODE_PROVIDER, formatStudyMinutes, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model-picker";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
+// Fork: study time (docs/study-time.md).
+import { useOptionalStudyTime } from "@/components/study-time/study-time-provider";
 
 export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
 	const numerator = tokens === null ? "?" : formatTokens(tokens);
@@ -72,6 +74,8 @@ export function StatsBar({
 }) {
 	const [open, setOpen] = useState(false);
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
+	const studyTime = useOptionalStudyTime();
+	const sessionStudyMs = chatId && studyTime ? studyTime.sessionTotalFor(chatId) : null;
 	const modelChanged = useCallback((model: string | undefined) => {
 		setSelectedModel(model);
 		onModelChange?.(model);
@@ -168,6 +172,22 @@ export function StatsBar({
 								<div className="flex justify-between gap-2">
 									<span>Unpriced turns</span>
 									<span className="tabular-nums text-card-foreground">{unpriced}</span>
+								</div>
+							)}
+							{/* Fork: study time accumulated in this session (docs/study-time.md). */}
+							{sessionStudyMs !== null && sessionStudyMs > 0 && (
+								<div data-testid="stats-study-time" className="flex justify-between gap-2">
+									<span>Study time</span>
+									<button
+										type="button"
+										onClick={() => {
+											setOpen(false);
+											studyTime?.openStats();
+										}}
+										className="tabular-nums text-card-foreground underline-offset-2 hover:underline"
+									>
+										{formatStudyMinutes(sessionStudyMs)}
+									</button>
 								</div>
 							)}
 						</div>
