@@ -4,7 +4,15 @@
  * `{ error }` text. Writes carry ANKI_HEADER, which a cross-site form
  * cannot send.
  */
-import { ANKI_API, ANKI_HEADER, type AnkiCardRecord, type AnkiSettings, type AnkiStatus } from "@/src/core";
+import {
+	ANKI_API,
+	ANKI_HEADER,
+	type AnkiCardRecord,
+	type AnkiReorganizeResult,
+	type AnkiReorganizeStatus,
+	type AnkiSettings,
+	type AnkiStatus,
+} from "@/src/core";
 
 /** Shown when a request failed without a message of its own. */
 export const ANKI_REQUEST_FAILED = "Anki request failed";
@@ -75,6 +83,27 @@ export function saveAnkiSettings(patch: AnkiSettingsPatch): Promise<AnkiStatus> 
 /** Writes the cards that are ready and sends the queued ones now. */
 export function syncAnki(): Promise<AnkiStatus> {
 	return request("/sync", "POST");
+}
+
+function isReorganizeResult(value: unknown): value is AnkiReorganizeResult {
+	if (!value || typeof value !== "object") return false;
+	const result = value as Partial<AnkiReorganizeResult>;
+	return typeof result.moved === "number" && typeof result.total === "number" && typeof result.skippedMissing === "number";
+}
+
+/** Moves sent cards in Anki to match the current deck template and hierarchy. */
+export async function reorganizeAnki(): Promise<AnkiReorganizeStatus> {
+	const response = await fetch(`${ANKI_API}/reorganize`, {
+		method: "POST",
+		cache: "no-store",
+		headers: { [ANKI_HEADER]: "1" },
+	});
+	const body: unknown = await response.json().catch(() => null);
+	if (response.ok && isStatus(body) && isReorganizeResult((body as { reorganized?: unknown }).reorganized)) {
+		return body as AnkiReorganizeStatus;
+	}
+	const error = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+	throw new Error(typeof error === "string" && error.trim() ? error : `Anki request failed (${response.status})`);
 }
 
 /** Opens the card's note in Anki's browser. */

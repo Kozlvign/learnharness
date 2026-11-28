@@ -79,6 +79,7 @@ function miss(chatId: string, n: number, over: Partial<AnkiMiss> = {}): AnkiMiss
 		tool: "quiz",
 		kind: "wrong",
 		questionType: "check",
+		questionIntent: null,
 		question: `Question ${n}?`,
 		options: ["Alpha", "Beta"],
 		correctAnswer: "Alpha",
@@ -814,9 +815,9 @@ describe("anki pipeline: sending", () => {
 		assert.equal(rec.noteId, 4242);
 		assert.equal(rec.sentAt, new Date(T0).toISOString());
 		assert.deepEqual(h.anki.calls.map(([name]) => name), ["ensureNoteType", "ensureDeck", "addCardNote"]);
-		assert.deepEqual(h.anki.named("ensureDeck"), ["LearnHarness::Physics"]);
+		assert.deepEqual(h.anki.named("ensureDeck"), ["LearnHarness::Physics::Optics::Node::Concepts"]);
 		const [note] = h.anki.named("addCardNote") as Array<Parameters<AnkiPipelineClient["addCardNote"]>[0]>;
-		assert.equal(note!.deck, "LearnHarness::Physics");
+		assert.equal(note!.deck, "LearnHarness::Physics::Optics::Node::Concepts");
 		assert.deepEqual(note!.tags, ankiTags(rec));
 		assert.ok(note!.tags.includes("LearnHarness::confident-error"));
 		assert.deepEqual(note!.fields, ankiNoteFields({ ...rec, card: rec.card! }, { date: new Date(rec.createdAt), locale: "en" }));
@@ -1171,6 +1172,7 @@ describe("anki pipeline: the tutor's cards", () => {
 			questionType: null,
 			tool: "problem",
 			kind: "practiceNotSolved",
+			planNode: null,
 			question: "Prove that $\\sqrt{2}$ is irrational.",
 			missClass: "execution",
 			targets: ["n_sqrt2"],
@@ -1190,6 +1192,7 @@ describe("anki pipeline: the tutor's cards", () => {
 		assert.equal(h.writer.calls.length, 0, "the reserve never sees it");
 		assert.equal(rec.status, "sent");
 		const [note] = h.anki.named("addCardNote") as Array<Parameters<AnkiPipelineClient["addCardNote"]>[0]>;
+		assert.equal(note!.deck, "LearnHarness::Session c1::Exercises", "deck recomputed on link");
 		assert.ok(note!.tags.includes("LearnHarness::miss::not-solved"), "the note carries the linked miss's tags");
 		assert.ok(note!.tags.includes("LearnHarness::type::execution"));
 		assert.ok(!note!.tags.includes("LearnHarness::miss::wrong"));

@@ -22,6 +22,7 @@
 import { healEncodedArguments } from "../argument-heal.ts";
 import { resolveTargetId } from "../chains.ts";
 import type { ChatRecord } from "../contracts/chat.ts";
+import { derivePlanStatusesLh } from "../contracts/plan.ts";
 import { practiceEvidenceOf, type HintRung, type PracticeEvidence } from "../evidence.ts";
 import {
 	PRACTICE_CONCLUDE_TOOL,
@@ -32,10 +33,25 @@ import {
 	type LhMessage,
 } from "../native-messages.ts";
 import { QUESTION_TOOLS } from "../pending.ts";
-import { coerceCorrectAnswer, normalizeOptions, normalizeQuizType, type QuizOption } from "../question-core.ts";
+import {
+	TEACH_INTENTS,
+	coerceCorrectAnswer,
+	normalizeOptions,
+	normalizeQuizType,
+	type QuizOption,
+	type TeachIntent,
+} from "../question-core.ts";
 import { parseExplainInput, parseQuizInput } from "../tool-parts.ts";
 import { stripModelValueDebris } from "../value-debris.ts";
-import type { AnkiMiss, AnkiMissKind, AnkiPhase, AnkiSettings, AnkiTrigger } from "./contract.ts";
+import {
+	ANKI_CARD_TOOL,
+	type AnkiCardRecord,
+	type AnkiMiss,
+	type AnkiMissKind,
+	type AnkiPhase,
+	type AnkiSettings,
+	type AnkiTrigger,
+} from "./contract.ts";
 
 /** Each kind is switched by one trigger; free-text misses ride `wrong`. */
 const TRIGGER_OF: Readonly<Record<AnkiMissKind, AnkiTrigger>> = {
@@ -98,12 +114,22 @@ const joinBlocks = (parts: readonly unknown[]): string =>
 		.map((part) => part.trim())
 		.join("\n\n");
 
+const TEACH_INTENT_SET: ReadonlySet<string> = new Set(TEACH_INTENTS);
+
 /** The plan node a teach question is about (the teach schemas require it). */
 function nodeIdOf(args: Record<string, unknown> | null): string | null {
 	const raw = args?.nodeId;
 	if (typeof raw !== "string") return null;
 	const id = stripModelValueDebris(raw);
 	return id === "" ? null : id;
+}
+
+/** Why a teach question was posed (docs/rigor.md), or null when absent/unknown. */
+function intentOf(args: Record<string, unknown> | null): TeachIntent | null {
+	const raw = args?.intent;
+	if (typeof raw !== "string") return null;
+	const cleaned = stripModelValueDebris(raw).toLowerCase();
+	return TEACH_INTENT_SET.has(cleaned) ? (cleaned as TeachIntent) : null;
 }
 
 /** probe/recall → probe; quiz/explain → teach. Before the probe tools got
@@ -246,6 +272,7 @@ function questionMiss(
 	const nodeId = phase === "teach" ? nodeIdOf(args) : null;
 	const questionType =
 		phase === "teach" ? (normalizeQuizType(args?.type) ?? normalizeQuizType(answer.questionType) ?? null) : null;
+	const questionIntent = phase === "teach" ? intentOf(args) : null;
 	const planNode = nodeId ? (record.tree?.nodes.find((node) => node.id === nodeId)?.title ?? null) : null;
 	const dontKnow = answer.dontKnow === true;
 	const common = {
@@ -253,6 +280,7 @@ function questionMiss(
 		phase,
 		tool,
 		questionType,
+		questionIntent,
 		learnerThinking: thinkingOf(answer),
 		missClass: null,
 		rung: null,
@@ -432,6 +460,7 @@ function practiceMisses(record: Pick<ChatRecord, "id" | "kind" | "messages">): F
 				tool: PRACTICE_PROBLEM_TOOL,
 				kind,
 				questionType: null,
+				questionIntent: null,
 				question: stringOf(problem?.statement),
 				options: [],
 				correctAnswer: stringOf(problem?.modelSolution),
@@ -719,4 +748,67 @@ export function ankiTutorRepliesAfter(record: Pick<ChatRecord, "messages">, miss
 		if (stop !== "error" && stop !== "aborted") replied = true;
 	}
 	return replied ? replies + 1 : replies;
+}
+
+/** The active plan node's title in a teaching record (optionally up to
+ *  `upToMessageIndex` inclusive), or null when there is no tree or no
+ *  tagged question yet. */
+export function ankiCurrentPlanNode(
+	record: Pick<ChatRecord, "messages" | "tree">,
+	upToMessageIndex?: number,
+): string | null {
+	if (!record.tree || record.tree.nodes.length === 0) return null;
+	const slice = upToMessageIndex === undefined ? record.messages : record.messages.slice(0, upToMessageIndex + 1);
+	const current = derivePlanStatusesLh(record.tree, slice).current;
+	if (!current) return null;
+	return record.tree.nodes.find((node) => node.id === current)?.title ?? null;
+}
+
+/** The toolCallId inside a miss key (`${chatId}:${toolCallId}[#N]`). */
+function callIdFromMissKey(key: string): string | null {
+	const colon = key.indexOf(":");
+	if (colon < 0) return null;
+	const rest = key.slice(colon + 1);
+	const hash = rest.lastIndexOf("#");
+	return hash > 0 && /^\d+$/.test(rest.slice(hash + 1)) ? rest.slice(0, hash) : rest;
+}
+
+/** Recover a card's plan node title and teach question intent from its chat
+ *  record, falling back to what is already stored on the ledger record. Used
+ *  when reorganizing cards created before these fields were persisted. */
+export function ankiCardContextFromChat(
+	record: Pick<ChatRecord, "messages" | "tree"> | null,
+	card: Pick<AnkiCardRecord, "key" | "covers" | "toolCallId" | "phase" | "kind" | "planNode" | "questionIntent">,
+): { planNode: string | null; questionIntent: TeachIntent | null } {
+	const storedPlanNode = card.planNode ?? null;
+	const storedIntent = card.questionIntent ?? null;
+	if (card.phase !== "teach" || !record) return { planNode: storedPlanNode, questionIntent: card.phase === "teach" ? storedIntent : null };
+
+	const targetCallId = (card.covers ? callIdFromMissKey(card.covers) : null) ?? card.toolCallId;
+	let matchedCall: { name: string; args: Record<string, unknown> | null; messageIndex: number } | null = null;
+	record.messages.forEach((message, messageIndex) => {
+		if (roleOf(message) !== "assistant") return;
+		const content = (message as { content?: unknown }).content;
+		if (!Array.isArray(content)) return;
+		for (const block of content) {
+			const call = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
+			if (call.type === "toolCall" && call.id === targetCallId && typeof call.name === "string") {
+				matchedCall = { name: call.name, args: objectOf(call.arguments), messageIndex };
+			}
+		}
+	});
+	if (!matchedCall) return { planNode: storedPlanNode, questionIntent: storedIntent };
+
+	const { name, args, messageIndex } = matchedCall as { name: string; args: Record<string, unknown> | null; messageIndex: number };
+	if (name === ANKI_CARD_TOOL) {
+		const active = ankiCurrentPlanNode(record, messageIndex);
+		return { planNode: active ?? storedPlanNode, questionIntent: storedIntent };
+	}
+	const nodeId = nodeIdOf(args);
+	const resolvedNode = nodeId ? (record.tree?.nodes.find((node) => node.id === nodeId)?.title ?? null) : null;
+	const resolvedIntent = intentOf(args);
+	return {
+		planNode: resolvedNode ?? storedPlanNode,
+		questionIntent: resolvedIntent ?? storedIntent,
+	};
 }

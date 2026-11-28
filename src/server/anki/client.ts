@@ -97,6 +97,11 @@ export interface AnkiClient {
 	deleteNote(noteId: number): Promise<void>;
 	/** Opens Anki's card browser on the note. The note gone → AnkiNoteGoneError. */
 	openNote(noteId: number): Promise<void>;
+	/** Live card ids per note id for every note still present in Anki
+	 *  (deleted notes are omitted from the map). */
+	noteCards(noteIds: readonly number[]): Promise<Map<number, number[]>>;
+	/** Moves the given cards to `deck`, preserving review/FSRS history. */
+	changeDeck(cards: readonly number[], deck: string): Promise<void>;
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -390,6 +395,36 @@ export function createAnkiClient(options: AnkiClientOptions): AnkiClient {
 		async openNote(noteId: number): Promise<void> {
 			await requireNote(requireNoteId(noteId));
 			await call("guiBrowse", { query: `nid:${noteId}` }, timeoutMs);
+		},
+
+		async noteCards(noteIds: readonly number[]): Promise<Map<number, number[]>> {
+			const out = new Map<number, number[]>();
+			const valid = [...new Set(noteIds.map(requireNoteId))];
+			const CHUNK = 100;
+			for (let start = 0; start < valid.length; start += CHUNK) {
+				const slice = valid.slice(start, start + CHUNK);
+				const infos = await list("notesInfo", { notes: slice });
+				for (const raw of infos) {
+					const info = raw as { noteId?: unknown; cards?: unknown } | null | undefined;
+					const id = noteIdOf(info?.noteId);
+					if (id === null) continue;
+					const cards = Array.isArray(info?.cards)
+						? info.cards.map(noteIdOf).filter((cid): cid is number => cid !== null)
+						: [];
+					out.set(id, cards);
+				}
+			}
+			return out;
+		},
+
+		async changeDeck(cards: readonly number[], deck: string): Promise<void> {
+			const valid = [...new Set(cards.map(requireNoteId))];
+			if (valid.length === 0) return;
+			try {
+				await call("changeDeck", { cards: valid, deck }, timeoutMs);
+			} catch (cause) {
+				throw asSetupError(cause);
+			}
 		},
 	};
 }

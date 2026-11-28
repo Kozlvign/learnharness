@@ -24,10 +24,13 @@ const {
 	ANKI_NOTE_TYPE_NAME,
 	ANKI_REASONS,
 	DEFAULT_ANKI_SETTINGS,
+	LEGACY_DEFAULT_ANKI_DECK_TEMPLATE,
 } = await import("../src/core/anki/contract.ts");
 type AnkiCardRecord = import("../src/core/anki/contract.ts").AnkiCardRecord;
+type AnkiReorganizeStatus = import("../src/core/anki/contract.ts").AnkiReorganizeStatus;
 type AnkiSettings = import("../src/core/anki/contract.ts").AnkiSettings;
 type AnkiStatus = import("../src/core/anki/contract.ts").AnkiStatus;
+type ChatRecord = import("../src/core/contracts/chat.ts").ChatRecord;
 const store = await import("../src/server/anki/store.ts");
 const {
 	AnkiActionError,
@@ -61,9 +64,10 @@ class FakeAnki {
 	models = new Map<string, string[]>();
 	decks = new Set<string>(["Default"]);
 	notes = new Map<number, { deckName: string; modelName: string; fields: Record<string, string>; tags: string[] }>();
-	/** card id → its note, and whether it is in review (vs new/learning). */
-	cards = new Map<number, { noteId: number; review: boolean }>();
+	/** card id → its note, deck, and whether it is in review (vs new/learning). */
+	cards = new Map<number, { noteId: number; deck: string; review: boolean }>();
 	due: Array<{ cards: number[]; days: string }> = [];
+	deckMoves: Array<{ cards: number[]; deck: string }> = [];
 	browsed: string[] = [];
 	override: ((seen: Seen) => Reply | undefined) | null = null;
 	nextId = 1_700_000_000_000;
@@ -86,6 +90,7 @@ class FakeAnki {
 		this.notes.clear();
 		this.cards.clear();
 		this.due = [];
+		this.deckMoves = [];
 		this.browsed = [];
 		this.override = null;
 	}
@@ -98,10 +103,10 @@ class FakeAnki {
 		return this.requests.filter((seen) => seen.path === "/" && seen.body.action === action).map((seen) => seen.body.params as Json);
 	}
 
-	addNoteDirectly(lhId: string, review: boolean[] = [false]): number {
+	addNoteDirectly(lhId: string, review: boolean[] = [false], deck = "Default"): number {
 		const id = this.nextId++;
-		this.notes.set(id, { deckName: "Default", modelName: ANKI_NOTE_TYPE_NAME, fields: { "LH ID": lhId }, tags: [] });
-		for (const inReview of review) this.cards.set(this.nextId++, { noteId: id, review: inReview });
+		this.notes.set(id, { deckName: deck, modelName: ANKI_NOTE_TYPE_NAME, fields: { "LH ID": lhId }, tags: [] });
+		for (const inReview of review) this.cards.set(this.nextId++, { noteId: id, deck, review: inReview });
 		return id;
 	}
 
@@ -172,7 +177,7 @@ class FakeAnki {
 				if (taken && !note.options?.allowDuplicate) return fail("cannot create note because it is a duplicate");
 				const id = this.nextId++;
 				this.notes.set(id, { deckName: note.deckName, modelName: note.modelName, fields: note.fields, tags: note.tags });
-				this.cards.set(this.nextId++, { noteId: id, review: false });
+				this.cards.set(this.nextId++, { noteId: id, deck: note.deckName, review: false });
 				return ok(id);
 			}
 			case "findNotes": {
@@ -191,6 +196,21 @@ class FakeAnki {
 			case "setDueDate":
 				this.due.push({ cards: p.cards, days: p.days });
 				return ok(true);
+			case "changeDeck": {
+				const deck = String(p.deck ?? "");
+				this.decks.add(deck);
+				const cardIds = p.cards as number[];
+				for (const cid of cardIds) {
+					const card = this.cards.get(cid);
+					if (card) {
+						card.deck = deck;
+						const note = this.notes.get(card.noteId);
+						if (note) note.deckName = deck;
+					}
+				}
+				this.deckMoves.push({ cards: cardIds, deck });
+				return ok(null);
+			}
 			case "deleteNotes":
 				for (const id of p.notes as number[]) {
 					this.notes.delete(id);
@@ -443,6 +463,21 @@ describe("AnkiConnect client", () => {
 		assert.deepEqual(fake.actions(), ["notesInfo"], "the browser is not opened on nothing");
 		await assert.rejects(client.deleteNote(-1), AnkiActionError);
 	});
+
+	it("noteCards lists live cards per note and changeDeck moves them to the target deck", async () => {
+		const client = createAnkiClient({ url: fake.url, apiKey: null });
+		const n1 = fake.addNoteDirectly(LH_ID, [true, false], "LearnHarness");
+		const n2 = fake.addNoteDirectly("1111111111111111", [false], "LearnHarness");
+		const cards = await client.noteCards([n1, n2, 999_999]);
+		assert.deepEqual(cards.get(n1), fake.cardsOf(n1));
+		assert.deepEqual(cards.get(n2), fake.cardsOf(n2));
+		assert.equal(cards.has(999_999), false, "deleted note omitted");
+
+		await client.ensureDeck("LearnHarness::Calculus::Cap 01::Concepts");
+		await client.changeDeck(cards.get(n1)!, "LearnHarness::Calculus::Cap 01::Concepts");
+		assert.equal(fake.notes.get(n1)!.deckName, "LearnHarness::Calculus::Cap 01::Concepts");
+		assert.deepEqual(fake.deckMoves, [{ cards: fake.cardsOf(n1), deck: "LearnHarness::Calculus::Cap 01::Concepts" }]);
+	});
 });
 
 describe("ankiAddonInstalled", () => {
@@ -524,7 +559,7 @@ describe("Anki settings store", () => {
 		assert.equal(saved.enabled, true);
 		assert.equal(saved.apiKey, "key");
 		assert.equal(saved.perSessionLimit, DEFAULT_ANKI_SETTINGS.perSessionLimit, "out of range: the default");
-		assert.deepEqual(JSON.parse(fs.readFileSync(store.ankiSettingsFile(), "utf8")), saved);
+		assert.deepEqual(JSON.parse(fs.readFileSync(store.ankiSettingsFile(), "utf8")), { version: 2, ...saved });
 		assert.deepEqual(dataFiles(), ["anki.json"], "no temporary file left behind");
 		assert.deepEqual(store.ankiSettings(), saved);
 
@@ -558,6 +593,27 @@ describe("Anki settings store", () => {
 		assert.equal(store.saveAnkiSettings({ ...on, enabled: false }).enabledAt, on.enabledAt, "turned off: kept");
 		const again = store.saveAnkiSettings({ ...on, enabled: true });
 		assert.ok(again.enabledAt !== null && again.enabledAt > on.enabledAt!, "turned on again: now");
+	});
+
+	it("upgrades unversioned legacy default deckTemplate once while preserving custom templates and explicit choices", () => {
+		const file = store.ankiSettingsFile();
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		// Unversioned file with the legacy default upgrades to the new default.
+		fs.writeFileSync(file, JSON.stringify({ ...DEFAULT_ANKI_SETTINGS, enabled: true, deckTemplate: LEGACY_DEFAULT_ANKI_DECK_TEMPLATE }));
+		assert.equal(store.ankiSettings().deckTemplate, DEFAULT_ANKI_SETTINGS.deckTemplate);
+
+		// Unversioned file with a custom template stays untouched.
+		const nextTime = new Date(Date.now() + 5_000);
+		fs.writeFileSync(file, JSON.stringify({ ...DEFAULT_ANKI_SETTINGS, enabled: true, deckTemplate: "Custom::{folder}" }));
+		fs.utimesSync(file, nextTime, nextTime);
+		assert.equal(store.ankiSettings().deckTemplate, "Custom::{folder}");
+
+		// Explicitly saving the legacy template stamps version 2, so re-reads keep it.
+		const saved = store.saveAnkiSettings({ ...DEFAULT_ANKI_SETTINGS, enabled: true, deckTemplate: LEGACY_DEFAULT_ANKI_DECK_TEMPLATE });
+		assert.equal(saved.deckTemplate, LEGACY_DEFAULT_ANKI_DECK_TEMPLATE);
+		const later = new Date(Date.now() + 10_000);
+		fs.utimesSync(file, later, later);
+		assert.equal(store.ankiSettings().deckTemplate, LEGACY_DEFAULT_ANKI_DECK_TEMPLATE);
 	});
 });
 
@@ -840,7 +896,7 @@ describe("Anki HTTP API", () => {
 		assert.deepEqual(status.settings.triggers, { ...DEFAULT_ANKI_SETTINGS.triggers, lowConfidence: false });
 		assert.equal(status.connection.state, "unreachable");
 		assert.equal(typeof status.settings.enabledAt, "string", "turned on: the server stamps it");
-		assert.deepEqual(JSON.parse(fs.readFileSync(store.ankiSettingsFile(), "utf8")), status.settings);
+		assert.deepEqual(JSON.parse(fs.readFileSync(store.ankiSettingsFile(), "utf8")), { version: 2, ...status.settings });
 	});
 
 	it("PUT is a partial merge; the apiKey is write-only", async () => {
@@ -1074,5 +1130,84 @@ describe("Anki HTTP API", () => {
 		const response = await handlers.ankiCardResponse(cardAction(LH_ID, "DELETE"), LH_ID);
 		assert.equal(response.status, 200);
 		assert.equal(store.readAnkiLedger().cards[0]!.status, "removed");
+	});
+
+	it("reorganize: moves sent cards to hierarchical subdecks, updates queued cards, and skips deleted notes", async () => {
+		const chats: Record<string, ChatRecord> = {
+			"chat-calc": {
+				id: "chat-calc",
+				title: "Cálculo I (Stewart)",
+				createdAt: ISO,
+				updatedAt: ISO,
+				kind: "teach",
+				tree: {
+					nodes: [
+						{ id: "n1", title: "Cap 01 - Funções e Modelos" },
+						{ id: "n2", title: "Cap 02 - Limites" },
+					],
+					edges: [{ from: "n1", to: "n2" }],
+					version: 1,
+				},
+				messages: [
+					{
+						id: "m1",
+						role: "assistant",
+						content: [{ type: "toolCall", id: "q-ex", name: "quiz", arguments: { type: "check", nodeId: "n1", intent: "exercise", question: "Q1" } }],
+					},
+					{
+						id: "m2",
+						role: "assistant",
+						content: [{ type: "toolCall", id: "ac-concept", name: "anki_card", arguments: { reason: "concept", front: "F", back: "B", why: "", pitfall: "" } }],
+					},
+				] as unknown as ChatRecord["messages"],
+			},
+			"chat-prac": {
+				id: "chat-prac",
+				title: "Lista de Derivadas",
+				createdAt: ISO,
+				updatedAt: ISO,
+				kind: "practice",
+				messages: [],
+			},
+		};
+		const reorgHandlers = ankiHttp.createAnkiHttp({
+			runPipeline: async () => {},
+			getChat: (id) => chats[id] ?? null,
+			folderPath: (id) => (id === "chat-calc" ? ["Books"] : []),
+			locale: () => "pt-BR",
+		});
+
+		assert.equal((await reorgHandlers.ankiReorganizeResponse(api("/api/anki/reorganize", { method: "POST" }, false))).status, 403);
+		assert.equal((await reorgHandlers.ankiReorganizeResponse(api("/api/anki/reorganize", { method: "GET" }))).status, 405);
+		assert.equal((await reorgHandlers.ankiReorganizeResponse(api("/api/anki/reorganize", { method: "POST" }))).status, 409);
+
+		enable();
+		const nConcept = fake.addNoteDirectly("1111111111111111", [true], "LearnHarness");
+		const nExercise = fake.addNoteDirectly("2222222222222222", [false], "LearnHarness");
+		const nPractice = fake.addNoteDirectly("3333333333333333", [false], "LearnHarness");
+		writeLedger([
+			cardRecord({ id: "1111111111111111", key: "chat-calc:ac-concept", chatId: "chat-calc", toolCallId: "ac-concept", sessionTitle: "Old title", phase: "teach", kind: "concept", status: "sent", noteId: nConcept, deck: "LearnHarness" }),
+			cardRecord({ id: "2222222222222222", key: "chat-calc:q-ex", chatId: "chat-calc", toolCallId: "q-ex", sessionTitle: "Old title", phase: "teach", kind: "wrong", status: "sent", noteId: nExercise, deck: "LearnHarness" }),
+			cardRecord({ id: "3333333333333333", key: "chat-prac:p1", chatId: "chat-prac", toolCallId: "p1", sessionTitle: "Lista de Derivadas", phase: "practice", kind: "practiceNotSolved", status: "sent", noteId: nPractice, deck: "LearnHarness" }),
+			cardRecord({ id: "4444444444444444", key: "chat-prac:gone", chatId: "chat-prac", toolCallId: "gone", sessionTitle: "Lista de Derivadas", phase: "practice", kind: "practiceNotSolved", status: "sent", noteId: 999_999, deck: "LearnHarness" }),
+			cardRecord({ id: "5555555555555555", key: "chat-prac:queued", chatId: "chat-prac", toolCallId: "queued", sessionTitle: "Lista de Derivadas", phase: "practice", kind: "practiceHeavyHint", status: "queued", deck: "LearnHarness", card: { front: "F", back: "B", why: "", pitfall: "" } }),
+		]);
+
+		const res = await reorgHandlers.ankiReorganizeResponse(api("/api/anki/reorganize", { method: "POST" }));
+		assert.equal(res.status, 200);
+		const body = (await res.json()) as AnkiReorganizeStatus;
+		assert.deepEqual(body.reorganized, { moved: 3, total: 3, skippedMissing: 1 });
+		assert.equal(fake.notes.get(nConcept)!.deckName, "LearnHarness::Books::Cálculo I (Stewart)::Cap 01 - Funções e Modelos::Conceitos");
+		assert.equal(fake.notes.get(nExercise)!.deckName, "LearnHarness::Books::Cálculo I (Stewart)::Cap 01 - Funções e Modelos::Exercícios");
+		assert.equal(fake.notes.get(nPractice)!.deckName, "LearnHarness::Lista de Derivadas::Exercícios");
+
+		const stored = store.readAnkiLedger().cards;
+		assert.equal(stored.find((c) => c.id === "1111111111111111")!.deck, "LearnHarness::Books::Cálculo I (Stewart)::Cap 01 - Funções e Modelos::Conceitos");
+		assert.equal(stored.find((c) => c.id === "2222222222222222")!.deck, "LearnHarness::Books::Cálculo I (Stewart)::Cap 01 - Funções e Modelos::Exercícios");
+		assert.equal(stored.find((c) => c.id === "5555555555555555")!.deck, "LearnHarness::Lista de Derivadas::Exercícios", "queued card deck updated too");
+
+		// Running again is idempotent: 0 moved.
+		const again = (await (await reorgHandlers.ankiReorganizeResponse(api("/api/anki/reorganize", { method: "POST" }))).json()) as AnkiReorganizeStatus;
+		assert.deepEqual(again.reorganized, { moved: 0, total: 3, skippedMissing: 1 });
 	});
 });

@@ -16,6 +16,7 @@
  */
 
 import type { HintRung, MissClass } from "../evidence.ts";
+import type { TeachIntent } from "../question-core.ts";
 
 export const ANKI_API = "/api/anki";
 /** Writes carry this header, which a cross-site form cannot send. */
@@ -83,7 +84,10 @@ export interface AnkiSettings {
 	/** Deck name template, `::` separates subdecks. Placeholders:
 	 *  `{folder}` (alias `{pasta}`) = the session's folder path in the
 	 *  sources list, nested with `::`; `{session}` (alias `{sessao}`) = the
-	 *  session title. An empty placeholder drops its segment. */
+	 *  session title; `{unit}` (aliases `{unidade}`, `{chapter}`,
+	 *  `{capitulo}`) = the plan node's title; `{kind}` (aliases `{tipo}`,
+	 *  `{category}`, `{categoria}`) = Concepts / Exercises (localized to the
+	 *  interface language). An empty placeholder drops its segment. */
 	deckTemplate: string;
 	triggers: Record<AnkiTrigger, boolean>;
 	/** 0–100: a correct answer at or below this confidence counts as a guess. */
@@ -101,11 +105,17 @@ export interface AnkiSettings {
 	enabledAt: string | null;
 }
 
+/** The previous default deck template; unversioned settings files that still
+ *  carry it verbatim are upgraded once to the new default. */
+export const LEGACY_DEFAULT_ANKI_DECK_TEMPLATE = "LearnHarness::{folder}";
+
+export type AnkiCardCategory = "concepts" | "exercises";
+
 export const DEFAULT_ANKI_SETTINGS: AnkiSettings = Object.freeze({
 	enabled: false,
 	url: ANKICONNECT_DEFAULT_URL,
 	apiKey: null,
-	deckTemplate: "LearnHarness::{folder}",
+	deckTemplate: "LearnHarness::{folder}::{session}::{unit}::{kind}",
 	triggers: Object.freeze({
 		wrong: true,
 		dontKnow: true,
@@ -143,6 +153,8 @@ export interface AnkiMiss {
 	kind: AnkiMissKind;
 	/** Teach questions only. */
 	questionType: "predict" | "check" | null;
+	/** Teach questions only (docs/rigor.md): why the question was posed. */
+	questionIntent: TeachIntent | null;
 	/** The question text, or the practice problem statement. */
 	question: string;
 	/** Multiple-choice option labels in authored order; [] otherwise. */
@@ -288,6 +300,10 @@ export interface AnkiCardRecord {
 	sessionTitle: string;
 	phase: AnkiPhase;
 	kind: AnkiCardKind;
+	/** The plan node's title when the card was made (teaching sessions). */
+	planNode?: string | null;
+	/** The teach question's intent (docs/rigor.md), when from a teach question. */
+	questionIntent?: TeachIntent | null;
 	/** Set when the card is written; absent while waiting (a record from
 	 *  before this field, with a card, counts as "writer"). */
 	writtenBy?: AnkiCardAuthor;
@@ -369,6 +385,8 @@ export type AnkiConnection =
  *                                 `enabledAt` is ignored (server-managed).
  * POST /api/anki/sync             runs the pipeline now (writes waiting cards
  *                                 that are ready, sends queued ones) → AnkiStatus
+ * POST /api/anki/reorganize       moves sent cards in Anki to match the current
+ *                                 deck template and hierarchy → AnkiReorganizeStatus
  * GET  /api/anki/cards/<id>       → { card: AnkiCardRecord | null } from the
  *                                 ledger only (no Anki call): the chat's
  *                                 card status. No header needed.
@@ -390,4 +408,14 @@ export interface AnkiStatus {
 	cards: AnkiCardRecord[];
 	/** waiting + queued. */
 	pending: number;
+}
+
+export interface AnkiReorganizeResult {
+	moved: number;
+	total: number;
+	skippedMissing: number;
+}
+
+export interface AnkiReorganizeStatus extends AnkiStatus {
+	reorganized: AnkiReorganizeResult;
 }

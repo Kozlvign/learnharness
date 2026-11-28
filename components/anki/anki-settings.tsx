@@ -24,6 +24,7 @@ import {
 	DEFAULT_ANKI_SETTINGS,
 	type AnkiCardRecord,
 	type AnkiConnection,
+	type AnkiReorganizeResult,
 	type AnkiStatus,
 	type AnkiTrigger,
 } from "@/src/core";
@@ -34,6 +35,7 @@ import {
 	loadAnkiStatus,
 	openAnkiCard,
 	removeAnkiCard,
+	reorganizeAnki,
 	retryAnkiCard,
 	saveAnkiSettings,
 	syncAnki,
@@ -137,17 +139,19 @@ function limitOptions(current: number): number[] {
 
 // ─── the view ───────────────────────────────────────────────────────────────
 
-export type AnkiBusy = "check" | "send" | null;
+export type AnkiBusy = "check" | "send" | "reorganize" | null;
 
 export interface AnkiSettingsViewProps {
 	/** null until the first load. */
 	status: AnkiStatus | null;
-	/** The last failed request (load, save, check, send). */
+	/** The last failed request (load, save, check, send, reorganize). */
 	error: string | null;
 	/** A failed card action, shown under its row. */
 	cardError: { id: string; error: string } | null;
 	/** The connection request running, if any. */
 	busy: AnkiBusy;
+	/** The last deck reorganization outcome, if any. */
+	reorganizeResult?: AnkiReorganizeResult | null;
 	/** The card whose action is running, if any. */
 	busyCard: string | null;
 	/** The card whose Remove waits for Confirm, if any. */
@@ -157,6 +161,7 @@ export interface AnkiSettingsViewProps {
 	onSettings: (patch: AnkiSettingsPatch) => void;
 	onCheck: () => void;
 	onSendNow: () => void;
+	onReorganize?: () => void;
 	onOpenCard: (id: string) => void;
 	onRetryCard: (id: string) => void;
 	/** Remove pressed (an id) or Cancel pressed (null). */
@@ -165,16 +170,23 @@ export interface AnkiSettingsViewProps {
 	onRemoveCard: (id: string) => void;
 }
 
+function ankiReorganizeText(result: AnkiReorganizeResult): string {
+	if (result.moved === 0) return result.total === 0 ? "No sent cards to reorganize." : "All cards are already in their decks.";
+	return result.moved === 1 ? "1 card moved to its deck." : `${result.moved} cards moved to their decks.`;
+}
+
 export function AnkiSettingsView({
 	status,
 	error,
 	cardError,
 	busy,
+	reorganizeResult = null,
 	busyCard,
 	removing,
 	onSettings,
 	onCheck,
 	onSendNow,
+	onReorganize,
 	onOpenCard,
 	onRetryCard,
 	onRemoveAsk,
@@ -183,6 +195,7 @@ export function AnkiSettingsView({
 	const settings = status?.settings ?? null;
 	const enabled = settings?.enabled === true;
 	const cards = status ? status.cards.slice(0, ANKI_RECENT_CARDS) : [];
+	const hasSentCards = status ? status.cards.some((card) => card.status === "sent" && !card.duplicateOf && card.noteId !== undefined) : false;
 	const change = (patch: AnkiSettingsPatch) => {
 		if (settings) onSettings(patch);
 	};
@@ -201,7 +214,7 @@ export function AnkiSettingsView({
 					<AnkiConnectionRow status={status} busy={busy} onCheck={onCheck} onSendNow={onSendNow} />
 					<SettingsRow
 						label="Deck"
-						hint="{folder}: the session's folder in your sources. {session}: the session name. :: separates subdecks."
+						hint="{folder}: the session's folder in your sources. {session}: the session name. {unit}: the plan unit. {kind}: Concepts or Exercises. :: separates subdecks."
 						testid="anki-deck"
 					>
 						<CommitInput
@@ -212,6 +225,26 @@ export function AnkiSettingsView({
 							onCommit={(next) => { change({ deckTemplate: next || DEFAULT_ANKI_SETTINGS.deckTemplate }); return true; }}
 						/>
 					</SettingsRow>
+					{(hasSentCards || reorganizeResult !== null) && onReorganize && (
+						<div className="flex flex-wrap items-center gap-3 pb-1" data-testid="anki-reorganize-row">
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								className="cursor-pointer disabled:cursor-not-allowed"
+								disabled={busy !== null}
+								onClick={onReorganize}
+								data-testid="anki-reorganize"
+							>
+								{busy === "reorganize" ? "Reorganizing…" : "Reorganize decks"}
+							</Button>
+							{reorganizeResult !== null && busy !== "reorganize" && (
+								<span role="status" className="text-xs text-muted-foreground" data-testid="anki-reorganize-result">
+									{ankiReorganizeText(reorganizeResult)}
+								</span>
+							)}
+						</div>
+					)}
 					<SettingsGroup label="Which mistakes" testid="group-anki-triggers">
 						{ANKI_TRIGGERS.map((trigger) => (
 							<SettingsRow key={trigger} label={ANKI_TRIGGER_LABELS[trigger]} testid={`anki-trigger-${trigger}`}>
@@ -445,6 +478,7 @@ export function AnkiSettings() {
 	const [error, setError] = useState<string | null>(null);
 	const [cardError, setCardError] = useState<{ id: string; error: string } | null>(null);
 	const [busy, setBusy] = useState<AnkiBusy>(null);
+	const [reorganizeResult, setReorganizeResult] = useState<AnkiReorganizeResult | null>(null);
 	const [busyCard, setBusyCard] = useState<string | null>(null);
 	const [removing, setRemoving] = useState<string | null>(null);
 	const latest = useRef(0);
@@ -482,6 +516,24 @@ export function AnkiSettings() {
 		if (alive.current) setBusy(null);
 	};
 
+	const reorganize = async () => {
+		setBusy("reorganize");
+		setError(null);
+		setReorganizeResult(null);
+		const ticket = ++latest.current;
+		try {
+			const next = await reorganizeAnki();
+			if (alive.current && ticket === latest.current) {
+				setStatus(next);
+				setReorganizeResult(next.reorganized);
+			}
+		} catch (failure) {
+			if (alive.current) setError(failure instanceof Error && failure.message ? failure.message : ANKI_REQUEST_FAILED);
+		} finally {
+			if (alive.current) setBusy(null);
+		}
+	};
+
 	const save = async (patch: AnkiSettingsPatch) => {
 		// Shown at once; the server's answer (normalized) replaces it. The key
 		// itself never enters the state: only whether one is stored.
@@ -494,6 +546,7 @@ export function AnkiSettings() {
 			},
 		);
 		setError(null);
+		setReorganizeResult(null);
 		const saved = await run(() => saveAnkiSettings(patch), setError);
 		// A refused save: show what is stored again, keeping the error.
 		if (!saved && alive.current) void run(loadAnkiStatus, () => {});
@@ -512,11 +565,13 @@ export function AnkiSettings() {
 			error={error}
 			cardError={cardError}
 			busy={busy}
+			reorganizeResult={reorganizeResult}
 			busyCard={busyCard}
 			removing={removing}
 			onSettings={(next) => void save(next)}
 			onCheck={() => void connection("check", loadAnkiStatus)}
 			onSendNow={() => void connection("send", syncAnki)}
+			onReorganize={() => void reorganize()}
 			onOpenCard={(id) => void cardAction(id, () => openAnkiCard(id))}
 			onRetryCard={(id) => void cardAction(id, () => retryAnkiCard(id))}
 			onRemoveAsk={(id) => {

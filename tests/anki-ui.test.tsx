@@ -40,7 +40,7 @@ import {
 	ankiTruncate,
 	type AnkiSettingsViewProps,
 } from "../components/anki/anki-settings.tsx";
-import { loadAnkiCard, loadAnkiStatus, openAnkiCard, removeAnkiCard, retryAnkiCard, saveAnkiSettings, syncAnki } from "../components/anki/api.ts";
+import { loadAnkiCard, loadAnkiStatus, openAnkiCard, removeAnkiCard, reorganizeAnki, retryAnkiCard, saveAnkiSettings, syncAnki } from "../components/anki/api.ts";
 import { ankiCardAuthorLabel } from "../components/anki/card-record.ts";
 import {
 	ANKI_CHIP_RECHECK_MS,
@@ -113,6 +113,7 @@ function render(value: AnkiStatus | null, props: Partial<AnkiSettingsViewProps> 
 			onSettings={noop}
 			onCheck={noop}
 			onSendNow={noop}
+			onReorganize={noop}
 			onOpenCard={noop}
 			onRetryCard={noop}
 			onRemoveAsk={noop}
@@ -251,13 +252,34 @@ describe("Settings → Anki: deck, mistakes, limit, API key", () => {
 	it("the deck shows the stored template and the placeholders hint", () => {
 		const page = doc(render(status()));
 		const row = q(page, "anki-deck")!;
-		assert.equal(q(row, "input-anki-deck")!.getAttribute("value"), "LearnHarness::{folder}");
+		assert.equal(q(row, "input-anki-deck")!.getAttribute("value"), "LearnHarness::{folder}::{session}::{unit}::{kind}");
 		assert.equal(q(row, "input-anki-deck")!.getAttribute("aria-label"), "Deck");
 		assert.match(text(row), /^Deck/);
 		assert.match(
 			text(row),
-			/\{folder\}: the session's folder in your sources\. \{session\}: the session name\. :: separates subdecks\./,
+			/\{folder\}: the session's folder in your sources\. \{session\}: the session name\. \{unit\}: the plan unit\. \{kind\}: Concepts or Exercises\. :: separates subdecks\./,
 		);
+		assert.equal(q(page, "anki-reorganize"), null, "hidden when there are no sent cards");
+	});
+
+	it("Reorganize decks shows when there are sent cards, locks while busy, and reports the result", () => {
+		const idle = doc(render(status({ cards: [card()] })));
+		assert.equal(text(q(idle, "anki-reorganize")), "Reorganize decks");
+		assert.ok(!q(idle, "anki-reorganize")!.hasAttribute("disabled"));
+		assert.equal(q(idle, "anki-reorganize-result"), null);
+
+		const busy = doc(render(status({ cards: [card()] }), { busy: "reorganize" }));
+		assert.equal(text(q(busy, "anki-reorganize")), "Reorganizing…");
+		assert.ok(q(busy, "anki-reorganize")!.hasAttribute("disabled"));
+
+		const moved = doc(render(status({ cards: [card()] }), { reorganizeResult: { moved: 18, total: 18, skippedMissing: 0 } }));
+		assert.equal(text(q(moved, "anki-reorganize-result")), "18 cards moved to their decks.");
+
+		const one = doc(render(status({ cards: [card()] }), { reorganizeResult: { moved: 1, total: 1, skippedMissing: 0 } }));
+		assert.equal(text(q(one, "anki-reorganize-result")), "1 card moved to its deck.");
+
+		const none = doc(render(status({ cards: [card()] }), { reorganizeResult: { moved: 0, total: 18, skippedMissing: 0 } }));
+		assert.equal(text(q(none, "anki-reorganize-result")), "All cards are already in their decks.");
 	});
 
 	it("the five mistakes, in the contract's order, each with its switch", () => {
@@ -780,6 +802,29 @@ describe("Settings → Anki, mounted", () => {
 		assert.equal(q(rowOf(), "anki-card-confirm"), null);
 		assert.equal(q(rowOf(), "anki-card-remove"), null);
 	});
+
+	it("Reorganize decks posts to /reorganize with the header and displays the moved count", async () => {
+		const sentCard = card({ status: "sent" });
+		const calls: string[] = [];
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const method = init?.method ?? "GET";
+			calls.push(`${method} ${String(input)}`);
+			if (method === "POST") {
+				assert.equal((init?.headers as Record<string, string>)[ANKI_HEADER], "1");
+				return Response.json({ ...status({ cards: [sentCard] }), reorganized: { moved: 18, total: 18, skippedMissing: 0 } });
+			}
+			return Response.json(status({ cards: [sentCard] }));
+		}) as typeof fetch;
+
+		host = page.createElement("div") as unknown as HTMLElement;
+		page.body.append(host);
+		root = createRoot(host);
+		await act(async () => root!.render(<AnkiSettingsContainer />));
+		await settle();
+		await click(q(page, "anki-reorganize"));
+		assert.deepEqual(calls, [`GET ${ANKI_API}`, `POST ${ANKI_API}/reorganize`]);
+		assert.equal(text(q(page, "anki-reorganize-result")), "18 cards moved to their decks.");
+	});
 });
 
 // ─── the settings dialog ─────────────────────────────────────────────────────
@@ -864,6 +909,11 @@ describe("Settings → Anki in Portuguese", () => {
 		render(status({ connection: { state: "unauthorized", error: "valid api key must be provided" } })),
 		render(status({ connection: { state: "error", error: "unsupported action" } })),
 		render(status({ pending: 2 }), { busy: "check" }),
+		render(status({ cards: [everyStatus[2]!] }), { busy: "reorganize" }),
+		render(status({ cards: [everyStatus[2]!] }), { reorganizeResult: { moved: 18, total: 18, skippedMissing: 0 } }),
+		render(status({ cards: [everyStatus[2]!] }), { reorganizeResult: { moved: 1, total: 1, skippedMissing: 0 } }),
+		render(status({ cards: [everyStatus[2]!] }), { reorganizeResult: { moved: 0, total: 18, skippedMissing: 0 } }),
+		render(status({ cards: [everyStatus[2]!] }), { reorganizeResult: { moved: 0, total: 0, skippedMissing: 0 } }),
 	];
 
 	it("the chat's card and the author labels have entries", () => {
@@ -922,6 +972,10 @@ describe("Settings → Anki in Portuguese", () => {
 				"Could not save the Anki settings: Anki cannot take cards right now (busy). Open Anki and try again.",
 				"Não foi possível salvar as configurações do Anki: Anki cannot take cards right now (busy). Abra o Anki e tente novamente.",
 			],
+			[
+				`Could not reorganize the cards in Anki: Nothing answered at ${url} (ECONNREFUSED). Open Anki and try again.`,
+				`Não foi possível reorganizar os cards no Anki: nada respondeu em ${url} (ECONNREFUSED). Abra o Anki e tente novamente.`,
+			],
 		];
 		for (const [english, portuguese] of cases) assert.equal(pt(english), portuguese, english);
 	});
@@ -959,7 +1013,8 @@ describe("Settings → Anki in Portuguese", () => {
 			assert.equal(enableSwitch(document).getAttribute("aria-label"), "Criar cards no Anki a partir dos erros");
 			const deck = text(q(document, "anki-deck"));
 			assert.match(deck, /^Baralho/);
-			assert.ok(deck.includes("{folder}:") && deck.includes("{session}:"), deck);
+			assert.ok(deck.includes("{folder}:") && deck.includes("{session}:") && deck.includes("{unit}:") && deck.includes("{kind}:"), deck);
+			assert.equal(text(q(document, "anki-reorganize")), "Reorganizar baralhos");
 			assert.equal(text(q(document, "anki-connection-status")), "Conectado ao Anki 25.02.5");
 			assert.deepEqual(qa(document, "anki-connection-detail").map(text), ["Perfil: User 1"]);
 			assert.equal(text(q(document, "anki-pending")!.querySelector("span")), "3 cards aguardando");
