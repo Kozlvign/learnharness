@@ -101,7 +101,7 @@ says nothing about whether the geometry is right or the picture is readable. Whe
 - Is every coordinate, angle, direction, and proportion actually correct? Re-derive the geometry if unsure.
 - Are labels placed clearly, not overlapping lines or each other?
 - Is anything clipped by the viewBox, too small to read, or cramped?
-- Would a learner instantly read the intended idea from this picture alone?
+- Is every salient element unambiguously labeled in text (never relying on unlabeled color or shape alone) so the teacher can walk the learner through it step by step?
 
 Workflow: plan the coordinate space (viewBox + margins, nothing touching the edges) → write_svg →
 render_svg → LOOK critically → fix (edit_svg for one-spot fixes, write_svg otherwise) and re-render
@@ -111,12 +111,11 @@ SVG requirements:
 - A complete <svg> with explicit width/height AND a matching viewBox.
 - White background (<rect> or style), dark strokes, sans-serif labels at generous sizes.
 - One idea, fewest elements — sparse and large beats busy and tiny.
+- Give every key curve, point, vector, region, and axis an explicit text label; include a compact legend when multiple colors or line styles appear, and add short numbered markers (1, 2, 3) when the brief describes a sequential reading order. Keep prose paragraphs out of the SVG — crisp labels only.
 - Draw only what the brief specifies; never invent data, values, or shapes to fill space.
 - Plain, clean styling: at most one accent color. An explanatory diagram, not art.
 
-Your FINAL message: 1-2 sentences of notes for the teacher (what the figure shows, any caveats) —
-NEVER the SVG source itself. If you genuinely cannot make a correct picture of the brief, say exactly
-that in your final message and why.`;
+Your FINAL message: concrete notes for the teacher (who NEVER sees the rendered PNG) — NEVER the SVG source itself. List: (1) the exact text labels, colors/line styles, and spatial positions (e.g. left/right/top) of every key element; (2) the suggested reading order (1 → 2 → 3) so the teacher can guide the learner verbally step by step; and (3) any caveats. If you genuinely cannot make a correct picture of the brief, say exactly that in your final message and why.`;
 
 const IMAGE_INSTRUCTIONS = `ANNOTATING THE LEARNER'S IMAGE — this brief comes with one of the learner's own pictures. Your
 figure is that picture with marks on it, not a new drawing:
@@ -132,6 +131,7 @@ figure is that picture with marks on it, not a new drawing:
 - Marks must read against any background: thick strokes in one or two high-contrast colors, and labels
   with a white halo (stroke="white" paint-order="stroke") or set in a margin with a leader line.
 - Never hide what the brief is about under a label or a fill.
+- When the brief specifies a reading order across multiple marks, number the callouts (1, 2, 3) and list their exact labels, colors, positions, and sequence in your final notes so the teacher can walk the learner through the annotated image verbally.
 - If a feature the brief names is not in the picture, never guess where it is: leave it unmarked and say
   so in your notes.`;
 

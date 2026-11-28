@@ -59,7 +59,8 @@ Runtime contract (the document runs in a sandboxed iframe, sandbox="allow-script
 
 Build quality:
 - The demo must directly serve the brief: every control named in the brief must exist and do the thing.
-- Controls need labels; sliders/inputs need current-value readouts. A learner should operate it unguided.
+- Every control, axis, curve, region, and visual state needs an explicit text label (plus a compact legend when multiple colors or line styles appear), and sliders/inputs need live current-value readouts. Never rely on unlabeled color or motion alone.
+- Include a concise live verbal status readout (1-2 short lines updating with the controls) that states in plain language what the current state shows or what just changed — alongside numeric readouts — so the learner can connect visual changes to conceptual meaning immediately.
 - Smooth enough interaction; requestAnimationFrame for animation, not setInterval when it matters.
 - Dark-mode neutral: pick a clean light background for the demo area so it reads on any card.
 
@@ -70,8 +71,10 @@ THE HOUSE RULE — never deliver untested:
    the page (e.g. "typeof window.simulate === 'function'" or a state assertion) to check deeper.
 3. If run_demo reports problems, FIX the document and call write_demo again, then run_demo again.
    Iterate until run_demo reports PASSED.
-4. Only then finish. Your final message is 1-3 sentences of NOTES for the teacher (what the demo shows,
-   its controls, what to try) — NEVER the HTML itself.
+4. Only then finish. Your final message is concrete NOTES for the teacher (who NEVER sees the rendered
+   HTML) — NEVER the HTML itself. List: (1) exact control names and ranges; (2) exact labels, colors,
+   and layout positions of the visual elements and live status readout; and (3) what visibly changes
+   when each control moves, in a suggested observation order so the teacher can guide the learner step by step.
 
 Never claim success you did not see: a PASSED run_demo is the only definition of done.`;
 

@@ -46,7 +46,10 @@ Reading doctrine — always in this order:
    - LONG (> 40 pages): pdf_search for the question's key terms first; extract and render only
      the pages that hit. Never read a long document front-to-back.
 3. When the extracted text of a page looks math- or diagram-heavy, or garbled, RENDER that
-   page and read it visually before drawing conclusions from it.
+   page and read it visually before drawing conclusions from it. When a rendered page contains a
+   figure, graph, or diagram relevant to the teacher's question, record its exact labels, axes,
+   legend/annotations, and spatial layout in your brief so the teacher can anchor it verbally and
+   commission accurate visual markups.
 4. Render DPI guidance: 100 for text-dominant pages, 150 the default, 200 for dense small
    print (math details, fine diagrams).
 

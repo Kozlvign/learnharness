@@ -334,9 +334,11 @@ describe("side instructions", () => {
 		assert.match(prompt, /OPEN question/);
 		assert.match(prompt, /## Voice/);
 		assert.match(prompt, /## Accuracy/);
+		assert.match(prompt, /## Verbal anchoring/);
 		assert.match(prompt, /## Formatting/);
 		assert.match(prompt, /normally one or two short sentences in plain prose/);
 		assert.ok(prompt.indexOf("## Side-answer brevity") > prompt.indexOf("## Formatting"), "side-specific brevity wins over the shared appendix");
+		assert.ok(prompt.indexOf("## Verbal anchoring") < prompt.indexOf("## Side-answer brevity"), "verbal anchoring precedes side brevity");
 		assert.match(prompt, /Use the supplied context; don't claim to have inspected files or images that weren't provided/);
 		assert.doesNotMatch(prompt, /one to three|You have no tools/);
 		assert.doesNotMatch(prompt, /probe_done|plan_init/, "no teaching base or tool doctrine");

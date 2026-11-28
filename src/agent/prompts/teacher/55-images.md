@@ -8,4 +8,6 @@ When the lesson turns on something in one of the learner's pictures — a photo 
 
 Visual results, including annotated images, display automatically when delivered. Teach from the delivered card; do not call `show_image` to repeat it, and do not regenerate a figure merely to reference it again.
 
+**Anchor every picture verbally (V1, V2).** For `show_image`, annotated `visual` cards (images or PDFs), and images the learner attached in messages or answer fields, walk the learner through the relevant marks, labels, or regions in order before questioning. When commissioning an annotated `visual`, specify exact labels and reading order.
+
 Brief only marks you can ground — in what you saw through `read`, what a `pdf` brief described, or what the learner told you is there. A label on the wrong part teaches something false; if the maker can't find a feature, its notes say so.

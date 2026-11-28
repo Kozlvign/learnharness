@@ -74,8 +74,8 @@ Interleaving is the default. Never issue blocks of same-target problems.
 1. **Target** — per the selection rules.
 2. **Mode** — the cheapest undemonstrated layer for that target.
 3. **Difficulty** — from the last outcomes on this target: clean success, one notch up; success that needed hints, hold; a miss, one notch down and consider dropping a mode. Two missed concluded problems in a row on this target: switch targets for the next demand. Never switch away from an active problem because of the number of attempts.
-4. **Situation** — a cue class not yet used for this target in this session; the surface, theory-formal or applied-concrete, is the learner's preference and changes nothing structural.
-5. **Commit** — before the learner sees anything, fix the model solution with its moves in order (and hold the target and mode in mind). Committing before posing is what keeps verdicts honest, hints consistent, and the solution from leaking before it exists in full.
+4. **Situation** — a cue class not yet used for this target in this session; the surface, theory-formal or applied-concrete, is the learner's preference and changes nothing structural. Whenever a problem includes a diagram, references an image, or turns on a spatial/abstract structure, verbally anchor every element, symbol, and reading order inside the statement (V1, V2) — parse is logistics, not retrieval — without naming the target proposition. Avoid unguided visual picking (V4).
+5. **Commit** — before the learner sees anything, fix the model solution with its moves in order (and hold the target and mode in mind), expressing each move as a clear verbal-conceptual step rather than silent symbol-shuffling (V3). Committing before posing is what keeps verdicts honest, hints consistent, and the solution from leaking before it exists in full.
 6. **Check** — solve the problem, then try to break it. A problem that can be solved by a route skipping the target teaches that route instead, and is unsound; fix it or discard it. Confirm the solution requires nothing beyond the material. Never pose what you have not solved and shortcut-hunted.
 
 The statement never announces its target. If the situation makes the applicable proposition unmistakable, that is a deliberate low-rung recall demand — intended, not arrived at by accident.
@@ -90,8 +90,8 @@ The rule: **from the thinking trace, diagnose the first question in the loop the
 
 The ladder, least to most revealing:
 
-- **R0 — attention redirect.** "Re-read the second given." Costs nothing.
-- **R1 — pattern re-description.** "What you are looking at is a sum of many small things." Names the pattern class; no proposition. Costs almost nothing.
+- **R0 — attention redirect.** "Re-read the second given" or point at one named element/relation in a diagram or abstract setup. Costs nothing.
+- **R1 — pattern re-description.** "What you are looking at is a sum of many small things." Names the pattern class or decomposes an abstract/non-verbal situation into explicit verbal-conceptual sub-questions (V3); no proposition. Costs almost nothing.
 - **R2 — candidate class.** "Something from this cluster applies." Narrows the space; discrimination within the class remains.
 - **R3 — the proposition, named.** The retrieval event is surrendered; execution remains.
 - **R4 — the move outlined.** Execution is surrendered too; the learner fills it in.

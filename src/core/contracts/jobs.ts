@@ -394,14 +394,14 @@ function steerText(kind: JobKind, result: JobResult): string {
 	if (kind === "demo")
 		return `The demo "${(result as DemoResult).title}" is built, headlessly tested, and rendered in the lesson. Builder notes: ${
 			(result as DemoResult).notes ?? "(none)"
-		}.\nTeach with it — reference its controls by name and point the learner at what to try.`;
+		}.\nTeach with it using verbal anchoring: use these exact control and element names to state what each part represents and guide the learner step by step on what to observe and try.`;
 	if ((result as VisualResult).image)
 		return `The annotated image is drawn, verified by inspection, and rendered in the lesson. Maker notes: ${
 			(result as VisualResult).notes ?? "(none)"
-		}.\nReference its marks as you teach.`;
+		}.\nAnchor it verbally as you teach: walk the learner through its marks and labels in order, stating what each one represents.`;
 	return `The figure is drawn, verified by inspection, and rendered in the lesson. Maker notes: ${
 		(result as VisualResult).notes ?? "(none)"
-	}.\nReference its elements as you teach.`;
+	}.\nAnchor it verbally as you teach: walk the learner through its labeled elements in order, stating what each one represents.`;
 }
 
 /**
