@@ -42,7 +42,9 @@ export type KeyAction =
 	| "toggle-side-panel"
 	// Fork: study time (docs/study-time.md).
 	| "toggle-study-timer"
-	| "open-study-stats";
+	| "open-study-stats"
+	// Fork: notebook (docs/notebook.md).
+	| "toggle-notebook";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -81,6 +83,8 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	// Fork: study time (docs/study-time.md).
 	{ id: "toggle-study-timer", label: "Start or pause study timer", scope: "global", binding: "mod+shift+t" },
 	{ id: "open-study-stats", label: "Study time statistics", scope: "global", binding: "mod+shift+e" },
+	// Fork: notebook (docs/notebook.md).
+	{ id: "toggle-notebook", label: "Toggle notebook", scope: "chat", binding: "mod+." },
 	// Mod+F is surface-scoped: graph node search and session text Find share
 	// one action/binding. Only the currently mounted surface listens.
 	{ id: "find", label: "Find", scope: "global", binding: "mod+f" },

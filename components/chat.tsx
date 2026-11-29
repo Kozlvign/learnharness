@@ -137,6 +137,10 @@ import { formatResumeGap, type SessionResumeDetails, type CourseSeedDetails } fr
 // Fork: side panel (docs/side-panel.md).
 import { materialElement, SidePanel, useSidePanel } from "@/components/side-panel";
 import { SidePanelContext, type SidePanelControls } from "@/components/side-panel-context";
+// Fork: notebook (docs/notebook.md).
+import { NotebookDrawer, type NotebookPeek, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
+import { NotebookDockButton } from "@/components/notebook/notebook-button";
+import { useNotebookDock } from "@/components/notebook/use-notebook";
 import { findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, type SessionMaterial } from "@/components/session-materials";
 import { revealSessionElement } from "@/components/session-navigation";
 import { PanelRightIcon } from "lucide-react";
@@ -2577,6 +2581,10 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 	return null;
 }
 
+/** Fork: notebook (docs/notebook.md): the docks under the open notebook keep
+ *  their layout and state but take no room, no focus and no input. */
+const NOTEBOOK_HIDES_DOCK: React.CSSProperties = { height: 0, visibility: "hidden" };
+
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence,
@@ -2787,6 +2795,12 @@ export function DockOverlay({
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const shellRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
+	// Fork: notebook (docs/notebook.md): the drawer that takes the dock's place
+	// while open. The fold machine and Enter-opens-the-check rest meanwhile.
+	const notebook = useNotebookDock({ chatId, scopeRef: blockRef });
+	const notebookOpen = notebook.open;
+	const notebookOpenRef = useRef(notebookOpen);
+	notebookOpenRef.current = notebookOpen;
 	const mode = pluginQuestion ? `plugin-question:${pendingId}` : unreadablePlugin ? "unreadable-plugin-question" : pending
 		? `question:${pending.key}`
 		: practice
@@ -2881,7 +2895,9 @@ export function DockOverlay({
 	const adaptedW = adaptive && expanded && !revealPending && questionLayout && questionLayout.width + geometry.chrome > DOCK_W
 		? questionLayout.width + geometry.chrome
 		: null;
-	const dockW = Math.min(adaptedW ?? DOCK_W, blockW || Infinity);
+	// Fork: notebook (docs/notebook.md): the open notebook takes the transcript's width.
+	const notebookW = notebookOpen && blockW > 0 ? Math.max(DOCK_W, containerMax) : null;
+	const dockW = Math.min(notebookW ?? adaptedW ?? DOCK_W, blockW || Infinity);
 	const flankW = Math.round(blockW / 2 - dockW / 2 - 2 * MARGIN_GAP);
 	const dockRef = useRef<HTMLDivElement>(null);
 	const widthMorphRef = useRef<ReturnType<typeof createDockWidthMorph> | null>(null);
@@ -2901,6 +2917,26 @@ export function DockOverlay({
 		reserveRef.current = next;
 		onReserve(next);
 	}, [onReserve]);
+	// Fork: notebook (docs/notebook.md): the reserve never shrinks while a
+	// question owns the dock, but the room a tall notebook added is the
+	// notebook's own. Closing it gives back that room, never more than the
+	// reserve held before it opened (and never below the dock's own height).
+	const reserveBeforeNotebookRef = useRef<number | null>(null);
+	useIsoLayoutEffect(() => {
+		if (notebookOpen) {
+			reserveBeforeNotebookRef.current = reserveRef.current;
+			return;
+		}
+		const before = reserveBeforeNotebookRef.current;
+		reserveBeforeNotebookRef.current = null;
+		const block = blockRef.current;
+		if (before === null || !block || !pendingRef.current) return;
+		const next = Math.max(before, block.getBoundingClientRect().height + GRADIENT_H);
+		if (next >= reserveRef.current - 0.5) return;
+		geometryAtRef.current = Date.now();
+		reserveRef.current = next;
+		onReserve(next);
+	}, [notebookOpen, onReserve]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -3007,7 +3043,7 @@ export function DockOverlay({
 	// a focused button activates natively) — this listener claims only
 	// the dead case: plain focus with Enter doing nothing.
 	useEffect(() => {
-		if ((!pending && !pluginQuestion && !unreadablePlugin) || expanded) return;
+		if ((!pending && !pluginQuestion && !unreadablePlugin) || expanded || notebookOpen) return;
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key !== "Enter" || e.altKey || e.defaultPrevented || pluginQuestionKeySuppressed(e) || composingQuestionKey(e) || !isInteractionScopeEligible(blockRef.current, controller)) return;
 			if (e.shiftKey && !e.metaKey && !e.ctrlKey) return;
@@ -3027,13 +3063,16 @@ export function DockOverlay({
 		};
 		document.addEventListener("keydown", onKeyDown);
 		return () => document.removeEventListener("keydown", onKeyDown);
-	}, [pending, pluginQuestion, unreadablePlugin, expanded, controller]);
+	}, [pending, pluginQuestion, unreadablePlugin, expanded, controller, notebookOpen]);
 
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
 		const onScroll = () => {
 			if (!pendingRef.current) return;
+			// Fork: notebook (docs/notebook.md): rereading the lesson above the
+			// open notebook never folds the dock beneath it.
+			if (notebookOpenRef.current) return;
 			// Resize mute (owner, resize round): a geometry change re-clamps
 			// scrollTop and the browser emits the clamp as a scroll event —
 			// reading the transient position folded the box to the bar for a
@@ -3104,15 +3143,45 @@ export function DockOverlay({
 	// measured its natural target at the final width; same duration/easing.
 	useIsoLayoutEffect(() => {
 		const el = dockRef.current;
-		if (el) widthMorphRef.current?.layout(el, adaptedW ?? DOCK_W, measureBlock);
+		if (el) widthMorphRef.current?.layout(el, notebookW ?? adaptedW ?? DOCK_W, measureBlock);
 	});
+
+	// Fork: notebook (docs/notebook.md): what the peek strip may show (never a
+	// check still behind its invitation) and where "Send to …" puts the notes:
+	// the field dictation reaches with the notebook closed.
+	const notebookQuestion = pending && !pluginQuestion ? (pending.input as { question?: unknown } | undefined)?.question : undefined;
+	const notebookProblem = practice && !pluginPractice ? (practice.input as { statement?: unknown } | undefined)?.statement : undefined;
+	const notebookPeek: NotebookPeek | null = (pending || pluginQuestion || unreadablePlugin) && revealPending
+		? { kind: "waiting" }
+		: typeof notebookQuestion === "string" && notebookQuestion.trim()
+			? { kind: "question", text: notebookQuestion }
+			: typeof notebookProblem === "string" && notebookProblem.trim()
+				? { kind: "practice", text: notebookProblem }
+				: null;
+	const notebookSend: NotebookSendTarget | null = unreadablePlugin || pluginPractice
+		? null
+		: pluginQuestion
+			? { label: revealPending ? "Send to thinking" : "Send to answer", images: false }
+			: pending
+				? { label: revealPending ? "Send to thinking" : "Send to question", images: true }
+				: practice
+					? { label: "Send to thinking", images: true }
+					: { label: "Send to message", images: true };
 
 	return (
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
 			<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
 			<div ref={blockRef} className="relative bg-background pb-5">
-				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
-					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
+				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={notebookW ? { maxWidth: notebookW } : adaptedW ? { maxWidth: adaptedW } : undefined}>
+					<div
+						ref={viewportRef}
+						data-dock-viewport=""
+						className="pointer-events-auto"
+						// Fork: notebook (docs/notebook.md).
+						inert={notebookOpen || undefined}
+						aria-hidden={notebookOpen || undefined}
+						style={notebookOpen ? NOTEBOOK_HIDES_DOCK : undefined}
+					>
 					<div ref={bodyRef}>
 					{setupCta}
 					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">Could not sync the saved session. <Button type="button" variant="ghost" onClick={onRetrySync}>Retry syncing</Button></div>}
@@ -3210,6 +3279,16 @@ export function DockOverlay({
 					</div>
 					</div>
 					</div>
+					{/* Fork: notebook (docs/notebook.md): the drawer, above the stats row. */}
+					{notebookOpen && (
+						<NotebookDrawer
+							store={notebook.store}
+							columnRef={scrollRef}
+							onClose={() => notebook.setOpen(false)}
+							peek={notebookPeek}
+							sendTarget={notebookSend}
+						/>
+					)}
 					{/* The stats row: beneath the composer/question shell, not
 					    flush to the screen bottom — static height, outside the
 					    morphing shell so it never joins a height animation. */}
@@ -3219,6 +3298,7 @@ export function DockOverlay({
 						cliContextWindow={cliContextWindow}
 						pricing={pricing}
 						dictationSlot={dictationSlot}
+						notebookSlot={<NotebookDockButton store={notebook.store} open={notebookOpen} onToggle={notebook.toggle} />}
 						chatId={chatId}
 						onModelChange={onModelChange}
 					/>
@@ -3253,7 +3333,7 @@ export function DockOverlay({
 						onClick={onOpenPlan}
 						style={{ left: `calc(50% + ${dockW / 2 + MARGIN_GAP}px)` }}
 						className={`absolute bottom-5 right-4 top-0 cursor-pointer transition-[filter,opacity] duration-300 ease-out ${
-							expanded && flankW >= MARGIN_MIN_W
+							expanded && flankW >= MARGIN_MIN_W && !notebookOpen
 								? "pointer-events-auto opacity-100 blur-0"
 								: "pointer-events-none opacity-0 blur-md"
 						}`}

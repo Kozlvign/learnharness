@@ -1,0 +1,515 @@
+"use client";
+/**
+ * The notebook drawer (fork feature, docs/notebook.md): it takes the place of
+ * the composer or question above the session's stats row while open. The
+ * docks beneath stay mounted, hidden and inert, so no draft, image or
+ * question state is lost; closing the notebook brings them back as they were.
+ *
+ * - The top handle drags the drawer up and down; dragged low enough it
+ *   closes. Double-click (or the expand button) switches between the
+ *   comfortable and the tall height. The height is remembered.
+ * - Notes, Sketch, or both side by side (stacked on narrow windows), on
+ *   pages, in this session's notebook or the global one.
+ * - Private: nothing reaches the tutor unless "Send to …" puts it in the
+ *   field below (the selected text or the page, and the sketch as an image).
+ * - A revealed question or a practice problem can be read in the peek strip;
+ *   a check still waiting behind its invitation is never shown.
+ */
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { ChevronDownIcon, Columns2Icon, FileTextIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ToolContentResponse } from "@/components/ai-elements/message";
+import { takeDroppedImages } from "@/components/attachments/drop-target";
+import { appendToUnderlyingPrimaryInput } from "@/components/dictation";
+import { useOptionalInteractionLayers } from "@/components/interaction-layers";
+import { Hint } from "@/components/ui/hint";
+import { cn } from "@/lib/utils";
+import {
+	clampNotebookHeight,
+	isNotebookTall,
+	notebookHeightBounds,
+	shouldDismissNotebookDrag,
+	toggledNotebookHeight,
+	type NotebookScope,
+	type NotebookViewMode,
+} from "@/src/core";
+import { NotebookNotes } from "./notebook-notes";
+import { exportNotebookSketch } from "./notebook-paint";
+import { NotebookSketch } from "./notebook-sketch";
+import { useNotebookSnapshot, type DeletedNotebookPage, type NotebookStore } from "./notebook-store";
+
+/** What the peek strip may show: a waiting check is never revealed. */
+export type NotebookPeek = { kind: "waiting" } | { kind: "question" | "practice"; text: string };
+
+/** The field "Send to …" fills: the one dictation reaches with the notebook closed. */
+export interface NotebookSendTarget {
+	label: string;
+	/** False where the field takes no images (plugin questions and problems). */
+	images: boolean;
+}
+
+/** Split shows the panes side by side from this drawer width. */
+const SPLIT_SIDE_BY_SIDE = 720;
+const KEY_STEP = 24;
+
+const SCOPES: { id: NotebookScope; label: string; hint: string }[] = [
+	{ id: "session", label: "Session", hint: "This session's notebook" },
+	{ id: "global", label: "Global", hint: "One notebook shared by every session" },
+];
+const MODES: { id: NotebookViewMode; label: string; icon: typeof FileTextIcon }[] = [
+	{ id: "notes", label: "Notes", icon: FileTextIcon },
+	{ id: "sketch", label: "Sketch", icon: PenLineIcon },
+	{ id: "split", label: "Split", icon: Columns2Icon },
+];
+
+/** One line of a question for the folded peek strip. */
+export function notebookPeekLine(text: string): string {
+	return text.replace(/[`*_#>]+/g, "").replace(/\s+/g, " ").trim();
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+	return target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+}
+
+function failure(error: unknown, fallback: string): string {
+	return error instanceof Error && error.message ? error.message : fallback;
+}
+
+export interface NotebookDrawerProps {
+	store: NotebookStore;
+	/** The transcript's scroller: the column the drawer's height range follows. */
+	columnRef: RefObject<HTMLElement | null>;
+	onClose(): void;
+	peek: NotebookPeek | null;
+	sendTarget: NotebookSendTarget | null;
+}
+
+export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: NotebookDrawerProps) {
+	const snapshot = useNotebookSnapshot(store);
+	const { prefs, status, doc, page } = snapshot;
+	const controller = useOptionalInteractionLayers();
+	const rootRef = useRef<HTMLElement>(null);
+	const notesRef = useRef<HTMLTextAreaElement>(null);
+	const [column, setColumn] = useState(0);
+	const [wide, setWide] = useState(false);
+	const [drag, setDrag] = useState<number | null>(null);
+	const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number; value: number } | null>(null);
+	const [preview, setPreview] = useState(false);
+	const [peekOpen, setPeekOpen] = useState(false);
+	const [notice, setNotice] = useState<string | null>(null);
+	const [sending, setSending] = useState(false);
+	const [renaming, setRenaming] = useState<string | null>(null);
+	const [deleted, setDeleted] = useState<DeletedNotebookPage | null>(null);
+
+	// The height range follows the column; the split follows the drawer's width.
+	useEffect(() => {
+		const columnEl = columnRef.current;
+		const root = rootRef.current;
+		const measure = () => {
+			if (columnEl) setColumn(columnEl.clientHeight);
+			if (root) setWide(root.clientWidth >= SPLIT_SIDE_BY_SIDE);
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		if (columnEl) observer.observe(columnEl);
+		if (root) observer.observe(root);
+		return () => observer.disconnect();
+	}, [columnRef]);
+
+	// A short rise on opening, like the dock's own variants.
+	useLayoutEffect(() => {
+		rootRef.current?.animate?.(
+			[{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
+			{ duration: 160, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+		);
+	}, []);
+
+	// Open, ready to type.
+	const focused = useRef(false);
+	useEffect(() => {
+		if (focused.current || status !== "ready") return;
+		focused.current = true;
+		notesRef.current?.focus({ preventScroll: true });
+	}, [status]);
+
+	// An undo offer lasts a few seconds.
+	useEffect(() => {
+		if (!deleted) return;
+		const timer = setTimeout(() => setDeleted(null), 8000);
+		return () => clearTimeout(timer);
+	}, [deleted]);
+
+	const bounds = notebookHeightBounds(column);
+	const height = clampNotebookHeight(prefs.height, column);
+	const shown = drag ?? height;
+	const dismissing = drag !== null && shouldDismissNotebookDrag(drag);
+	const tall = isNotebookTall(height, column);
+
+	const onHandleDown = (e: PointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0) return;
+		dragRef.current = { pointerId: e.pointerId, startY: e.clientY, startHeight: height, value: height };
+		e.currentTarget.setPointerCapture?.(e.pointerId);
+		e.preventDefault();
+		setDrag(height);
+	};
+	const onHandleMove = (e: PointerEvent<HTMLDivElement>) => {
+		const current = dragRef.current;
+		if (!current || current.pointerId !== e.pointerId) return;
+		current.value = Math.min(bounds.max, Math.max(48, current.startHeight + current.startY - e.clientY));
+		setDrag(current.value);
+	};
+	const onHandleUp = (e: PointerEvent<HTMLDivElement>) => {
+		const current = dragRef.current;
+		if (!current || current.pointerId !== e.pointerId) return;
+		dragRef.current = null;
+		e.currentTarget.releasePointerCapture?.(e.pointerId);
+		setDrag(null);
+		if (shouldDismissNotebookDrag(current.value)) onClose();
+		else if (Math.abs(current.value - current.startHeight) > 1) store.setPrefs({ height: bounds.clamp(current.value) });
+	};
+	const toggleHeight = () => store.setPrefs({ height: toggledNotebookHeight(height, column) });
+	const onHandleKey = (e: KeyboardEvent<HTMLDivElement>) => {
+		if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+			e.preventDefault();
+			store.setPrefs({ height: bounds.clamp(height + (e.key === "ArrowUp" ? KEY_STEP : -KEY_STEP)) });
+		} else if (e.key === "Enter") {
+			e.preventDefault();
+			toggleHeight();
+		}
+	};
+
+	const onRootKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+		if (e.nativeEvent.isComposing) return;
+		if (e.key === "Escape" && !e.defaultPrevented) {
+			// One Esc, one action: inside the notebook it closes the notebook,
+			// never a turn or a dictation.
+			controller?.claimEscape(e);
+			e.preventDefault();
+			e.stopPropagation();
+			onClose();
+			return;
+		}
+		// Plain Enter outside a field is the notebook's: never the session's
+		// "Enter submits" beneath it.
+		if (e.key === "Enter" && !isTypingTarget(e.target)) e.stopPropagation();
+	};
+
+	const dictate = useCallback((text: string) => { store.appendText(text); }, [store]);
+
+	const mode = prefs.mode;
+	const selectionOf = () => {
+		const field = notesRef.current;
+		if (!page || !field || preview || field.selectionEnd <= field.selectionStart) return "";
+		return page.text.slice(field.selectionStart, field.selectionEnd);
+	};
+	const sendsText = mode !== "sketch" && !!page?.text.trim();
+	const sendsSketch = mode !== "notes" && !!page?.strokes.length;
+	const sendHint = mode === "notes"
+		? "Puts the selected text, or the whole page, in the field below"
+		: mode === "sketch"
+			? "Puts the sketch, as an image, in the field below"
+			: "Puts the text and the sketch in the field below";
+
+	const send = async () => {
+		if (!page || !sendTarget || sending || (!sendsText && !sendsSketch)) return;
+		const text = sendsText ? (selectionOf() || page.text).trim() : "";
+		setSending(true);
+		setNotice(null);
+		try {
+			let imageRefused = false;
+			if (sendsSketch) {
+				const file = sendTarget.images ? await exportNotebookSketch(page.strokes) : null;
+				imageRefused = !file || takeDroppedImages([file]).size === 0;
+			}
+			if (imageRefused && !text) {
+				setNotice("This field can't take images right now.");
+				return;
+			}
+			if (text && !appendToUnderlyingPrimaryInput(text)) {
+				setNotice("No field can take the notes right now.");
+				return;
+			}
+			if (imageRefused) {
+				setNotice("The notes were sent. This field can't take images right now.");
+				return;
+			}
+			onClose();
+		} catch (error) {
+			setNotice(failure(error, "The notebook could not be sent."));
+		} finally {
+			setSending(false);
+		}
+	};
+
+	const deletePage = (id: string) => {
+		const removed = store.deletePage(id);
+		if (removed) setDeleted(removed);
+	};
+
+	const notes = page && (
+		<NotebookNotes
+			text={page.text}
+			preview={preview}
+			onPreview={setPreview}
+			onChange={(text) => store.setText(text)}
+			onDictate={dictate}
+			dictationClaim={status === "ready"}
+			inputRef={notesRef}
+		/>
+	);
+	const sketch = page && (
+		<NotebookSketch
+			pageId={page.id}
+			strokes={page.strokes}
+			prefs={prefs}
+			canUndo={snapshot.canUndo}
+			canRedo={snapshot.canRedo}
+			onPrefs={(patch) => store.setPrefs(patch)}
+			onCommit={(strokes) => store.commitStrokes(strokes)}
+			onUndo={() => store.undo()}
+			onRedo={() => store.redo()}
+			onClear={() => store.clearSketch()}
+		/>
+	);
+
+	return (
+		<section
+			ref={rootRef}
+			data-testid="notebook-drawer"
+			data-notebook-mode={mode}
+			aria-label="Notebook"
+			onKeyDown={onRootKeyDown}
+			style={{ height: shown }}
+			className={cn(
+				"pointer-events-auto relative flex flex-col overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-lg",
+				drag === null && "transition-[height] duration-200 ease-out",
+				dismissing && "opacity-60",
+			)}
+		>
+			<div
+				role="separator"
+				aria-orientation="horizontal"
+				aria-label="Resize the notebook"
+				aria-valuemin={bounds.min}
+				aria-valuemax={bounds.max}
+				aria-valuenow={Math.round(shown)}
+				tabIndex={0}
+				data-testid="notebook-handle"
+				onPointerDown={onHandleDown}
+				onPointerMove={onHandleMove}
+				onPointerUp={onHandleUp}
+				onPointerCancel={onHandleUp}
+				onDoubleClick={toggleHeight}
+				onKeyDown={onHandleKey}
+				className="group flex h-3 shrink-0 cursor-ns-resize touch-none items-center justify-center outline-none"
+			>
+				<span className="h-1 w-10 rounded-full bg-border transition-colors group-hover:bg-muted-foreground/50 group-focus-visible:bg-primary" />
+			</div>
+			<header className="flex shrink-0 flex-wrap items-center gap-1.5 px-2 pb-1">
+				<div role="group" aria-label="Which notebook" className="flex items-center rounded-md bg-muted/40 p-0.5 text-xs">
+					{SCOPES.map((scope) => (
+						<Hint key={scope.id} label={scope.hint} side="top">
+							<button
+								type="button"
+								aria-pressed={prefs.scope === scope.id}
+								data-testid={`notebook-scope-${scope.id}`}
+								onClick={() => store.setPrefs({ scope: scope.id })}
+								className={cn("h-5 rounded px-1.5 transition-colors",
+									prefs.scope === scope.id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+							>
+								{scope.label}
+							</button>
+						</Hint>
+					))}
+				</div>
+				<div role="group" aria-label="Notebook view" className="flex items-center rounded-md bg-muted/40 p-0.5 text-xs">
+					{MODES.map(({ id, label, icon: Icon }) => (
+						<button
+							key={id}
+							type="button"
+							aria-pressed={mode === id}
+							data-testid={`notebook-mode-${id}`}
+							onClick={() => store.setPrefs({ mode: id })}
+							className={cn("flex h-5 items-center gap-1 rounded px-1.5 transition-colors",
+								mode === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+						>
+							<Icon className="size-3" />
+							{label}
+						</button>
+					))}
+				</div>
+				<span className="flex-1" />
+				<span data-testid="notebook-save" role="status" title={snapshot.saveError ?? undefined} className="text-xs text-muted-foreground/70">
+					{snapshot.save === "saving" ? "Saving…" : snapshot.save === "error" ? "Not saved yet, trying again" : snapshot.save === "saved" ? "Saved" : ""}
+				</span>
+				{sendTarget && (
+					<Hint label={sendHint} side="top">
+						<button
+							type="button"
+							data-testid="notebook-send"
+							disabled={sending || status !== "ready" || (!sendsText && !sendsSketch)}
+							onClick={() => { void send(); }}
+							className="flex h-6 items-center gap-1 rounded-md border border-border/60 px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40"
+						>
+							<SendIcon className="size-3" />
+							{sendTarget.label}
+						</button>
+					</Hint>
+				)}
+				<Hint label={tall ? "Restore the height" : "Expand the notebook"} side="top">
+					<button
+						type="button"
+						aria-label={tall ? "Restore the height" : "Expand the notebook"}
+						data-testid="notebook-expand"
+						onClick={toggleHeight}
+						className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+					>
+						{tall ? <Minimize2Icon className="size-3.5" /> : <Maximize2Icon className="size-3.5" />}
+					</button>
+				</Hint>
+				<Hint label="Close the notebook" action="toggle-notebook" side="top">
+					<button
+						type="button"
+						aria-label="Close the notebook"
+						data-testid="notebook-close"
+						onClick={onClose}
+						className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+					>
+						<XIcon className="size-3.5" />
+					</button>
+				</Hint>
+			</header>
+			{doc && page && (
+				<div role="tablist" aria-label="Pages" className="flex shrink-0 items-center gap-1 overflow-x-auto px-2 pb-1 text-xs">
+					{doc.pages.map((candidate, index) => {
+						const active = candidate.id === page.id;
+						if (renaming === candidate.id) {
+							return (
+								<input
+									key={candidate.id}
+									autoFocus
+									aria-label="Page name"
+									data-testid="notebook-page-rename"
+									defaultValue={candidate.title}
+									placeholder={`Page ${index + 1}`}
+									maxLength={60}
+									onBlur={(e) => { store.renamePage(candidate.id, e.currentTarget.value); setRenaming(null); }}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); e.currentTarget.blur(); }
+										else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setRenaming(null); }
+									}}
+									className="h-6 w-28 rounded-md border border-primary/50 bg-background px-1.5 text-xs outline-none"
+								/>
+							);
+						}
+						return (
+							<Hint key={candidate.id} label="Double-click to rename" side="top">
+								<button
+									type="button"
+									role="tab"
+									aria-selected={active}
+									data-testid={`notebook-page-${index}`}
+									onClick={() => store.selectPage(candidate.id)}
+									onDoubleClick={() => setRenaming(candidate.id)}
+									className={cn("h-6 max-w-40 shrink-0 truncate rounded-md px-2 transition-colors",
+										active ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground")}
+								>
+									{candidate.title ? <span data-lh-i18n="off">{candidate.title}</span> : `Page ${index + 1}`}
+								</button>
+							</Hint>
+						);
+					})}
+					<Hint label="New page" side="top">
+						<button
+							type="button"
+							aria-label="New page"
+							data-testid="notebook-add-page"
+							onClick={() => store.addPage()}
+							className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+						>
+							<PlusIcon className="size-3.5" />
+						</button>
+					</Hint>
+					{doc.pages.length > 1 && (
+						<Hint label="Delete this page" side="top">
+							<button
+								type="button"
+								aria-label="Delete this page"
+								data-testid="notebook-delete-page"
+								onClick={() => deletePage(page.id)}
+								className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-destructive"
+							>
+								<Trash2Icon className="size-3.5" />
+							</button>
+						</Hint>
+					)}
+					{deleted && (
+						<span className="ml-1 flex shrink-0 items-center gap-1 text-muted-foreground" role="status">
+							Page deleted.
+							<button
+								type="button"
+								data-testid="notebook-undo-delete"
+								onClick={() => { store.restorePage(deleted); setDeleted(null); }}
+								className="underline underline-offset-2 hover:text-foreground"
+							>
+								Undo
+							</button>
+						</span>
+					)}
+				</div>
+			)}
+			{peek?.kind === "waiting" ? (
+				<div data-testid="notebook-peek-waiting" className="flex shrink-0 items-center gap-2 border-t border-border/60 px-3 py-1 text-xs text-muted-foreground">
+					<span aria-hidden className="size-1.5 rounded-full bg-primary" />
+					<span>A check is waiting below.</span>
+					<button type="button" onClick={onClose} className="underline underline-offset-2 hover:text-foreground">
+						Back to the check
+					</button>
+				</div>
+			) : peek ? (
+				<div data-testid="notebook-peek" className="shrink-0 border-t border-border/60 px-3 py-1">
+					<button
+						type="button"
+						aria-expanded={peekOpen}
+						onClick={() => setPeekOpen((open) => !open)}
+						className="flex w-full min-w-0 items-center gap-2 text-left text-xs"
+					>
+						<span className="shrink-0 font-medium uppercase tracking-wide text-muted-foreground">
+							{peek.kind === "practice" ? "Problem" : "Question"}
+						</span>
+						{!peekOpen && <span data-lh-i18n="off" className="min-w-0 flex-1 truncate text-foreground/80">{notebookPeekLine(peek.text)}</span>}
+						{peekOpen && <span className="flex-1" />}
+						<ChevronDownIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", peekOpen && "rotate-180")} />
+					</button>
+					{peekOpen && (
+						<div className="max-h-40 overflow-y-auto pb-1 pt-1 text-sm">
+							<ToolContentResponse>{peek.text}</ToolContentResponse>
+						</div>
+					)}
+				</div>
+			) : null}
+			{notice && (
+				<p role="alert" className="shrink-0 border-t border-border/60 px-3 py-1 text-xs text-destructive">{notice}</p>
+			)}
+			<div className="min-h-0 flex-1 border-t border-border/60">
+				{status === "error" ? (
+					<div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+						<p>{snapshot.error}</p>
+						<button type="button" onClick={() => store.retry()} className="rounded-md border px-2 py-1 text-xs hover:text-foreground">Try again</button>
+					</div>
+				) : status !== "ready" || !page ? (
+					<p className="flex h-full items-center justify-center text-sm text-muted-foreground">Opening the notebook…</p>
+				) : mode === "notes" ? (
+					notes
+				) : mode === "sketch" ? (
+					sketch
+				) : (
+					<div data-testid="notebook-split" className={cn("grid h-full min-h-0", wide ? "grid-cols-2 divide-x divide-border/60" : "grid-rows-2 divide-y divide-border/60")}>
+						<div className="min-h-0 min-w-0">{notes}</div>
+						<div className="min-h-0 min-w-0">{sketch}</div>
+					</div>
+				)}
+			</div>
+		</section>
+	);
+}
