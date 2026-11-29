@@ -63,7 +63,7 @@
  * camera never moves.
  */
 
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
@@ -71,7 +71,7 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImpo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
+import { BookOpenTextIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
 import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, isImpNodeId, type GraphRenderSettings } from "./graph-canvas.ts";
@@ -91,6 +91,17 @@ import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 // Fork: practice evidence (docs/evidence.md).
 import { PropositionEvidence } from "@/components/proposition-evidence";
+// Fork: study sheets (docs/study-sheets.md).
+import { kbdEventForAction, type StudySheetsOverview } from "@/src/core";
+import { StudySheetPanel } from "@/components/study-sheets/study-sheet-panel";
+import { fetchStudySheetsOverview, generateMissingStudySheets } from "@/components/study-sheets/api";
+import {
+	CLOSED_STUDY_SHEET_PANEL,
+	parseStudySheetWidth,
+	STUDY_SHEET_WIDTH_KEY,
+	studySheetChains,
+	studySheetPanelReducer,
+} from "@/components/study-sheets/study-sheet-state";
 import { Hint } from "@/components/ui/hint";
 import {
 	ARROW_LENGTH_LADDER,
@@ -290,7 +301,8 @@ function graphProviders(value: { subscriptionRuns?: number; subscriptionProvider
 	return value.subscriptionProviders ?? ((value.subscriptionRuns ?? 0) > 0 ? ["ChatGPT"] : []);
 }
 function graphUsageLabel(costs: Pick<GraphCostSummary, "stages">): string {
-	const stages = [costs.stages.extraction, costs.stages.audit];
+	// Fork: study sheets (docs/study-sheets.md) count with the pipeline.
+	const stages = [costs.stages.extraction, costs.stages.audit, ...(costs.stages.studySheets ? [costs.stages.studySheets] : [])];
 	const providers = [...new Set(stages.flatMap(graphProviders))];
 	const priced = stages.some((stage) => stage.runs - stage.unpricedRuns - (stage.subscriptionRuns ?? 0) > 0);
 	const dollars = displayCostTotals(costs).totalDollars;
@@ -312,9 +324,11 @@ export function displayCostTotals(costs: Pick<GraphCostSummary, "stages">): {
 } {
 	// The two live stages (the spine came and went on one day,
 	// 2026-09-30 — digest-aware extraction replaced it).
+	// Fork: study sheets (docs/study-sheets.md) — their generations too.
+	const sheets = costs.stages.studySheets;
 	return {
-		totalDollars: costs.stages.extraction.dollars + costs.stages.audit.dollars,
-		unpricedRuns: costs.stages.extraction.unpricedRuns + costs.stages.audit.unpricedRuns,
+		totalDollars: costs.stages.extraction.dollars + costs.stages.audit.dollars + (sheets?.dollars ?? 0),
+		unpricedRuns: costs.stages.extraction.unpricedRuns + costs.stages.audit.unpricedRuns + (sheets?.unpricedRuns ?? 0),
 	};
 }
 
@@ -375,6 +389,8 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 	const stageRows: [string, GraphCostSummary["stages"]["extraction"]][] = [
 		["Extraction", costs.stages.extraction],
 		["Audit", costs.stages.audit],
+		// Fork: study sheets (docs/study-sheets.md).
+		...(costs.stages.studySheets ? [["Study sheets", costs.stages.studySheets] as [string, GraphCostSummary["stages"]["extraction"]]] : []),
 	];
 	// The displayed figures come from displayCostTotals (naming excluded —
 	// the pill and this panel must agree).
@@ -411,9 +427,11 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 			</div>
 			<div className="mt-2 flex flex-col gap-0.5 border-t pt-2">
 				{costs.runs.map((run) => (
-						<div key={run.startedAt} className="flex items-baseline justify-between gap-2 text-[11px]">
+						<div key={`${run.kind}:${run.startedAt}`} className="flex items-baseline justify-between gap-2 text-[11px]">
 							<span className="min-w-0 flex-1 truncate text-muted-foreground">
 								<span className="text-foreground/70">{timeAgo(run.startedAt)}</span>{" "}
+								{/* Fork: study sheets (docs/study-sheets.md). */}
+								{run.kind === "studySheet" && <><span className="text-foreground/70">Study sheet</span><span aria-hidden className="text-foreground/70"> · </span></>}
 								{run.title}
 								{run.merged && (
 									<span className="text-muted-foreground">
@@ -422,7 +440,7 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 									</span>
 								)}
 							</span>
-							<span className="shrink-0 tabular-nums">{fmtRunCost(run.dollars, graphProviders(run))}{run.dollars === null && run.subscriptionRuns === 1 ? " +1 unpriced" : ""}</span>
+							<span className="shrink-0 tabular-nums">{fmtRunCost(run.dollars, graphProviders(run))}{run.dollars === null && run.subscriptionRuns === 1 && run.kind !== "studySheet" ? " +1 unpriced" : ""}</span>
 						</div>
 					))}
 			</div>
@@ -838,6 +856,7 @@ export function GraphChromeRow({
 	settings,
 	changeSettings,
 	onOpenChains,
+	studySheets,
 }: {
 	isEmpty: boolean;
 	query: string;
@@ -853,6 +872,9 @@ export function GraphChromeRow({
 	/** Opens the chain table overlay (the chains-overlay plan,
 	 *  2026-09-29). */
 	onOpenChains: () => void;
+	/** Fork: study sheets (docs/study-sheets.md) — "Generate missing
+	 *  sheets", shown while some node has no sheet or sheets are queued. */
+	studySheets?: { missing: number; pending: number; onGenerate: () => void };
 }) {
 	return (
 		<>
@@ -897,6 +919,23 @@ export function GraphChromeRow({
 						</button>
 					</Hint>
 				</div>
+			{/* Fork: study sheets (docs/study-sheets.md). */}
+			{!isEmpty && studySheets && (studySheets.missing > 0 || studySheets.pending > 0) && (
+				<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+					<Hint label={studySheets.pending > 0 ? "Study sheets are being written" : "Write the study sheets of the nodes that have none"} side="bottom">
+						<button
+							type="button"
+							onClick={studySheets.onGenerate}
+							disabled={studySheets.pending > 0}
+							data-testid="generate-missing-sheets"
+							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
+						>
+							{studySheets.pending > 0 ? <Loader2Icon className="size-3 animate-spin" /> : <ListChecksIcon className="size-3" />}
+							{studySheets.pending > 0 ? `Generating sheets… (${studySheets.pending})` : `Generate missing sheets (${studySheets.missing})`}
+						</button>
+					</Hint>
+				</div>
+			)}
 			{/* Import notes — its own container (36px, header band); ALWAYS
 			    rendered (the empty-graph ruling above — the entry point). */}
 			<NotesImportControl importing={importing} onImportFiles={onImportFiles} />
@@ -975,6 +1014,8 @@ export function GraphView({
 	onChainSelectClose,
 	folderFilterSlot,
 	zoomControlsSlot,
+	studySheetSlot,
+	onPracticeIdea,
 }: {
 	/** Where the folder filter control portals: the home header's top-left
 	 *  chrome, after the sidebar toggle. Absent → no folder filter control. */
@@ -982,6 +1023,13 @@ export function GraphView({
 	/** Fork: where the zoom buttons portal — home's slot beside the
 	 *  composer (above it in narrow windows). Absent → no zoom buttons. */
 	zoomControlsSlot?: HTMLElement | null;
+	/** Fork: study sheets (docs/study-sheets.md) — where the study sheet
+	 *  panel portals: home's column beside the graph, so the canvas narrows
+	 *  instead of being covered. Absent → no panel. */
+	studySheetSlot?: HTMLElement | null;
+	/** Fork: study sheets — "Practice this idea": home picks the node and
+	 *  switches its composer to practice. */
+	onPracticeIdea?: (node: { id: string; name: string; statement: string }) => void;
 	/** PRACTICE SELECT (owner vision, 2026-10-04): the LIFTED, persistent
 	 *  pick set — every check/clear in the chain table (however opened)
 	 *  reports the full node list up immediately; the composer-side chip
@@ -1243,6 +1291,92 @@ export function GraphView({
 		return () => window.removeEventListener("lh:graph-revision", onRevision);
 	}, [refreshCosts]);
 
+	/* Fork: study sheets (docs/study-sheets.md). The right-hand panel's
+	   state (./study-sheets/study-sheet-state.ts) lives here, beside the
+	   selection and the renderer it drives; the panel itself portals into
+	   home's column beside the graph. With the panel open, a click on a
+	   node swaps the sheet instead of opening the card. The overview (each
+	   node's sheet status) feeds "Generate missing sheets", and a change
+	   announced by the server also refreshes the costs. */
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	const [sheetPanel, dispatchSheet] = useReducer(studySheetPanelReducer, CLOSED_STUDY_SHEET_PANEL);
+	const sheetOpenRef = useRef(false);
+	sheetOpenRef.current = sheetPanel.open;
+	const [sheetWidth, setSheetWidth] = useState(() => {
+		try {
+			return parseStudySheetWidth(typeof window === "undefined" ? null : window.localStorage.getItem(STUDY_SHEET_WIDTH_KEY));
+		} catch {
+			return parseStudySheetWidth(null);
+		}
+	});
+	const commitSheetWidth = useCallback((width: number) => {
+		setSheetWidth(width);
+		try {
+			window.localStorage.setItem(STUDY_SHEET_WIDTH_KEY, String(width));
+		} catch {
+			/* storage full or denied: the width is not remembered */
+		}
+	}, []);
+	const [sheetOverview, setSheetOverview] = useState<StudySheetsOverview | null>(null);
+	const readSheetOverview = useCallback(() => {
+		fetchStudySheetsOverview().then(setSheetOverview).catch(() => {});
+	}, []);
+	useEffect(() => {
+		readSheetOverview();
+	}, [readSheetOverview, refreshTick]);
+	const sheetDebounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useServerEvent("study-sheets-changed", () => {
+		if (sheetDebounceRef.current) clearTimeout(sheetDebounceRef.current);
+		sheetDebounceRef.current = setTimeout(() => {
+			sheetDebounceRef.current = undefined;
+			readSheetOverview();
+			refreshCosts();
+		}, 300);
+	});
+	useServerResync(() => readSheetOverview());
+	useEffect(() => () => { if (sheetDebounceRef.current) clearTimeout(sheetDebounceRef.current); }, []);
+	const openSheet = useCallback((nodeId: string, focus = false) => {
+		dispatchSheet({ type: "open", nodeId });
+		setSelected(null);
+		if (focus) rendererRef.current?.focusNode(nodeId);
+	}, []);
+	// Deleted nodes leave the panel and its history.
+	useEffect(() => {
+		if (snapshot) dispatchSheet({ type: "prune", alive: new Set((snapshot.propositions ?? []).map((node) => node.id)) });
+	}, [snapshot]);
+	// Ctrl+E (the session side panel's shortcut): close, or reopen the last
+	// sheet (else the node whose card is open).
+	const selectedIdRef = useRef<string | null>(null);
+	selectedIdRef.current = selected?.node.id ?? null;
+	useEffect(() => {
+		if (chainsOpen) return;
+		const onToggle = () => {
+			if (!isInteractionScopeEligible(rootRef.current, interactions)) return;
+			dispatchSheet({ type: "toggle", fallbackId: selectedIdRef.current });
+			setSelected(null);
+		};
+		window.addEventListener(kbdEventForAction("toggle-side-panel"), onToggle);
+		return () => window.removeEventListener(kbdEventForAction("toggle-side-panel"), onToggle);
+	}, [chainsOpen, interactions]);
+	const sheetNode = useMemo(
+		() => (sheetPanel.nodeId && snapshot ? snapshot.propositions.find((node) => node.id === sheetPanel.nodeId) ?? null : null),
+		[snapshot, sheetPanel.nodeId],
+	);
+	const sheetSources = useMemo(() => {
+		if (!sheetNode || !snapshot) return [];
+		return (snapshot.nodeSessions[sheetNode.id] ?? []).map((sourceId) => snapshot.fileSources[sourceId] !== undefined
+			? { id: sourceId, label: snapshot.fileSources[sourceId]! }
+			: { id: sourceId, label: snapshot.sessions[sourceId] ?? sourceId, href: propositionSessionHref(sheetNode, sourceId) });
+	}, [snapshot, sheetNode]);
+	const sheetChains = useMemo(
+		() => (sheetNode && snapshot ? studySheetChains(sheetNode.id, snapshot.chains, snapshot.propositions) : { derivedFrom: [], leadsTo: [] }),
+		[snapshot, sheetNode],
+	);
+	const sheetsPending = sheetOverview ? (sheetOverview.activeNodeId ? 1 : 0) + sheetOverview.queuedNodeIds.length : 0;
+	const generateMissingSheets = useCallback(() => {
+		generateMissingStudySheets().then(setSheetOverview).catch(() => {});
+	}, []);
+
 	/* Live rename labels (rename-shuffle fix, 2026-09-23): a session
 	   rename anywhere (sidebar inline row, chat header) announces itself
 	   as lh:chat-renamed {id, title} — and the birth-session partition
@@ -1390,6 +1524,11 @@ export function GraphView({
 					const snap = snapshotRef.current;
 					const node = snap?.nodes.find((n) => n.id === nodeId);
 					if (!snap || !node) return;
+					// Fork: study sheets — an open panel takes the click.
+					if (sheetOpenRef.current) {
+						dispatchSheet({ type: "open", nodeId: node.id });
+						return;
+					}
 					setSelected({
 						node,
 						sourceIds: snap.nodeSessions[node.id] ?? [],
@@ -1512,6 +1651,11 @@ export function GraphView({
 		rendererRef.current?.setPhysicsTuning(physicsTuning);
 	}, [physicsTuning, isEmpty]);
 
+	// Fork: study sheets (docs/study-sheets.md) — the open sheet's node.
+	useEffect(() => {
+		rendererRef.current?.setActiveNode(sheetPanel.open ? sheetPanel.nodeId : null);
+	}, [sheetPanel.open, sheetPanel.nodeId, isEmpty]);
+
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Measure before paint, then keep
 	// the same placement policy when rich content or the container resizes.
@@ -1523,7 +1667,7 @@ export function GraphView({
 	}, [selected, isEmpty]);
 
 	return (
-		<div className="relative h-full w-full">
+		<div ref={rootRef} className="relative h-full w-full">
 			{isEmpty ? (
 				// The empty graph keeps the first action clear without zero-valued statistics.
 				<div className="flex h-full w-full items-center justify-center px-4">
@@ -1663,6 +1807,7 @@ export function GraphView({
 					settings={settings}
 					changeSettings={changeSettings}
 					onOpenChains={() => setChainsOpen(true)}
+					studySheets={sheetOverview ? { missing: sheetOverview.missingCount, pending: sheetsPending, onGenerate: generateMissingSheets } : undefined}
 				/>
 			</div>
 
@@ -1735,7 +1880,41 @@ export function GraphView({
 					)}
 					{/* Fork: practice evidence (docs/evidence.md). */}
 					<PropositionEvidence nodeId={selected.node.id} />
+					{/* Fork: study sheets (docs/study-sheets.md). */}
+					{studySheetSlot && (
+						<div className="mt-3 flex justify-end">
+							<button
+								type="button"
+								data-testid="open-study-sheet"
+								onClick={() => openSheet(selected.node.id)}
+								className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent"
+							>
+								<BookOpenTextIcon aria-hidden className="size-3.5" />
+								Open sheet
+							</button>
+						</div>
+					)}
 				</div>
+			)}
+			{/* Fork: study sheets (docs/study-sheets.md) — beside the graph. */}
+			{studySheetSlot && sheetPanel.open && !isEmpty && createPortal(
+				<StudySheetPanel
+					state={sheetPanel}
+					width={sheetWidth}
+					node={sheetNode}
+					sources={sheetSources}
+					chains={sheetChains}
+					overview={sheetOverview}
+					onResize={setSheetWidth}
+					onCommitWidth={commitSheetWidth}
+					onBack={() => dispatchSheet({ type: "back" })}
+					onForward={() => dispatchSheet({ type: "forward" })}
+					onClose={() => dispatchSheet({ type: "close" })}
+					onOpenNode={(id) => openSheet(id, true)}
+					onPractice={onPracticeIdea ? (node) => onPracticeIdea({ id: node.id, name: node.name, statement: node.statement }) : undefined}
+					onGenerateMissing={generateMissingSheets}
+				/>,
+				studySheetSlot,
 			)}
 			{/* The chain table overlay (chains-overlay plan, 2026-09-29):
 			    ABSOLUTE INSIDE the graph area (the session-overlay idiom —

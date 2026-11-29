@@ -1220,6 +1220,9 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 								// merges in), the stored fingerprint won't match its new
 								// one and it re-opens: honest by construction.
 								const foldedAt = new Date().toISOString();
+								// Fork: study sheets (docs/study-sheets.md) — the ids before
+								// the merge, to name the propositions it creates.
+								const knownIds = new Set(graphStore.readNodes().map((node) => node.id));
 								const batchStats = mergeFindings(chatId, findings, auditResult, { chatStore, graphStore }, {
 									foldedAt,
 									coverage: batch
@@ -1232,6 +1235,11 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 								console.info(
 									`[extraction ${jobKey}] merged: ${batchStats.nodes} nodes, ${batchStats.chains ?? 0} chains`,
 								);
+								// Fork: study sheets (docs/study-sheets.md).
+								if (batchStats.nodes > 0) {
+									const nodeIds = [...new Set(graphStore.readNodes().map((node) => node.id).filter((id) => !knownIds.has(id)))];
+									if (nodeIds.length > 0) emit("graph-nodes-created", { chatId, nodeIds });
+								}
 								return batchStats;
 							});
 						}),

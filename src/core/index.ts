@@ -130,6 +130,8 @@ export * from "./anki/contract.ts";
 export { isLoopbackAnkiUrl, parseAnkiSettings } from "./anki/settings.ts";
 export { ankiCardToolInputSchema, parseAnkiCardToolInput } from "./anki/tool.ts";
 export { ankiCardId } from "./anki/id.ts";
+// Fork: study sheets (docs/study-sheets.md).
+export * from "./study-sheets/contract.ts";
 // Fork: study time (docs/study-time.md).
 export * from "./study-time/contract.ts";
 export * from "./study-time/settings.ts";

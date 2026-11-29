@@ -18,7 +18,7 @@ in-app cheat sheet. See [Getting started](getting-started.md) for setup.
 | New session | Mod+N |
 | Rename current session | F2 |
 | Toggle all your thinking in the session | Mod+T |
-| Toggle the session's side panel ([fork](side-panel.md)) | Mod+E |
+| Toggle the session's side panel ([fork](side-panel.md)), or the graph's study sheet panel ([fork](study-sheets.md)) | Mod+E |
 | Toggle the session's notebook ([fork](notebook.md)) | Mod+. |
 | Find in session / search graph or chains view | Mod+F |
 | Shortcut cheat sheet | ? |

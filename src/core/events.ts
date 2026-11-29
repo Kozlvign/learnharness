@@ -51,6 +51,13 @@ export interface ServerEvents {
 	/** Fork: study time (docs/study-time.md). Active timer, settings, or
 	 *  saved blocks changed; open views refetch their snapshot. */
 	"study-time-changed": Record<string, never>;
+	/** Fork: study sheets (docs/study-sheets.md). A session's extraction
+	 *  merged new propositions; the study sheet pipeline writes their
+	 *  sheets. A server-side signal: no view listens to it. */
+	"graph-nodes-created": { chatId: string; nodeIds: string[] };
+	/** Fork: study sheets (docs/study-sheets.md). A sheet, its queue or its
+	 *  settings changed (nodeId when one sheet); open views re-read. */
+	"study-sheets-changed": { nodeId?: string };
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -77,6 +84,9 @@ export const SERVER_EVENT_TYPES = [
 	"chat-renamed",
 	// Fork: study time (docs/study-time.md).
 	"study-time-changed",
+	// Fork: study sheets (docs/study-sheets.md). graph-nodes-created stays
+	// server-side.
+	"study-sheets-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`

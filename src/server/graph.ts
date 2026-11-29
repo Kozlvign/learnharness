@@ -12,6 +12,8 @@ import {
 import { extractionStatuses } from "../agent/subagents/extraction.ts";
 import { stores } from "./stores.ts";
 import { callCost } from "./pricing.ts";
+// Fork: study sheets (docs/study-sheets.md).
+import { pruneStudySheets, readStudySheetUsage } from "./study-sheets/store.ts";
 
 /**
  * Server-side graph entry for the home view (GET /api/graph). A PURE READ:
@@ -44,7 +46,8 @@ export function graphCosts(): GraphCostSummary {
 		.readSources()
 		.filter((s) => s.extractions?.length)
 		.map((s) => ({ filePath: s.filePath, extractions: s.extractions! }));
-	return graphCostSummary({ chats, sources }, callCost);
+	// Fork: study sheets (docs/study-sheets.md) — their generations count too.
+	return graphCostSummary({ chats, sources, studySheets: readStudySheetUsage() }, callCost);
 }
 
 /** The graph's version stamp (session-deletion wave 6): the max mtime
@@ -118,6 +121,7 @@ export function deleteGraphNode(nodeId: string): NodeDeleteOutcome {
 	if (stats === null) {
 		return { ok: false, status: 404, code: "not_found", error: "No such node" };
 	}
+	pruneStudySheets(stores.graphStore); // Fork: study sheets (docs/study-sheets.md)
 	return { ok: true, stats, graphRevision: graphRevision() };
 }
 

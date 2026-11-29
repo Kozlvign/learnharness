@@ -50,6 +50,8 @@ export function Home({
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	const [folderFilterSlot, setFolderFilterSlot] = useState<HTMLElement | null>(null);
 	const [zoomControlsSlot, setZoomControlsSlot] = useState<HTMLElement | null>(null); // Fork: zoom buttons
+	// Fork: study sheets (docs/study-sheets.md) — the panel's column.
+	const [studySheetSlot, setStudySheetSlot] = useState<HTMLElement | null>(null);
 	const [topic, setTopic] = useState("");
 	/* The topic MIRROR ("nothing gets lost" round, 2026-10-01 — same
 	 * mechanics as the chat composer, owner's consistency ruling): a
@@ -114,6 +116,14 @@ export function Home({
 	const [chainSelectOpen, setChainSelectOpen] = useState(false);
 	// The chain table is CONTROLLED off this id set (the lifted pick).
 	const pickedIds = useMemo(() => new Set(practiceProps.map((p) => p.id)), [practiceProps]);
+	// Fork: study sheets (docs/study-sheets.md) — "Practice this idea":
+	// the node becomes the pick, the composer switches to practice and
+	// takes the focus, so the learner says what to practice and sends.
+	const practiceIdea = useCallback((node: { id: string; name: string; statement: string }) => {
+		setPracticeProps([node]);
+		setMode("practice");
+		topicInputRef.current?.focus();
+	}, []);
 
 	/* FINISH DICTATION FIRST (owner, 2026-10-01): Enter may arrive while a
 	 * run is live with the topic still deferred in the run's buffer — stop
@@ -197,11 +207,19 @@ export function Home({
 			    chrome's survivors; data, extraction, and the pick flow are
 			    untouched, and the chain table stays behind its button. */}
 			<div ref={bodyRef} className="absolute inset-0">
+			{/* Fork: study sheets (docs/study-sheets.md) — a row: the graph's
+			    column (everything that floats over the graph rides in it) and
+			    the study sheet panel's column, which GraphView portals into;
+			    opening the panel narrows the graph instead of covering it. */}
+			<div data-study-sheet-area="" className="absolute inset-0 flex">
+			<div className="relative h-full min-w-0 flex-1">
 			<main className="absolute inset-0">
 				{rendering ? (
 					<GraphView
 						folderFilterSlot={folderFilterSlot}
 						zoomControlsSlot={zoomControlsSlot}
+						studySheetSlot={studySheetSlot}
+						onPracticeIdea={practiceIdea}
 						chainSelectOpen={chainSelectOpen}
 						practiceSelection={pickedIds}
 						onPracticeSelectionChange={setPracticeProps}
@@ -349,6 +367,10 @@ export function Home({
 						className="absolute right-2 bottom-5 @max-[57.5rem]:bottom-full @max-[57.5rem]:right-[max(1rem,calc((100cqw_-_44rem)/2))] @max-[57.5rem]:mb-2"
 					/>
 				</div>
+			</div>
+			</div>
+			{/* Fork: study sheets — the panel's column (empty while closed). */}
+			<div ref={setStudySheetSlot} data-testid="study-sheet-slot" className="relative flex h-full shrink-0 empty:hidden" />
 			</div>
 
 			<SurfaceRegion target={surfaceTarget} />
