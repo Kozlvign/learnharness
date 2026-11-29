@@ -250,16 +250,45 @@ export function rmsToMeter(rms: number): number {
  * sibling subtree far from the hook's owner, and there is exactly one
  * window, one pending question, one target at a time.
  */
-let questionTarget: ((text: string) => void | Promise<void>) | null = null;
+type DictationAppend = (text: string) => void | Promise<void>;
+// Fork: notebook (docs/notebook.md). The claims form a small stack instead of
+// one slot: the open notebook's notes make an OVERLAY claim that outranks the
+// docks' claims while it lasts, and releasing a claim restores the one
+// beneath it, so closing the notebook hands dictation back to the field under
+// it. Among the docks' claims the newest still wins, as before.
+type DictationClaim = { append: DictationAppend; overlay: boolean };
+const claims: DictationClaim[] = [];
+function claimedTarget(includeOverlay = true): DictationAppend | null {
+	if (includeOverlay) for (let i = claims.length - 1; i >= 0; i--) if (claims[i]!.overlay) return claims[i]!.append;
+	for (let i = claims.length - 1; i >= 0; i--) if (!claims[i]!.overlay) return claims[i]!.append;
+	return null;
+}
+function claimDictation(append: DictationAppend, overlay: boolean): () => void {
+	const claim = { append, overlay };
+	claims.push(claim);
+	return () => {
+		const index = claims.lastIndexOf(claim);
+		if (index >= 0) claims.splice(index, 1);
+	};
+}
 let composerTarget: ((text: string) => void) | null = null;
 
 /** File references use the very same default destination as dictation,
  * including claims whose dock is currently collapsed. A focused editor can
  * insert at its caret instead; callers use this only as the fallback. */
 export function appendToPrimaryInput(text: string): boolean {
-	const target = questionTarget ?? composerTarget;
+	const target = claimedTarget() ?? composerTarget;
 	if (!target) return false;
 	target(text);
+	return true;
+}
+
+/** Fork: notebook (docs/notebook.md). The field dictation would reach with the
+ *  notebook closed: the notebook sends its notes there. */
+export function appendToUnderlyingPrimaryInput(text: string): boolean {
+	const target = claimedTarget(false) ?? composerTarget;
+	if (!target) return false;
+	void target(text);
 	return true;
 }
 
@@ -286,25 +315,23 @@ export function joinDictation(current: string, final: string): string {
 export function usePluginQuestionDictationTarget(append: (text: string) => void | Promise<void>, claimed: boolean) {
 	useEffect(() => {
 		if (!claimed) return;
-		questionTarget = append;
+		const release = claimDictation(append, false);
 		return () => {
-			if (questionTarget === append) {
-				// Cancel/discard an obsolete capture before releasing its destination.
-				if (recordingTarget === append) cancelGlobalDictation();
-				questionTarget = null;
-			}
+			// Cancel/discard an obsolete capture before releasing its destination.
+			if (recordingTarget === append) cancelGlobalDictation();
+			release();
 		};
 	}, [append, claimed]);
 }
 
 export function useDictationTarget(append: (text: string) => void, claimed: boolean) {
-	useEffect(() => {
-		if (!claimed) return;
-		questionTarget = append;
-		return () => {
-			if (questionTarget === append) questionTarget = null;
-		};
-	}, [append, claimed]);
+	useEffect(() => (claimed ? claimDictation(append, false) : undefined), [append, claimed]);
+}
+
+/** Fork: notebook (docs/notebook.md). The open notebook's claim, above the
+ *  docks' claims. A run already recording keeps its own destination. */
+export function useOverlayDictationTarget(append: (text: string) => void, claimed: boolean) {
+	useEffect(() => (claimed ? claimDictation(append, true) : undefined), [append, claimed]);
 }
 
 export type DictationPhase = "idle" | "connecting" | "recording" | "stopping";
@@ -554,7 +581,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			setError(DICTATION_ACTIVE_ELSEWHERE);
 			return;
 		}
-		const target = destination ?? { id: "main", append: primary ? questionTarget ?? appendRef.current : (text: string) => appendRef.current(text) };
+		const target = destination ?? { id: "main", append: primary ? claimedTarget() ?? appendRef.current : (text: string) => appendRef.current(text) };
 		destinationRef.current = target;
 		setDestinationId(target.id);
 		recordingOwner = owner;

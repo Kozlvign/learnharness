@@ -85,3 +85,5 @@ export {
 	studyTimeSettingsResponse,
 	studyTimeStatsResponse,
 } from "./study-time/http.ts";
+// Fork: notebook (docs/notebook.md).
+export { notebookPrefsResponse, notebookResponse } from "./notebook/http.ts";

@@ -47,6 +47,7 @@ export function StatsBar({
 	cliContextWindow = null,
 	pricing,
 	dictationSlot,
+	notebookSlot,
 	chatId,
 	leadingSlot,
 	onModelChange,
@@ -67,6 +68,9 @@ export function StatsBar({
 	 *  button lives there, and while recording the meter unfurls to fill
 	 *  whatever width the row has (owner placement). */
 	dictationSlot?: ReactNode;
+	/** Fork: notebook (docs/notebook.md). The notebook button, right beside
+	 *  the dictation strip in the row's middle. */
+	notebookSlot?: ReactNode;
 	/** The row's LEFT edge (practice sessions, 2026-10-04): the home
 	 *  composer's teach | practice switch rides here — before the session
 	 *  data (which renders nothing pre-chat on that surface). */
@@ -221,8 +225,16 @@ export function StatsBar({
 			{/* The middle slot: dictation (owner, 2026-09-17). flex-1 lets the
 			    meter expand into the row's free width; justify-center keeps the
 			    lone idle mic button visually centered. */}
-			{dictationSlot && (
+			{dictationSlot && !notebookSlot && (
 				<div className="flex min-w-0 flex-1 items-center justify-center">{dictationSlot}</div>
+			)}
+			{/* Fork: notebook (docs/notebook.md): the strip keeps the free width;
+			    the notebook button sits beside it. */}
+			{notebookSlot && (
+				<div className="flex min-w-0 flex-1 items-center justify-center gap-2">
+					{dictationSlot && <div className="flex min-w-0 flex-1 items-center justify-center">{dictationSlot}</div>}
+					{notebookSlot}
+				</div>
 			)}
 			{/* The model + thinking control — one controller for the conversation
 			    agents (prober/teacher); the record's `turns` above still folds

@@ -136,3 +136,5 @@ export * from "./study-time/settings.ts";
 export * from "./study-time/calendar.ts";
 export * from "./study-time/analytics.ts";
 export * from "./study-time/format.ts";
+// Fork: notebook (docs/notebook.md).
+export * from "./notebook.ts";
