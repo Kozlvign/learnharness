@@ -55,7 +55,7 @@ import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from "d3-zoom";
 import type { Simulation, SimulationLinkDatum } from "d3-force";
 import { clusterHue, type Pt } from "./cluster-geometry.ts";
-import { fitTarget, framedBBox, glideCamera, type CameraTarget } from "./graph-zoom.ts"; // Fork: zoom buttons
+import { fitTarget, fitZoomCap, framedBBox, glideCamera, type CameraTarget } from "./graph-zoom.ts"; // Fork: zoom buttons
 import type { RenderedMode } from "@/src/core";
 import {
 	CHARGE_STRENGTH,
@@ -310,6 +310,11 @@ export const LABELS_FADE_RATIO = 0.5;
 
 const GLOW_SCALE = 1.7; // halo outer radius = node radius x this (proportional, like blurring a copy of the disc)
 const GLOW_ALPHA = 0.3; // halo opacity at the disc edge, fading outward
+/** Fork: study sheets (docs/study-sheets.md) — the open sheet's node: a
+ *  steady ring at this share of the node radius past its edge, plus the
+ *  hover halo at full strength. */
+const ACTIVE_RING_GAP = 0.45;
+const ACTIVE_RING_WIDTH_PX = 2;
 const HOVER_FADE_MS = 180; // hover halo opacity fade length
 const ZOOM_EASE_MS = 45; // wheel-zoom glide: exponential-ease time constant (~250ms per notch)
 
@@ -641,6 +646,8 @@ export class GraphCanvasRenderer {
 	 *  the outgoing fade completes. */
 	private hoverNode: CanvasNode | null = null;
 	private hoverFade = 0;
+	/** Fork: study sheets — the node whose sheet the panel shows. */
+	private activeId: string | null = null;
 	private hoverFrom = 0;
 	private hoverTarget = 0;
 	private hoverStart = 0;
@@ -947,6 +954,28 @@ export class GraphCanvasRenderer {
 		const fitK = fitTransform(bbox, w, h, 40).k;
 		this.zoomTarget = null;
 		this.cameraTarget = fitTarget(bbox, fitK, this.kFit, this.settings.labelZoom, this.zoomBehavior.scaleExtent());
+		this.lastTickAt = performance.now();
+		this.markDirty();
+	}
+
+	/** Fork: study sheets (docs/study-sheets.md). Marks the node whose sheet
+	 *  is open (null: none). Drawing only; picking and hover are unchanged. */
+	setActiveNode(nodeId: string | null): void {
+		if (this.activeId === nodeId) return;
+		this.activeId = nodeId;
+		this.markDirty();
+	}
+
+	/** Fork: study sheets. Glides the camera to center a node, zooming in
+	 *  to where labels are fully visible when it stands farther out (never
+	 *  zooming out). Wheel, pan and the zoom buttons cancel it. */
+	focusNode(nodeId: string): void {
+		const node = this.nodeById.get(nodeId);
+		if (!node || !this.settings || this.viewW < 10 || this.viewH < 10) return;
+		const [kMin, kMax] = this.zoomBehavior.scaleExtent();
+		const k = Math.min(Math.max(this.transform.k, fitZoomCap(this.kFit, this.settings.labelZoom), kMin), kMax);
+		this.zoomTarget = null;
+		this.cameraTarget = { k, cx: node.x, cy: node.y };
 		this.lastTickAt = performance.now();
 		this.markDirty();
 	}
@@ -1753,6 +1782,30 @@ export class GraphCanvasRenderer {
 				if (!n) continue;
 				drawNameLines(ctx, n.x, n.y, lines, this.world, data.colors.label);
 			}
+			ctx.restore();
+		}
+
+		// Fork: study sheets (docs/study-sheets.md) — the open sheet's node:
+		// the halo at full strength, a steady ring and its name brightened,
+		// drawn under the hover glow.
+		const active = this.activeId ? this.nodeById.get(this.activeId) : undefined;
+		if (active && (!this.visible || this.visible.has(active.id))) {
+			const glow = ctx.createRadialGradient(active.x, active.y, nodeR, active.x, active.y, glowOuter);
+			glow.addColorStop(0, rgbaFromHex(data.colors.node, GLOW_ALPHA));
+			glow.addColorStop(1, rgbaFromHex(data.colors.node, 0));
+			ctx.fillStyle = glow;
+			ctx.beginPath();
+			ctx.arc(active.x, active.y, glowOuter, 0, Math.PI * 2);
+			ctx.arc(active.x, active.y, nodeR, 0, Math.PI * 2, true);
+			ctx.fill("evenodd");
+			ctx.strokeStyle = data.colors.node;
+			ctx.lineWidth = ACTIVE_RING_WIDTH_PX / k;
+			ctx.beginPath();
+			ctx.arc(active.x, active.y, nodeR * (1 + ACTIVE_RING_GAP), 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.save();
+			ctx.font = this.worldLabelFont;
+			drawNameLines(ctx, active.x, active.y, this.labelLines.get(active.id) ?? [], this.world, data.colors.hoverText);
 			ctx.restore();
 		}
 

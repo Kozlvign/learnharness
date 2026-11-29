@@ -9,6 +9,7 @@ export async function register() {
 		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }
 		await registerAnki();
 		await registerStudyTimeShutdown();
+		await registerStudySheets();
 	}
 }
 
@@ -47,5 +48,24 @@ async function registerStudyTimeShutdown(): Promise<void> {
 		}
 	} catch (err) {
 		console.error("[study-time] shutdown hook could not start:", err);
+	}
+}
+
+// Fork: study sheets (docs/study-sheets.md).
+/**
+ * The study sheets' light trigger: it listens for the propositions a
+ * session's extraction creates and queues their sheets, loading the queue
+ * only on the first announcement. Node runtime only; never under tests.
+ */
+async function registerStudySheets(): Promise<void> {
+	if (process.env.NODE_ENV === "test") return;
+	try {
+		if (process.env.NEXT_RUNTIME === "nodejs") {
+			const { registerStudySheetsTrigger } = await import("./src/server/study-sheets/trigger.ts");
+			registerStudySheetsTrigger();
+		}
+	} catch (err) {
+		// A broken fork feature must never keep the server from starting.
+		console.error("[study-sheets] the trigger could not start:", err);
 	}
 }

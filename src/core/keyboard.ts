@@ -79,7 +79,9 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "toggle-user-thinking", label: "Toggle all your thinking", scope: "chat", binding: "mod+t" },
 	{ id: "toggle-question-thread", label: "Question · ask for a nudge (side thread)", scope: "chat", binding: "mod+j" },
 	// Fork: side panel (docs/side-panel.md).
-	{ id: "toggle-side-panel", label: "Toggle side panel", scope: "chat", binding: "mod+e" },
+	// Fork: study sheets (docs/study-sheets.md) — the graph's study sheet
+	// panel answers it too, so it is listed with the global shortcuts.
+	{ id: "toggle-side-panel", label: "Toggle side panel", scope: "global", binding: "mod+e" },
 	// Fork: study time (docs/study-time.md).
 	{ id: "toggle-study-timer", label: "Start or pause study timer", scope: "global", binding: "mod+shift+t" },
 	{ id: "open-study-stats", label: "Study time statistics", scope: "global", binding: "mod+shift+e" },

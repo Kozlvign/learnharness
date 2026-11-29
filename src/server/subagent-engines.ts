@@ -39,8 +39,9 @@ export async function sessionSubagentEngine(role: ModelRole, chatId?: string): P
 	return tierEngine(choice.spec, choice.tier);
 }
 
-/** One tier's engine, after the same connection checks a turn makes. */
-async function tierEngine(spec: EffectiveModelSpec, tier: ModelSlotName): Promise<SubagentEngineChoice> {
+/** One tier's engine, after the same connection checks a turn makes.
+ *  Exported for the study sheets' model override (docs/study-sheets.md). */
+export async function tierEngine(spec: EffectiveModelSpec, tier: ModelSlotName): Promise<SubagentEngineChoice> {
 	// A subscription's status is unknown after a restart until something
 	// asks; the helper may run before any turn has (the turn gate's order).
 	if (isSubscriptionProvider(spec.provider)) await refreshConnectionCatalog(spec.provider);

@@ -19,6 +19,8 @@
 
 import type { CallUsage, EmissionStats, ExtractionRunUsage } from "./contracts.ts";
 import { sumSteps, isSubscriptionModel, subscriptionLabels, type CallPricer } from "./prices.ts";
+// Fork: study sheets (docs/study-sheets.md).
+import type { StudySheetRunUsage } from "./study-sheets/contract.ts";
 
 /** One pipeline stage's cumulative cost across every run. */
 export interface StageCost {
@@ -43,8 +45,9 @@ export interface RecentRun {
 	/** ISO wall-clock. */
 	at: string;
 	durationMs: number;
-	/** "extraction" covers both front doors (chat + notes). */
-	kind: "extraction";
+	/** "extraction" covers both front doors (chat + notes). Fork: a study
+	 *  sheet generation is "studySheet" (docs/study-sheets.md). */
+	kind: "extraction" | "studySheet";
 	/** Chat title / source file path / fixed label for naming runs. */
 	title: string;
 	/** Whole-run inferred USD; null only when EVERY stage is unpriced. */
@@ -69,6 +72,9 @@ export interface GraphCostSummary {
 	stages: {
 		extraction: StageCost;
 		audit: StageCost;
+		/** Fork: study sheet generations (docs/study-sheets.md); absent
+		 *  when none was ever logged. */
+		studySheets?: StageCost;
 	};
 	/** Newest first, capped at `recentCap` (default 10). */
 	runs: RecentRun[];
@@ -80,6 +86,8 @@ export interface CostSummaryInput {
 	chats: { title: string; extractions: ExtractionRunUsage[] }[];
 	/** Notes-front-door runs: imported file path + the source's usage log. */
 	sources: { filePath: string; extractions: ExtractionRunUsage[] }[];
+	/** Fork: the study sheets' usage log (docs/study-sheets.md). */
+	studySheets?: StudySheetRunUsage[];
 	recentCap?: number;
 }
 
@@ -176,17 +184,43 @@ export function graphCostSummary(input: CostSummaryInput, price: CallPricer): Gr
 		for (const run of source.extractions) foldExtractionRun(run, source.filePath);
 	}
 
+	// Fork: study sheets (docs/study-sheets.md) — one stage per generation.
+	const studySheets = input.studySheets?.length ? emptyStage() : undefined;
+	for (const run of input.studySheets ?? []) {
+		studySheets!.runs++;
+		mergeTokens(studySheets!.tokens, run.steps);
+		const dollars = stageDollars(run.model, run.steps, price);
+		const subscription = isSubscriptionModel(run.model);
+		if (subscription) {
+			studySheets!.subscriptionRuns = (studySheets!.subscriptionRuns ?? 0) + 1;
+			studySheets!.subscriptionProviders = [...new Set([...(studySheets!.subscriptionProviders ?? []), ...subscriptionLabels([run.model])])];
+		}
+		else if (dollars === null) studySheets!.unpricedRuns++;
+		else studySheets!.dollars += dollars;
+		runs.push({
+			...(subscription ? { subscriptionRuns: 1, subscriptionProviders: subscriptionLabels([run.model]) } : {}),
+			startedAt: run.startedAt,
+			at: run.at,
+			durationMs: run.durationMs,
+			kind: "studySheet",
+			title: run.nodeName,
+			dollars,
+			tokens: sumSteps(run.steps),
+		});
+	}
+
 	runs.sort((a, b) => b.startedAt - a.startedAt);
 	const capped = runs.slice(0, input.recentCap ?? 10);
 
-	// A run is "unpriced" when it billed nothing countable at all.
-	const unpricedRuns = runs.filter((r) => r.dollars === null && (r.subscriptionRuns ?? 0) < 2).length;
-	const subscriptionRuns = (extraction.subscriptionRuns ?? 0) + (audit.subscriptionRuns ?? 0);
+	// A run is "unpriced" when it billed nothing countable at all (a study
+	// sheet run has one stage, an extraction run two).
+	const unpricedRuns = runs.filter((r) => r.dollars === null && (r.subscriptionRuns ?? 0) < (r.kind === "studySheet" ? 1 : 2)).length;
+	const subscriptionRuns = (extraction.subscriptionRuns ?? 0) + (audit.subscriptionRuns ?? 0) + (studySheets?.subscriptionRuns ?? 0);
 	return {
-		...(subscriptionRuns ? { subscriptionRuns, subscriptionProviders: [...new Set([...(extraction.subscriptionProviders ?? []), ...(audit.subscriptionProviders ?? [])])] } : {}),
-		totalDollars: extraction.dollars + audit.dollars,
+		...(subscriptionRuns ? { subscriptionRuns, subscriptionProviders: [...new Set([...(extraction.subscriptionProviders ?? []), ...(audit.subscriptionProviders ?? []), ...(studySheets?.subscriptionProviders ?? [])])] } : {}),
+		totalDollars: extraction.dollars + audit.dollars + (studySheets?.dollars ?? 0),
 		unpricedRuns,
-		stages: { extraction, audit },
+		stages: { extraction, audit, ...(studySheets ? { studySheets } : {}) },
 		runs: capped,
 	};
 }

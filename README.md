@@ -32,6 +32,8 @@
 >
 > And a **side panel** in each session: the tutor's demos, figures, images, diagrams and readings open beside the conversation, so you can work a demo while its question stays open. **Ctrl+E**. See [docs/side-panel.md](docs/side-panel.md).
 >
+> And **study sheets** in the knowledge graph: each node opens a longer page on the right of the graph, written from its session, with the explanation in detail, a worked example step by step, the session's demos and figures, the pitfalls, its reasoning chains, your practice and your notes. See [docs/study-sheets.md](docs/study-sheets.md).
+>
 > And **study time tracking**: a calm top-bar timer with desktop focus guard, silent notifications, and Day/Week/Month/Year statistics (**Ctrl+Shift+T** / **Ctrl+Shift+E**, **Settings → Study time**). See [docs/study-time.md](docs/study-time.md).
 >
 > And a **notebook** in each session: notes, sketches with pen pressure and grid paper, and pages, in a drawer you pull up from the bottom dock beside Dictate. Private until you send it to the field below. **Ctrl+.**. See [docs/notebook.md](docs/notebook.md).

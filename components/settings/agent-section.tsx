@@ -90,6 +90,8 @@ import { ChatGPTBackgroundAccess } from "./chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
 import { ClaudeBackgroundAccess } from "./claude-connection";
 import { AntigravityBackgroundAccess } from "./antigravity-connection";
+// Fork: study sheets (docs/study-sheets.md).
+import { StudySheetModelRow } from "@/components/study-sheets/study-sheet-model-row";
 
 /** The slots this section shows (owner, 2026-11-27): the helpers follow
  *  the session's model, so the unused Cheap slot is not offered. */
@@ -761,6 +763,8 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})}
+				{/* Fork: study sheets (docs/study-sheets.md). */}
+				<StudySheetModelRow />
 				<ModelCatalogRefreshRow />
 				<SettingsRow
 					label="Concurrent worker requests"
