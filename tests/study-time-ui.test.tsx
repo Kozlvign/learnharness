@@ -171,6 +171,22 @@ describe("StudyTimerPillView", () => {
 		assert.match(html, /data-testid="reconcile-adjust"/);
 	});
 
+	it("names inactive and locked-screen away time by how long it lasted", () => {
+		const awayFor = (reason: "idle" | "sleep"): ActiveStudyTimer => ({
+			...idleStudyTimer(DEFAULT_STUDY_TIME_SETTINGS),
+			status: "paused",
+			pauseReason: reason,
+			pendingAway: {
+				startedAt: new Date(2026, 10, 28, 14, 0, 0).toISOString(),
+				endedAt: new Date(2026, 10, 28, 14, 40, 0).toISOString(),
+				reason,
+				context: GENERAL_STUDY_CONTEXT,
+			},
+		});
+		assert.match(renderPill(pillProps({ timer: awayFor("idle") })), /Inactive for 40m/);
+		assert.match(renderPill(pillProps({ timer: awayFor("sleep") })), /Screen locked for 40m/);
+	});
+
 	it("renders popover controls including off-screen toggle, soft goals, breaks, and statistics entry", () => {
 		const html = renderPill(pillProps({ popoverOpen: true, todayTotalMs: 50 * 60_000 }));
 		assert.match(html, /data-testid="study-timer-popover"/);

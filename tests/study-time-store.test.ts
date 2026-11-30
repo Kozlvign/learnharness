@@ -151,8 +151,133 @@ describe("study-time server store state machine", () => {
 	});
 });
 
+describe("study-time offline time never counts", () => {
+	beforeEach(resetDataDir);
+
+	const min = 60_000;
+
+	/** The server's pulses from `fromMs` to `toMs`, as the running app sends them. */
+	async function pulse(fromMs: number, toMs: number) {
+		for (let at = fromMs; at <= toMs; at += store.STUDY_TIME_ALIVE_TICK_MS) await store.tickStudyTimeLiveness(at);
+	}
+
+	it("ends a paused sitting the computer was shut down from, without offering the night", async () => {
+		// 20:10 start; 20:23 last activity; 20:28 idle pause; 20:30 Windows shuts
+		// the app down without a graceful flush; 07:13 the app opens again.
+		const t0 = Date.UTC(2026, 10, 29, 23, 10, 0);
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t0 });
+		await pulse(t0 + 30_000, t0 + 17.5 * min);
+		const paused = await store.applyStudyTimeAction(
+			{ action: "pause", reason: "idle", awayStartedAt: new Date(t0 + 13 * min).toISOString() },
+			{ nowMs: t0 + 18 * min },
+		);
+		assert.equal(paused.pendingAway?.reason, "idle");
+		await pulse(t0 + 18.5 * min, t0 + 20 * min);
+
+		const morning = await store.readActiveStudyTimer(t0 + 10 * 60 * min);
+		assert.equal(morning.status, "idle");
+		assert.equal(morning.pendingAway, null);
+		assert.equal(morning.lastAliveAt, null);
+		const blocks = store.readStudyBlocks();
+		assert.equal(blocks.length, 1);
+		assert.equal(blocks[0]!.durationMs, 13 * min);
+	});
+
+	it("saves a running segment up to the last pulse before the silence", async () => {
+		const t0 = Date.UTC(2026, 10, 29, 23, 0, 0);
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t0 });
+		await pulse(t0 + 30_000, t0 + 20 * min);
+
+		// The first renderer heartbeat after waking up finds the silence.
+		const woke = await store.applyStudyTimeAction({ action: "heartbeat" }, { nowMs: t0 + 9 * 60 * min });
+		assert.equal(woke.status, "idle");
+		assert.equal(woke.pendingAway, null);
+		const blocks = store.readStudyBlocks();
+		assert.equal(blocks.length, 1);
+		assert.equal(blocks[0]!.durationMs, 20 * min);
+	});
+
+	it("keeps a sitting whose pulses arrive within the slack", async () => {
+		const t0 = Date.UTC(2026, 10, 29, 9, 0, 0);
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t0 });
+		await store.tickStudyTimeLiveness(t0 + min);
+		const live = await store.readActiveStudyTimer(t0 + min + store.STUDY_TIME_OFFLINE_GAP_MS);
+		assert.equal(live.status, "running");
+		assert.equal(store.readStudyBlocks().length, 0);
+	});
+
+	it("never lets a new sitting inherit an earlier sitting's pulse", async () => {
+		const t0 = Date.UTC(2026, 10, 29, 9, 0, 0);
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t0 });
+		await store.tickStudyTimeLiveness(t0 + min);
+		await store.applyStudyTimeAction({ action: "stop" }, { nowMs: t0 + 5 * min });
+		await store.tickStudyTimeLiveness(t0 + 6 * min);
+
+		const later = t0 + 10 * 60 * min;
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: later });
+		const running = await store.readActiveStudyTimer(later + min);
+		assert.equal(running.status, "running");
+	});
+
+	it("ends the sitting at the suspend moment, running or paused with away time", async () => {
+		const t0 = Date.UTC(2026, 10, 29, 14, 0, 0);
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t0 });
+		// The suspend signal is handled only after the computer wakes up.
+		const asleep = await store.applyStudyTimeAction(
+			{ action: "offline", at: new Date(t0 + 20 * min).toISOString() },
+			{ nowMs: t0 + 2 * 60 * min },
+		);
+		assert.equal(asleep.status, "idle");
+		assert.equal(store.readStudyBlocks().length, 1);
+		assert.equal(store.readStudyBlocks()[0]!.durationMs, 20 * min);
+
+		const t1 = t0 + 3 * 60 * min;
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t1 });
+		await store.applyStudyTimeAction(
+			{ action: "pause", reason: "away", awayStartedAt: new Date(t1 + 10 * min).toISOString() },
+			{ nowMs: t1 + 13 * min },
+		);
+		const pausedAsleep = await store.applyStudyTimeAction(
+			{ action: "offline", at: new Date(t1 + 15 * min).toISOString() },
+			{ nowMs: t1 + 15 * min },
+		);
+		assert.equal(pausedAsleep.status, "idle");
+		assert.equal(pausedAsleep.pendingAway, null);
+		assert.equal(store.readStudyBlocks().length, 2);
+		assert.equal(store.readStudyBlocks()[1]!.durationMs, 10 * min);
+	});
+
+	it("keeps the away card for a locked screen while the computer stays on", async () => {
+		const t0 = Date.UTC(2026, 10, 29, 15, 0, 0);
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } }, { nowMs: t0 });
+		await pulse(t0 + 30_000, t0 + 9.5 * min);
+		await store.applyStudyTimeAction(
+			{ action: "pause", reason: "sleep", awayStartedAt: new Date(t0 + 10 * min).toISOString() },
+			{ nowMs: t0 + 10 * min },
+		);
+		await pulse(t0 + 10.5 * min, t0 + 40 * min);
+
+		const unlocked = await store.readActiveStudyTimer(t0 + 40 * min + 10_000);
+		assert.equal(unlocked.status, "paused");
+		assert.equal(unlocked.pendingAway?.reason, "sleep");
+		assert.equal(unlocked.pendingAway?.endedAt, new Date(t0 + 40 * min + 10_000).toISOString());
+	});
+});
+
 describe("study-time HTTP endpoints & manual CRUD", () => {
 	beforeEach(resetDataDir);
+
+	it("accepts the offline action only with the custom header", async () => {
+		await store.applyStudyTimeAction({ action: "start", context: { kind: "teach", chatId: "c1" } });
+		const refused = await http.studyTimeActionResponse(req("/api/study-time/action", { method: "POST", body: { action: "offline" }, header: false }));
+		assert.equal(refused.status, 403);
+		const res = await http.studyTimeActionResponse(
+			req("/api/study-time/action", { method: "POST", body: { action: "offline", at: new Date().toISOString() } }),
+		);
+		assert.equal(res.status, 200);
+		const body = (await res.json()) as { timer: { status: string } };
+		assert.equal(body.timer.status, "idle");
+	});
 
 	it("enforces same-origin + custom header on writes and supports CRUD + CSV/JSON export", async () => {
 		const refused = await http.studyTimeSettingsResponse(req("/api/study-time/settings", { method: "PUT", body: { soundEnabled: true }, header: false }));

@@ -8,7 +8,7 @@ export async function register() {
 		try { await initializePlugins(); }
 		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }
 		await registerAnki();
-		await registerStudyTimeShutdown();
+		await registerStudyTime();
 		await registerStudySheets();
 	}
 }
@@ -38,16 +38,22 @@ async function registerAnki(): Promise<void> {
 }
 
 // Fork: study time (docs/study-time.md).
-async function registerStudyTimeShutdown(): Promise<void> {
+/**
+ * A graceful shutdown ends the running sitting cleanly. The liveness pulse
+ * ends one the computer or the app left without that chance (sleep, a
+ * Windows shutdown, a crash), so time off the air never counts.
+ */
+async function registerStudyTime(): Promise<void> {
 	if (process.env.NODE_ENV === "test") return;
 	try {
 		if (process.env.NEXT_RUNTIME === "nodejs") {
 			const { onGracefulShutdown } = await import("./src/agent/graceful-shutdown.ts");
-			const { finalizeStudyTimeOnShutdown } = await import("./src/server/study-time/store.ts");
+			const { finalizeStudyTimeOnShutdown, startStudyTimeLiveness } = await import("./src/server/study-time/store.ts");
 			onGracefulShutdown("lh:study-time", () => finalizeStudyTimeOnShutdown());
+			startStudyTimeLiveness();
 		}
 	} catch (err) {
-		console.error("[study-time] shutdown hook could not start:", err);
+		console.error("[study-time] shutdown hook or liveness pulse could not start:", err);
 	}
 }
 
