@@ -141,7 +141,9 @@ import { SidePanelContext, type SidePanelControls } from "@/components/side-pane
 import { NotebookDrawer, type NotebookPeek, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
 import { NotebookDockButton } from "@/components/notebook/notebook-button";
 import { useNotebookDock } from "@/components/notebook/use-notebook";
-import { findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, type SessionMaterial } from "@/components/session-materials";
+import { findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, workedExampleMaterialId, type SessionMaterial } from "@/components/session-materials";
+// Fork: worked examples (docs/worked-examples.md).
+import { WorkedExampleRevealProvider } from "@/components/worked-example";
 import { revealSessionElement } from "@/components/session-navigation";
 import { PanelRightIcon } from "lucide-react";
 
@@ -1744,6 +1746,9 @@ export function Chat({
 		<JobsContext.Provider value={jobs}>
 		<CitationActionsContext.Provider value={citationActions}>
 		<SidePanelContext.Provider value={sidePanelControls}>
+		{/* Fork (docs/worked-examples.md): a worked example's progress, shared
+		    by its card in the transcript and its copy in the side panel. */}
+		<WorkedExampleRevealProvider>
 		{/* The session surface: the transcript column (header + scroller) and
 		    the plan-tree panel as full-height SIBLINGS — the panel spans top to
 		    bottom exactly like the left sidebar, and the header (name + phase
@@ -2153,6 +2158,10 @@ export function Chat({
 														if (part.type === "tool-show_image" && part.toolCallId) return (
 															<div key={pi} data-material-id={showImageMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
 														);
+														// Fork (docs/worked-examples.md): a worked example's anchor.
+														if (part.type === "tool-worked_example" && part.toolCallId) return (
+															<div key={pi} data-material-id={workedExampleMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
+														);
 														if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
 														return null;
 													}
@@ -2429,6 +2438,7 @@ export function Chat({
 				</div>
 			</div>
 		</div>
+		</WorkedExampleRevealProvider>
 		</SidePanelContext.Provider>
 		</CitationActionsContext.Provider>
 		</JobsContext.Provider>

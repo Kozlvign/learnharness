@@ -23,6 +23,8 @@ import { createReadTool, readTool } from "./tools/read.ts";
 import { ANKI_CARD_TOOL } from "../core/anki/contract.ts";
 import { CREATE_COURSE_TOOL } from "../core/course.ts";
 import { RENAME_SESSION_TOOL, sessionTitleContextNote } from "../core/session-title.ts";
+// Fork: worked examples (docs/worked-examples.md).
+import { WORKED_EXAMPLE_TOOL } from "../core/worked-example.ts";
 import { quizInputObject, quizInputProblems, quizOptionExplanationProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
@@ -65,7 +67,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
-	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL,
+	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE

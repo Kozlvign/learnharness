@@ -8,6 +8,8 @@ import {
 } from "./contracts/jobs.ts";
 import type { ShowImageDetails } from "./contracts/chat.ts";
 import type { LhViewMessage } from "./view.ts";
+// Fork: worked examples (docs/worked-examples.md).
+import { parseWorkedExample, WORKED_EXAMPLE_TOOL, type WorkedExampleData } from "./worked-example.ts";
 
 /** A background delivery (sub-agent steer): the same test as
  *  components/transcript-rows.ts, here so the server can use the list too. */
@@ -19,13 +21,14 @@ function isSubagentSteer(message: LhViewMessage): boolean {
  * Fork: side panel (docs/side-panel.md). The Materials tab's list: what the
  * session produced that the learner may want back — interactive demos,
  * figures, images (shown by the teacher or attached by the learner), the
- * teacher's Mermaid diagrams, the plan and the PDF/research readings — in
- * transcript order, each with a stable id. Pure: tests read it without a DOM.
+ * teacher's Mermaid diagrams and worked examples, the plan and the
+ * PDF/research readings — in transcript order, each with a stable id.
+ * Pure: tests read it without a DOM.
  * It lives in core because the study sheets (docs/study-sheets.md) read the
  * same list on the server; components/session-materials.ts re-exports it.
  */
 
-export type MaterialKind = "demo" | "figure" | "image" | "learner-image" | "diagram" | "plan" | "reading";
+export type MaterialKind = "demo" | "figure" | "image" | "learner-image" | "diagram" | "worked-example" | "plan" | "reading";
 
 /** A learner image as the transcript carries it: a stored attachment name,
  *  or inline bytes (older records). */
@@ -49,6 +52,7 @@ export type SessionMaterial =
 	| (MaterialBase & { kind: "image"; toolCallId: string; details: ShowImageDetails })
 	| (MaterialBase & { kind: "learner-image"; messageId: string; index: number; image: LearnerImage })
 	| (MaterialBase & { kind: "diagram"; textPartId: string; index: number; chart: string })
+	| (MaterialBase & { kind: "worked-example"; toolCallId: string; example: WorkedExampleData })
 	| (MaterialBase & { kind: "plan" })
 	| (MaterialBase & { kind: "reading"; messageId: string; source: "pdf"; result: PdfResult })
 	| (MaterialBase & { kind: "reading"; messageId: string; source: "research"; result: ResearchResult });
@@ -64,9 +68,11 @@ export const steerMaterialId = (messageId: string) => `material:${messageId}`;
 export const showImageMaterialId = (toolCallId: string) => `material:tool:${toolCallId}`;
 export const learnerImageMaterialId = (messageId: string, index: number) => `material:${messageId}:image:${index}`;
 export const diagramMaterialId = (textPartKey: string, index: number) => `material:diagram:${textPartKey}:${index}`;
+export const workedExampleMaterialId = (toolCallId: string) => `material:example:${toolCallId}`;
 
 /** The kinds a new arrival switches an open panel to: artifacts delivered as
- *  their own card. Diagrams inside prose, readings and the plan never do. */
+ *  their own card. Diagrams inside prose, worked examples (opened from their
+ *  card), readings and the plan never do. */
 export function switchesOnArrival(item: SessionMaterial): boolean {
 	return item.kind === "demo" || item.kind === "figure" || item.kind === "image";
 }
@@ -206,6 +212,11 @@ export function sessionMaterials(messages: readonly LhViewMessage[], options: { 
 				if (part.state === "output-available" && part.toolCallId && isShowImage(part.output)) {
 					items.push({ id: showImageMaterialId(part.toolCallId), kind: "image", toolCallId: part.toolCallId, details: part.output, title: cleanTitle(part.output.caption), number: next("image") });
 				}
+			} else if (part.type === `tool-${WORKED_EXAMPLE_TOOL}`) {
+				const example = part.state === "output-available" && part.toolCallId ? parseWorkedExample(part.output) : null;
+				if (example && part.toolCallId) {
+					items.push({ id: workedExampleMaterialId(part.toolCallId), kind: "worked-example", toolCallId: part.toolCallId, example, title: cleanTitle(example.title), number: next("worked-example") });
+				}
 			} else if (part.type === "text" && typeof part.text === "string" && /mermaid/i.test(part.text)) {
 				const key = textPartKey(message.id, part, partIndex);
 				mermaidFences(part.text).forEach((chart, index) => {
@@ -230,7 +241,7 @@ export function learnerImageAnchorIds(message: LhViewMessage): string {
 /** The item an "Open in side panel" control means, or undefined. */
 export function findMaterial(items: readonly SessionMaterial[], target: MaterialTarget): SessionMaterial | undefined {
 	if ("messageId" in target) return items.find((item) => (item.kind === "demo" || item.kind === "figure") && item.messageId === target.messageId);
-	if ("toolCallId" in target) return items.find((item) => item.kind === "image" && item.toolCallId === target.toolCallId);
+	if ("toolCallId" in target) return items.find((item) => (item.kind === "image" || item.kind === "worked-example") && item.toolCallId === target.toolCallId);
 	const chart = target.chart.trim();
 	return items.find((item) => item.kind === "diagram" && item.chart.trim() === chart);
 }
@@ -243,6 +254,7 @@ export function materialKindLabel(item: SessionMaterial): string {
 		case "image": return "Image";
 		case "learner-image": return "Your image";
 		case "diagram": return "Diagram";
+		case "worked-example": return "Worked example";
 		case "plan": return "Plan";
 		case "reading": return item.source === "pdf" ? "PDF reading" : "Research";
 	}
@@ -256,6 +268,7 @@ export function materialFallbackLabel(item: SessionMaterial): string {
 		case "image": return `Image ${item.number}`;
 		case "learner-image": return `Your image ${item.number}`;
 		case "diagram": return `Diagram ${item.number}`;
+		case "worked-example": return `Worked example ${item.number}`;
 		case "plan": return "Plan";
 		case "reading": return item.source === "pdf" ? `PDF reading ${item.number}` : `Research ${item.number}`;
 	}

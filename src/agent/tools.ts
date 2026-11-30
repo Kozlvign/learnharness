@@ -27,6 +27,8 @@ import { lsTool } from "./tools/ls.ts";
 import { findTool } from "./tools/find.ts";
 import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
+// Fork: worked examples (docs/worked-examples.md).
+import { workedExampleTool } from "./tools/worked-example.ts";
 import { healToolRecord } from "./tools/heal.ts";
 import { sessionTitleTools } from "./tools/session-title.ts";
 import type { GraphStore } from "../core/ports.ts";
@@ -515,6 +517,9 @@ export function createTeacherTools(
 			// The learner-image display twin of read (issue #363): teacher
 			// only, always on — it shows the learner their own file.
 			show_image: createShowImageTool(ctx),
+			// Fork: worked examples (docs/worked-examples.md): teacher only,
+			// always on — a problem solved step by step, steps hidden at first.
+			worked_example: workedExampleTool,
 			...planTools(ctx),
 			...jobTools({ chatId: ctx.chatId, jobStore: ctx.jobStore, spawn: ctx.spawn, searchAvailable: ctx.searchAvailable }),
 		},

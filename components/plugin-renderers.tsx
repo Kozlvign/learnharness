@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { QUESTION_TOOLS, RENAME_SESSION_TOOL, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
+import { QUESTION_TOOLS, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
 import { usePlugins } from "@/components/plugins";
 import { type CodeBlockRegistration, type ToolRendererRegistration, type PluginMount } from "@/components/plugin-manager";
 import { artifactRenderers } from "@/components/artifacts";
@@ -116,7 +116,9 @@ export function ToolPartRenderer({ part }: { part: LhViewPart }) {
 	if (toolName === RENAME_SESSION_TOOL) return null;
 	const Builtin = Object.hasOwn(artifactRenderers, toolName) ? artifactRenderers[toolName] : undefined;
 	const reserved = Builtin || toolName === "plan_init" || (QUESTION_TOOLS as readonly string[]).includes(toolName);
-	if (reserved && part.state === "input-streaming") return <LiveToolCard part={part as ArtifactPartProps["part"]} />;
+	// Fork (docs/worked-examples.md): a worked example's live card would show
+	// the solution as it streams; its own card shows a working line instead.
+	if (reserved && part.state === "input-streaming" && toolName !== WORKED_EXAMPLE_TOOL) return <LiveToolCard part={part as ArtifactPartProps["part"]} />;
 	if (Builtin) return <Builtin part={part as ArtifactPartProps["part"]} />;
 	if (reserved) return null;
 	return <PluginToolRenderer part={part} />;

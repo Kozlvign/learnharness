@@ -20,6 +20,8 @@ import { PropositionEvidence } from "@/components/proposition-evidence";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { materialFallbackLabel } from "@/components/session-materials";
+// Fork: worked examples (docs/worked-examples.md): the session's reveal.
+import { useWorkedExampleReveal, WorkedExampleContent, WorkedExampleProgress, WorkedExampleToggle } from "@/components/worked-example";
 import { saveStudySheetNote } from "./api";
 import type { SheetChainView } from "./study-sheet-state";
 
@@ -84,50 +86,22 @@ function SheetHeader({ node, sources, outside }: { node: GraphNode; sources: She
 }
 
 /** The worked example: every step shown by default; "Hide steps" turns it
- *  into a step-by-step reveal, to try each step before seeing it. */
+ *  into the session's step-by-step reveal (with the step hints), to try
+ *  each step before seeing it. */
 function WorkedExample({ example }: { example: NonNullable<StudySheetContent["workedExample"]> }) {
-	const [hidden, setHidden] = useState(false);
-	const [revealed, setRevealed] = useState(0);
-	const shown = hidden ? revealed : example.steps.length;
-	const all = shown >= example.steps.length;
+	const reveal = useWorkedExampleReveal(example.steps.length, { defaultHidden: false });
 	return (
 		<Section
 			title="Worked example"
 			testid="study-sheet-example"
 			action={
-				hidden && !all ? (
-					<Button type="button" size="xs" variant="ghost" data-testid="study-sheet-show-all" onClick={() => setHidden(false)}>Show all</Button>
-				) : (
-					<Button type="button" size="xs" variant="ghost" data-testid="study-sheet-hide-steps" onClick={() => { setHidden(true); setRevealed(0); }}>Hide steps</Button>
-				)
+				<span className="flex items-center gap-2">
+					<WorkedExampleProgress reveal={reveal} />
+					<WorkedExampleToggle reveal={reveal} />
+				</span>
 			}
 		>
-			<div data-lh-i18n="off" className="flex flex-col gap-3">
-				{example.title && <div className="text-sm font-medium"><Prose>{example.title}</Prose></div>}
-				<Prose>{example.problem}</Prose>
-				<ol className="flex flex-col gap-3">
-					{example.steps.slice(0, shown).map((step, index) => (
-						<li key={index} data-testid="study-sheet-step" className="flex gap-3">
-							<span aria-hidden className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent font-ui text-[11px] tabular-nums text-foreground">{index + 1}</span>
-							<div className="min-w-0 flex-1">
-								<Prose className="font-medium">{step.label}</Prose>
-								<Prose className="mt-0.5">{step.detail}</Prose>
-							</div>
-						</li>
-					))}
-				</ol>
-			</div>
-			{!all && (
-				<div className="flex items-center gap-2" data-testid="study-sheet-reveal-row">
-					<span className="text-xs text-muted-foreground">Try the next step before revealing it.</span>
-					<Button type="button" size="xs" variant="outline" data-testid="study-sheet-reveal-next" onClick={() => setRevealed((n) => n + 1)}>Reveal next step</Button>
-				</div>
-			)}
-			{all && example.takeaway && (
-				<div data-lh-i18n="off" data-testid="study-sheet-takeaway" className="rounded-lg border-l-2 border-primary bg-accent/40 px-3 py-2">
-					<Prose>{example.takeaway}</Prose>
-				</div>
-			)}
+			<WorkedExampleContent example={example} reveal={reveal} prose={PROSE} />
 		</Section>
 	);
 }

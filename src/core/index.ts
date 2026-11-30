@@ -140,3 +140,5 @@ export * from "./study-time/analytics.ts";
 export * from "./study-time/format.ts";
 // Fork: notebook (docs/notebook.md).
 export * from "./notebook.ts";
+// Fork: worked examples (docs/worked-examples.md).
+export * from "./worked-example.ts";

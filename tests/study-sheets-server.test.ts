@@ -18,7 +18,7 @@ after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const { STUDY_SHEET_HEADER } = await import("../src/core/study-sheets/contract.ts");
 const store = await import("../src/server/study-sheets/store.ts");
-const { buildStudySheetContext, sessionExcerpt, sessionMaterialChoices } = await import("../src/server/study-sheets/context.ts");
+const { buildStudySheetContext, sessionExcerpt, sessionMaterialChoices, sessionWorkedExamples } = await import("../src/server/study-sheets/context.ts");
 const { createStudySheetQueue } = await import("../src/server/study-sheets/queue.ts");
 const { startStudySheetsTrigger } = await import("../src/server/study-sheets/trigger.ts");
 const { createStudySheetsHttp } = await import("../src/server/study-sheets/http.ts");
@@ -160,6 +160,29 @@ describe("the writer's context", () => {
 		assert.equal(built.context.instruction, "mais simples");
 		assert.deepEqual(built.context.materials.map((m) => [m.localId, m.kind, m.position]), [["M1", "diagram", "2 messages after the passage"]]);
 		assert.match(built.context.materials[0]!.about!, /graph LR/);
+		assert.deepEqual(built.context.workedExamples, [], "a session without worked examples offers none");
+	});
+
+	it("offers the session's worked examples whole, the nearest to the passage first, at most three", () => {
+		const shown = (id: string, problem: string, source?: string): LhMessage[] => {
+			const example = { problem, steps: [{ label: "Substitua", detail: "Porque sim." }], ...(source ? { source } : {}) };
+			return [
+				{ id: `a_${id}`, role: "assistant", content: [{ type: "toolCall", id, name: "worked_example", arguments: example }] } as unknown as LhMessage,
+				{ id: `r_${id}`, role: "toolResult", toolCallId: id, toolName: "worked_example", content: [{ type: "text", text: "Shown" }], details: example, isError: false } as unknown as LhMessage,
+			];
+		};
+		const record = chat("c1", [
+			...shown("w1", "P1"), teacher("t1", "Primeiro."), ...shown("w2", "P2"), teacher("anchor", "A passagem."),
+			...shown("w3", "P3", "Stewart 1.1, Example 2"), teacher("t2", "Depois."), ...shown("w4", "P4"), ...shown("w5", "P5"),
+		]);
+		const examples = sessionWorkedExamples(record, "anchor");
+		assert.deepEqual(examples.map((e) => [e.example.problem, e.position]), [
+			["P3", "1 message after the passage"],
+			["P2", "2 messages before the passage"],
+			["P4", "4 messages after the passage"],
+		]);
+		assert.equal(examples[0]!.example.source, "Stewart 1.1, Example 2");
+		assert.deepEqual(sessionWorkedExamples(chat("c1", messages), "t2"), []);
 	});
 
 	it("writes a node from imported notes without a session", () => {
