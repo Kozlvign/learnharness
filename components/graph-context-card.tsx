@@ -24,15 +24,18 @@ export interface GraphContextData {
 /** One picked proposition, "name — statement", as a pure seam for render
  *  pins. Statements carry LaTeX math (the extractor's statement field,
  *  extraction.ts), so the statement renders through the graph node
- *  card's static Markdown + KaTeX path, inline after the name. `.lh-prose`
- *  sets the prose font and size in unlayered CSS that beats Tailwind's
- *  type utilities — the variable overrides keep the card's own type. */
-const STATEMENT_TYPE = "inline [&>p]:inline text-muted-foreground [--font-prose:var(--font-ui)] " +
-	"[--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625] " +
+ *  card's static Markdown + KaTeX path, inline after the name. The row
+ *  reads in the reading font at the node card's statement size: the name
+ *  takes it from the row, the statement from `.lh-prose`'s variables
+ *  (unlayered CSS that beats Tailwind's type utilities). The statement is
+ *  a `.lh-proposition-prose` (globals.css): its formulas in the full
+ *  foreground, a little larger than KaTeX's default. */
+const STATEMENT_TYPE = "lh-proposition-prose inline [&>p]:inline text-foreground/80 " +
+	"[--lh-prose-size:var(--text-base)] [--lh-prose-leading:1.6] " +
 	"[&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]";
 export function GraphContextProposition({ proposition: p }: { proposition: GraphContextData["propositions"][number] }) {
 	return (
-		<div data-testid={`graph-context-prop-${p.id}`} className="leading-relaxed">
+		<div data-testid={`graph-context-prop-${p.id}`} className="font-prose text-base leading-[1.6]">
 			<span className="font-medium text-foreground/80">{p.name}</span>
 			<span className="text-muted-foreground"> — </span>
 			<ToolContentResponse mode="static" className={STATEMENT_TYPE}>

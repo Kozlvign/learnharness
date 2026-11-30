@@ -340,9 +340,10 @@ describe("ChainTableBody — chain rows (chips + connectors)", () => {
 		assert.equal(row.querySelector("img"), null);
 		assert.ok(row.innerHTML.includes("[Image blocked: untrusted]"));
 		const prose = row.querySelector(".lh-prose")!;
-		for (const token of ["[--font-prose:var(--font-ui)]", "[--lh-prose-size:var(--text-xs)]",
-			"[--lh-prose-leading:1.625]", "text-muted-foreground", "[&_[data-streamdown=inline-code]]:[font-size:inherit]",
-			"[&_[data-streamdown=inline-code]]:[color:inherit]"]) assert.ok(prose.classList.contains(token));
+		for (const token of ["lh-proposition-prose", "[--lh-prose-size:var(--text-base)]",
+			"[--lh-prose-leading:1.6]", "text-foreground/80", "[&_[data-streamdown=inline-code]]:[font-size:inherit]",
+			"[&_[data-streamdown=inline-code]]:[color:inherit]"]) assert.ok(prose.classList.contains(token), token);
+		assert.ok(!prose.classList.contains("[--font-prose:var(--font-ui)]"), "the statement reads in the reading font");
 		const chip = document.querySelector('[data-testid="prop-chip-a"]')!;
 		assert.equal(chip.textContent, "**Name** $x$");
 		assert.equal(chip.children.length, 0, "proposition-name chips remain literal");

@@ -93,6 +93,38 @@ describe("the study sheet, rendered", () => {
 		assert.match(sources.textContent!, /notas\/retas\.md/);
 	});
 
+	it("reads at the app's reading size, with the header a step above it", () => {
+		const doc = body(view());
+		const sheet = q(doc, "study-sheet")!;
+		assert.ok(sheet.hasAttribute("data-study-sheet-surface"), "the sheet takes the no-wrap math rules");
+		const prose = [...sheet.querySelectorAll(".lh-prose")];
+		assert.ok(prose.length > 5);
+		for (const node of prose) {
+			assert.ok(![...node.classList].some((c) => c.startsWith("[--lh-prose-size:")), `no prose overrides the reading size: ${node.className}`);
+		}
+		assert.ok(sheet.querySelector("header .lh-sheet-title.font-semibold"), "the name is the sheet's title");
+		const statement = sheet.querySelector("header .lh-sheet-statement")!;
+		assert.ok(statement.classList.contains("text-foreground/80"));
+		assert.ok(statement.querySelector(".katex"), "the statement's formulas render through KaTeX");
+	});
+
+	it("keeps each step's label and detail in their own column, never stretched over the next step", () => {
+		const doc = body(view());
+		const steps = [...doc.querySelectorAll('[data-testid="study-sheet-example"] [data-testid="worked-example-step"]')];
+		assert.equal(steps.length, 2);
+		for (const step of steps) {
+			const column = step.children[1]!;
+			for (const token of ["flex", "flex-col", "min-w-0", "flex-1"]) assert.ok(column.classList.contains(token), `the step's text column has ${token}`);
+			const [label, detail] = [...column.children];
+			assert.ok(label!.classList.contains("lh-prose") && detail!.classList.contains("lh-prose"));
+			for (const block of [label!, detail!]) {
+				assert.ok(!block.classList.contains("size-full") && !block.classList.contains("h-full"), "a step's prose never takes its step's whole height");
+				assert.ok(block.classList.contains("w-full"));
+			}
+		}
+		assert.ok(doc.querySelector('[data-testid="study-sheet-example"] ol')!.classList.contains("[--lh-prose-leading:1.65]"), "the step numbers centre on the sheet's line");
+	});
+
 	it("says when part of the sheet goes beyond the session", () => {
 		assert.ok(q(body(view({}, { outsideSessionNote: true })), "study-sheet-outside-note"));
 	});

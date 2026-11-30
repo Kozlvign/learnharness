@@ -145,7 +145,9 @@ function Prose({ children, className }: { children: string; className?: string }
 
 /** The example itself: title, source, problem, the steps shown so far, the
  *  reveal controls and, after the last step, the takeaway. `prose` sets the
- *  reading size of its markdown (the sheet's is smaller than the chat's). */
+ *  reading type of its markdown (the sheet's leading is looser than the
+ *  chat's); the step list carries it too, so each step number centres on
+ *  its step's first line. */
 export function WorkedExampleContent({ example, reveal, prose }: { example: WorkedExampleData; reveal: WorkedExampleReveal; prose?: string }) {
 	const hint = reveal.hinted ? example.steps[reveal.shown] : undefined;
 	return (
@@ -163,20 +165,20 @@ export function WorkedExampleContent({ example, reveal, prose }: { example: Work
 			)}
 			<div data-lh-i18n="off"><Prose className={prose}>{example.problem}</Prose></div>
 			{(reveal.shown > 0 || hint) && (
-				<ol data-lh-i18n="off" aria-live="polite" className="flex flex-col gap-3">
+				<ol data-lh-i18n="off" aria-live="polite" className={cn("flex flex-col gap-3", prose)}>
 					{example.steps.slice(0, reveal.shown).map((step, index) => (
 						<li key={index} data-testid="worked-example-step" className="flex gap-3">
 							<StepNumber n={index + 1} />
-							<div className="min-w-0 flex-1">
+							<div className="flex min-w-0 flex-1 flex-col gap-1">
 								<Prose className={cn(prose, "font-medium")}>{step.label}</Prose>
-								<Prose className={cn(prose, "mt-0.5")}>{step.detail}</Prose>
+								<Prose className={prose}>{step.detail}</Prose>
 							</div>
 						</li>
 					))}
 					{hint && (
 						<li key={reveal.shown} data-testid="worked-example-step-hint" className="flex gap-3">
 							<StepNumber n={reveal.shown + 1} dashed />
-							<div className="min-w-0 flex-1">
+							<div className="flex min-w-0 flex-1 flex-col gap-1">
 								<Prose className={cn(prose, "font-medium")}>{hint.label}</Prose>
 							</div>
 						</li>
@@ -203,12 +205,14 @@ export function WorkedExampleContent({ example, reveal, prose }: { example: Work
 	);
 }
 
+/** The step's number, centred on the first line of its label: the line box
+ *  is the prose size times its leading, the badge 1.25rem. */
 function StepNumber({ n, dashed }: { n: number; dashed?: boolean }) {
 	return (
 		<span
 			aria-hidden
 			className={cn(
-				"mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full font-ui text-[11px] tabular-nums text-foreground",
+				"mt-[max(0px,calc((var(--lh-prose-size)*var(--lh-prose-leading)_-_1.25rem)/2))] flex size-5 shrink-0 items-center justify-center rounded-full font-ui text-[11px] tabular-nums text-foreground",
 				dashed ? "border border-dashed border-muted-foreground/60" : "bg-accent",
 			)}
 		>

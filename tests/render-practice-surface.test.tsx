@@ -271,6 +271,17 @@ describe("GraphContextCard", () => {
 		assert.ok(html.includes("A inclinação é"));
 	});
 
+	it("expanded rows read as one line in the reading font, name and statement at one size", () => {
+		const html = renderToStaticMarkup(
+			<GraphContextProposition proposition={{ id: "n1", name: "Inclinação", statement: "É $m$." }} />,
+		);
+		assert.match(html, /data-testid="graph-context-prop-n1" class="font-prose text-base leading-\[1\.6\]"/, "the row sets the reading font and size");
+		assert.ok(html.includes('<span class="font-medium text-foreground/80">Inclinação</span>'), "the name takes the row's type");
+		assert.ok(!html.includes("[--font-prose:var(--font-ui)]"), "the statement stays in the reading font");
+		assert.match(html, /class="[^"]*lh-proposition-prose[^"]*text-foreground\/80[^"]*\[--lh-prose-size:var\(--text-base\)\][^"]*\[--lh-prose-leading:1\.6\]/,
+			"the statement matches the node card's statement");
+	});
+
 	it("the marker projects to the card's part (projectView fold)", () => {
 		const view = projectView([newGraphContextMessage(
 			[{ id: "n1", name: "A", statement: "S." }], [],
