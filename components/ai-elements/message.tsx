@@ -399,7 +399,10 @@ export const MessageResponse = memo(
         className={cn(
           // Source Sans 3 + emphasis-color tokens on every markdown surface
           // (labels stay JetBrains Mono). Unlayered plain CSS wins over text-sm.
-          "lh-prose size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          // w-full, not size-full: height:100% inside a stretched flex item
+          // resolves to the item's whole height, so a second block after it
+          // spills out and overlaps what follows (a worked example's steps).
+          "lh-prose w-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className
         )}
         components={mdComponents}

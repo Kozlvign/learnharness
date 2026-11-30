@@ -25,8 +25,9 @@ import { useWorkedExampleReveal, WorkedExampleContent, WorkedExampleProgress, Wo
 import { saveStudySheetNote } from "./api";
 import type { SheetChainView } from "./study-sheet-state";
 
-/** Sheet prose: the chat's reading font at the panel's size. */
-const PROSE = "[--lh-prose-size:var(--text-sm)] [--lh-prose-leading:1.65]";
+/** Sheet prose: the chat's reading font and size (Appearance → reading
+ *  size), with a looser leading so inline fractions and roots have room. */
+const PROSE = "[--lh-prose-leading:1.65]";
 
 function Prose({ children, className }: { children: string; className?: string }) {
 	return <ToolContentResponse mode="static" className={cn(PROSE, className)}>{children}</ToolContentResponse>;
@@ -56,10 +57,10 @@ function SheetHeader({ node, sources, outside }: { node: GraphNode; sources: She
 	return (
 		<header className="flex flex-col gap-2">
 			<div data-lh-i18n="off">
-				<ToolContentResponse mode="static" className="[--lh-prose-size:var(--text-lg)] [--lh-prose-leading:1.3] font-semibold">
+				<ToolContentResponse mode="static" className="lh-sheet-title font-semibold">
 					{node.name}
 				</ToolContentResponse>
-				<Prose className="mt-1 text-muted-foreground">{node.statement}</Prose>
+				<Prose className="lh-sheet-statement mt-1 text-foreground/80">{node.statement}</Prose>
 			</div>
 			{sources.length > 0 && (
 				<div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground" data-testid="study-sheet-sources">
@@ -300,13 +301,13 @@ export function StudySheetBody({
 	const content = view?.sheet?.status === "ready" ? view.sheet.content : undefined;
 	const regenerating = Boolean(content) && (view?.status === "generating" || view?.status === "queued");
 	return (
-		<article data-testid="study-sheet" data-node-id={node.id} className="flex flex-col gap-4 px-4 py-4">
+		<article data-testid="study-sheet" data-study-sheet-surface="" data-node-id={node.id} className="flex flex-col gap-5 px-5 py-5">
 			<SheetHeader node={node} sources={sources} outside={content?.outsideSessionNote === true} />
 			{loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
 			{!view && !loadError && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
 			{view && <SheetStatus view={view} onGenerate={onGenerate} busy={busy} />}
 			{content && (
-				<div className={cn("flex flex-col gap-4 transition-opacity", regenerating && "opacity-60")}>
+				<div className={cn("flex flex-col gap-5 transition-opacity", regenerating && "opacity-60")}>
 					<Section title="Explanation" testid="study-sheet-explanation">
 						<div data-lh-i18n="off"><Prose>{content.explanation}</Prose></div>
 					</Section>
@@ -322,10 +323,11 @@ export function StudySheetBody({
 					{view && view.materials.length > 0 && <Materials materials={view.materials} />}
 					{content.pitfalls && content.pitfalls.length > 0 && (
 						<Section title="Common pitfalls" testid="study-sheet-pitfalls">
-							<ul data-lh-i18n="off" className="flex flex-col gap-2">
+							<ul data-lh-i18n="off" className={cn("flex flex-col gap-2", PROSE)}>
 								{content.pitfalls.map((pitfall, index) => (
 									<li key={index} className="flex gap-2">
-										<span aria-hidden className="mt-2 size-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
+										{/* Centred on the pitfall's first line (prose size × leading). */}
+										<span aria-hidden className="mt-[calc((var(--lh-prose-size)*var(--lh-prose-leading)_-_0.375rem)/2)] size-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
 										<Prose className="min-w-0 flex-1">{pitfall}</Prose>
 									</li>
 								))}

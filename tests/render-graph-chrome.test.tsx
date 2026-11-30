@@ -12,6 +12,7 @@ import React from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createElement } from "react";
 import { parseHTML } from "linkedom";
@@ -134,11 +135,24 @@ describe("node detail card text", () => {
 		}
 	});
 
-	it("keeps the card's own type rather than the chat prose font and size", () => {
-		const html = render("Name", "Statement");
-		assert.equal(html.split("[--font-prose:var(--font-ui)]").length - 1, 2, "both lines stay in the UI font");
-		assert.match(html, /class="[^"]*font-medium[^"]*\[--lh-prose-size:var\(--text-sm\)\][^"]*"/, "the name keeps its size and weight");
-		assert.match(html, /class="[^"]*text-muted-foreground[^"]*\[--lh-prose-size:var\(--text-xs\)\][^"]*"/, "the statement keeps its size and colour");
+	it("reads in the reading font at the card's own sizes, its statement a proposition prose", () => {
+		const html = render("Name", "Statement $10^{a+p}$");
+		assert.ok(!html.includes("[--font-prose:var(--font-ui)]"), "neither line switches to the UI font");
+		const [name, statement] = [...parseHTML(`<html><body>${html}</body></html>`).document.querySelectorAll(".lh-prose")];
+		for (const token of ["font-semibold", "[--lh-prose-size:var(--text-lg)]", "[--lh-prose-leading:1.35]"]) {
+			assert.ok(name!.classList.contains(token), `the name has ${token}`);
+		}
+		for (const token of ["lh-proposition-prose", "text-foreground/80", "[--lh-prose-size:var(--text-base)]", "[--lh-prose-leading:1.6]"]) {
+			assert.ok(statement!.classList.contains(token), `the statement has ${token}`);
+		}
+		assert.ok(statement!.querySelector(".katex"), "the statement's formula renders through KaTeX");
+	});
+
+	it("is a wider card marked for the no-wrap math rules", () => {
+		// The card mounts only on a canvas click, so its markup is pinned at
+		// the source (globals.css scopes the rules to [data-graph-node-card]).
+		const source = readFileSync(new URL("../components/graph-view.tsx", import.meta.url), "utf8");
+		assert.match(source, /data-graph-node-card=""\s+className="lh-no-drag absolute z-10 w-96 max-w-\[calc\(100%-1rem\)\]/);
 	});
 });
 

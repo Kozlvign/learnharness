@@ -556,7 +556,7 @@ export function ChainTableBody({
 															/> : <TreeSelectionSpacer />}
 															<ToolContentResponse
 																mode="static"
-																className="min-w-0 flex-1 text-muted-foreground [--font-prose:var(--font-ui)] [--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625] [&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]"
+																className="lh-proposition-prose min-w-0 flex-1 text-foreground/80 [--lh-prose-size:var(--text-base)] [--lh-prose-leading:1.6] [&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]"
 															>
 																{node.statement}
 															</ToolContentResponse>

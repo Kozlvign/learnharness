@@ -956,23 +956,24 @@ export function GraphChromeRow({
 /** The detail card's name and statement, as a pure seam for render pins
  *  (the GraphChromeRow pattern). Both are extractor tool arguments, so
  *  they render through ToolContentResponse like other tool content: math
- *  and Markdown, never streamed. `.lh-prose` sets the chat font and size
- *  in unlayered CSS that beats Tailwind's type utilities — the variable
- *  overrides are what keep the card's own type. */
-const NODE_CARD_TYPE = "[--font-prose:var(--font-ui)] " +
-	"[&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]";
+ *  and Markdown, never streamed. Both read in the reading font: `.lh-prose`
+ *  sets its size and leading in unlayered CSS that beats Tailwind's type
+ *  utilities, so the variable overrides set the card's sizes. The statement
+ *  is a `.lh-proposition-prose` (globals.css): its formulas in the full
+ *  foreground, a little larger than KaTeX's default. */
+const NODE_CARD_TYPE = "[&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]";
 export function NodeCardText({ name, statement }: Pick<GraphNode, "name" | "statement">) {
 	return (
 		<>
 			<ToolContentResponse
 				mode="static"
-				className={`${NODE_CARD_TYPE} font-medium [--lh-prose-size:var(--text-sm)] [--lh-prose-leading:1.375]`}
+				className={`${NODE_CARD_TYPE} font-semibold [--lh-prose-size:var(--text-lg)] [--lh-prose-leading:1.35]`}
 			>
 				{name}
 			</ToolContentResponse>
 			<ToolContentResponse
 				mode="static"
-				className={`${NODE_CARD_TYPE} mt-1 text-muted-foreground [--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625]`}
+				className={`${NODE_CARD_TYPE} lh-proposition-prose mt-1 text-foreground/80 [--lh-prose-size:var(--text-base)] [--lh-prose-leading:1.6]`}
 			>
 				{statement}
 			</ToolContentResponse>
@@ -1842,7 +1843,8 @@ export function GraphView({
 					// lh-no-drag: the card is placed anywhere on the canvas —
 					// when it lands in the top strip it must stay interactive
 					// over home.tsx's drag surface (2026-09-17).
-					className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
+					data-graph-node-card=""
+					className="lh-no-drag absolute z-10 w-96 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 				>
 					<NodeCardText name={selected.node.name} statement={selected.node.statement} />
 					{selected.sourceIds.length > 0 ? (

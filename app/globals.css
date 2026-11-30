@@ -312,10 +312,15 @@ body {
 	height: auto !important;
 }
 
-/* Display math: long equations scroll instead of overflowing the column. */
+/* Display math: long equations scroll instead of overflowing the column.
+ * The padding keeps that scroller's clip off tall glyphs (a sum's limits,
+ * stacked fractions); with the margin, an equation keeps KaTeX's 1em of
+ * room from the text around it. */
 .katex-display {
 	overflow-x: auto;
 	overflow-y: hidden;
+	margin: 0.75em 0;
+	padding: 0.25em 0;
 }
 
 /* Inline code and inline math never wrap on the session page (owner,
@@ -377,6 +382,64 @@ body {
 [data-session-surface] .lh-nobreak .katex {
 	padding: 0;
 	margin: 0;
+}
+
+/* The same no-wrap rules for inline code, inline math and glued
+ * punctuation, and the same glyph room, off the session page: the study
+ * sheet (components/study-sheets/study-sheet-body.tsx), the graph's node
+ * card (graph-view.tsx) and the chains table's statement rows
+ * (chain-table.tsx). Kept as their own block so the session rules above
+ * stay as they are. */
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) [data-streamdown="inline-code"],
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) :not(.katex-display) > .katex,
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) .lh-nobreak {
+	display: inline-block;
+	max-width: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+	white-space: nowrap;
+	vertical-align: baseline;
+	baseline-source: first;
+}
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) [data-testid="md-table"] > .overflow-x-auto {
+	overflow-y: hidden;
+}
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) .lh-nobreak [data-streamdown="inline-code"],
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) .lh-nobreak .katex {
+	max-width: none;
+	overflow: visible;
+}
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) :not(.katex-display) > .katex,
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) .lh-nobreak:has(.katex) {
+	padding: 0.5em 0.2em;
+	margin: -0.5em -0.2em;
+	max-width: calc(100% + 0.4em);
+}
+:is([data-study-sheet-surface], [data-graph-node-card], [data-chain-statement]) .lh-nobreak .katex {
+	padding: 0;
+	margin: 0;
+}
+
+/* The study sheet's header: the node's name a step above the sheet's
+ * reading size, so it follows Appearance → reading size (20px at the
+ * default 16px). Two classes outrank .lh-prose's own size and leading. */
+.lh-prose.lh-sheet-title {
+	font-size: calc(var(--lh-prose-size) * 1.25);
+	line-height: 1.3;
+}
+/* The header's statement reads at 80% of the foreground; its formulas
+ * take the full foreground, so thin glyphs stay crisp. */
+.lh-sheet-statement .katex {
+	color: var(--foreground);
+}
+
+/* Proposition statements in compact surfaces: the graph's node card, the
+ * chains table and the chat's graph context card. The text reads at 80%
+ * of the foreground; its formulas take the full foreground at a little
+ * more than KaTeX's 1.21em, so exponents such as 10^{a+p} stay legible. */
+.lh-proposition-prose .katex {
+	font-size: 1.25em;
+	color: var(--foreground);
 }
 
 /* ============================================================
