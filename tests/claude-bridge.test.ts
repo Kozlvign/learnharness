@@ -205,6 +205,19 @@ test("a changed history starts a fresh session with a text replay", async () => 
 	assert(replay.includes("<earlier_conversation>") && replay.includes("we covered greetings") && replay.includes("What did we cover?"));
 });
 
+test("a replay keeps only the current images; earlier ones become a note in place", async () => {
+	fake.script = [{ text: "First." }, { text: "Seen." }];
+	let a = agent([]);
+	await a.prompt("Hi.");
+	const edited = [{ role: "user", content: [{ type: "text", text: "[Summary: an earlier sketch.]" }, { type: "image", data: "T0xE", mimeType: "image/png" }], timestamp: 1 }, ...transcript(a).slice(1)];
+	a = agent(edited);
+	await a.prompt({ role: "user", content: [{ type: "text", text: "What is in this one?" }, { type: "image", data: "TkVX", mimeType: "image/png" }], timestamp: Date.now() } as any);
+	assert.equal(fake.launches.length, 2);
+	const replay = fake.inputs[1]!;
+	assert.deepEqual(replay.filter((block: any) => block.type === "image"), [{ type: "image", source: { type: "base64", media_type: "image/png", data: "TkVX" } }]);
+	assert(JSON.stringify(replay).includes("an earlier sketch.](earlier image omitted)"));
+});
+
 test("a new system prompt resumes the same session with the new prompt", async () => {
 	fake.script = [{ text: "Probing done." }, { text: "Teaching now." }];
 	let a = agent([], [lookupTool], "You are the prober.");

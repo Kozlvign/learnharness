@@ -62,7 +62,13 @@ export function attachedUserContent(messages: readonly UserMessage[]): McpConten
 
 const REPLAY_HEADER = "This session continues an earlier conversation that could not be restored as live turns. It is reproduced below, oldest first; you were the assistant. The tool calls shown already ran and their results follow them. Do not repeat them, and never write tool calls as text: call tools normally.";
 
-/** The whole history as one user turn, ending with the messages that need a reply. */
+/** Stands in for an image of the earlier conversation. The prompt carries
+ * images as attachments of the whole turn, apart from where they appeared,
+ * so an old image would read as part of the current request. */
+export const EARLIER_IMAGE_TEXT = "(earlier image omitted)";
+
+/** The whole history as one user turn, ending with the messages that need a
+ * reply. Only those messages keep their images. */
 export function replayBlocks(history: readonly ConversationMessage[], latest: readonly ConversationMessage[]): ContentBlock[] {
 	const out: ContentBlock[] = [];
 	const text = (value: string) => {
@@ -70,10 +76,17 @@ export function replayBlocks(history: readonly ConversationMessage[], latest: re
 		if (last?.type === "text") last.text += value;
 		else out.push({ type: "text", text: value });
 	};
-	const render = (message: ConversationMessage) => {
+	const content = (value: string | readonly (TextContent | ImageContent)[], images: boolean) => {
+		for (const block of blocks(value)) {
+			if (block.type === "text") text(block.text);
+			else if (images) out.push(block);
+			else text(EARLIER_IMAGE_TEXT);
+		}
+	};
+	const render = (message: ConversationMessage, images: boolean) => {
 		if (message.role === "user") {
 			text("<user>\n");
-			for (const block of blocks(message.content)) block.type === "text" ? text(block.text) : out.push(block);
+			content(message.content, images);
 			text("\n</user>\n");
 		} else if (message.role === "assistant") {
 			text("<assistant>\n");
@@ -84,21 +97,21 @@ export function replayBlocks(history: readonly ConversationMessage[], latest: re
 			text("</assistant>\n");
 		} else {
 			text(`<tool_result id="${message.toolCallId}" name="${message.toolName}"${message.isError ? ' error="true"' : ""}>\n`);
-			for (const block of blocks(message.content)) block.type === "text" ? text(block.text) : out.push(block);
+			content(message.content, images);
 			text("\n</tool_result>\n");
 		}
 	};
 	if (history.length) {
 		text(`<earlier_conversation>\n${REPLAY_HEADER}\n\n`);
-		for (const message of history) render(message);
+		for (const message of history) render(message, false);
 		text("</earlier_conversation>\n\n");
 	}
 	const users = latest.filter((message): message is UserMessage => message.role === "user");
 	if (users.length === latest.length) {
-		for (const message of users) for (const block of blocks(message.content)) block.type === "text" ? text(block.text) : out.push(block);
+		for (const message of users) content(message.content, true);
 	} else {
-		for (const message of latest) render(message);
-		text("\nContinue from the end of the conversation above.");
+		for (const message of latest) render(message, true);
+		text("\nContinue from the end of the conversation above, calling tools normally as needed.");
 	}
 	return out.length ? out : [{ type: "text", text: "Continue." }];
 }

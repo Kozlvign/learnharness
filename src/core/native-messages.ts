@@ -91,7 +91,10 @@ export interface LhMarkerMessage {
 		| "session-resume"
 		// Fork (docs/rigor.md, rule R7): a course proposed from another
 		// course: its goal, origin, background and books (message[0]).
-		| "course-seed";
+		| "course-seed"
+		// Fork (src/agent/question-nudge.ts): a hidden note asking for the
+		// question card the model's last message introduced but never called.
+		| "question-nudge";
 	/** The model-facing text ("" for plan blocks — UI-only). */
 	content: string;
 	display: boolean;
@@ -491,6 +494,22 @@ export function newNextMessage(): LhMarkerMessage {
 		customType: "practice-next",
 		content: NEXT_PROBLEM_TEXT,
 		display: true,
+		details: {},
+		timestamp: Date.now(),
+	};
+}
+
+/** Fork (src/agent/question-nudge.ts): the note that asks the model for the
+ *  question card its last message introduced. Model-facing only: the
+ *  transcript shows nothing, and the card the model then calls joins the
+ *  same tutor message. */
+export function newQuestionNudgeMessage(content: string): LhMarkerMessage {
+	return {
+		id: newMessageId(),
+		role: "custom",
+		customType: "question-nudge",
+		content,
+		display: false,
 		details: {},
 		timestamp: Date.now(),
 	};
@@ -1098,7 +1117,7 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
 		if (["practice-thinking", "plugin-problem-submission", "practice-next"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed"].includes(message.customType) ? "neutral" : "unrecognizable";
+		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);

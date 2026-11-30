@@ -136,6 +136,13 @@ function proseOutsideMermaid(text: string): string {
 	return text.replace(MERMAID_BLOCK_RE, " ").replace(/\s+/g, " ").trim();
 }
 
+/** A response followed by a question nudge (src/agent/question-nudge.ts)
+ *  did not end its turn: the turn went on to ask for the question. */
+function followedByNudge(messages: readonly LhMessage[], index: number): boolean {
+	const next = messages[index + 1];
+	return next?.role === "custom" && next.customType === "question-nudge";
+}
+
 /** Whether the assistant turn containing `index` carries user-facing prose outside Mermaid blocks. */
 function turnHasProseOutsideMermaid(
 	messages: readonly LhMessage[],
@@ -149,7 +156,7 @@ function turnHasProseOutsideMermaid(
 		const msg = messages[j]!;
 		if (msg.role === "user") break;
 		if (msg.role === "custom") {
-			if (msg.customType === "plan-block") continue;
+			if (msg.customType === "plan-block" || msg.customType === "question-nudge") continue;
 			break;
 		}
 		if (msg.role === "toolResult") {
@@ -157,7 +164,7 @@ function turnHasProseOutsideMermaid(
 			continue;
 		}
 		if (msg.role === "assistant") {
-			if ((msg as Assistant).stopReason === "stop") break;
+			if ((msg as Assistant).stopReason === "stop" && !followedByNudge(messages, j)) break;
 			if (hasProse(msg)) return true;
 		}
 	}
@@ -166,7 +173,7 @@ function turnHasProseOutsideMermaid(
 			const msg = messages[j]!;
 			if (msg.role === "user") break;
 			if (msg.role === "custom") {
-				if (msg.customType === "plan-block") continue;
+				if (msg.customType === "plan-block" || msg.customType === "question-nudge") continue;
 				break;
 			}
 			if (msg.role === "toolResult") {
@@ -175,7 +182,7 @@ function turnHasProseOutsideMermaid(
 			}
 			if (msg.role === "assistant") {
 				if (hasProse(msg)) return true;
-				if ((msg as Assistant).stopReason === "stop") break;
+				if ((msg as Assistant).stopReason === "stop" && !followedByNudge(messages, j)) break;
 			}
 		}
 	}
@@ -518,17 +525,19 @@ export function auditChat(record: AuditRecord): AuditReport {
 	// C7 — a teaching turn ends with a question (except pre-teaching plan
 	// presentation/revision, 10-planning.md:43, where plan_init runs and the
 	// tutor pauses for the learner to accept or revise the plan).
+	// A response followed by a question nudge is not the turn's end: the
+	// turn's last response is the one judged, with this one's text.
 	messages.forEach((m, index) => {
 		if (index <= teachStart || m.role !== "assistant") return;
 		const a = m as Assistant;
-		if (a.stopReason !== "stop") return;
+		if (a.stopReason !== "stop" || followedByNudge(messages, index)) return;
 		const turnChunks: string[] = [];
 		let calledPlanInit = false;
 		for (let j = index; j > teachStart; j--) {
 			const msg = messages[j]!;
 			if (msg.role === "user") break;
 			if (msg.role === "custom") {
-				if (msg.customType === "plan-block") continue;
+				if (msg.customType === "plan-block" || msg.customType === "question-nudge") continue;
 				break;
 			}
 			if (msg.role === "toolResult") {
@@ -537,7 +546,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 			}
 			if (msg.role === "assistant") {
 				const am = msg as Assistant;
-				if (j < index && am.stopReason === "stop") break;
+				if (j < index && am.stopReason === "stop" && !followedByNudge(messages, j)) break;
 				const spoken = userFacingTextOf(am.content, failedOutputs).join(" ").replace(/\s+/g, " ").trim();
 				if (spoken) turnChunks.unshift(spoken);
 				for (const block of am.content) {
