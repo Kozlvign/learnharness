@@ -78,9 +78,10 @@ describe("the study sheet, rendered", () => {
 		assert.match(q(doc, "study-sheet")!.textContent!, /Forma ponto-inclinação/);
 		assert.ok(doc.querySelector('[data-testid="study-sheet"] header [data-lh-i18n="off"]'), "the node's own text is never translated");
 		assert.match(q(doc, "study-sheet-explanation")!.textContent!, /um ponto/);
-		assert.equal(doc.querySelectorAll('[data-testid="study-sheet-step"]').length, 2, "every step shows by default");
-		assert.ok(q(doc, "study-sheet-hide-steps"));
-		assert.match(q(doc, "study-sheet-takeaway")!.textContent!, /sinal trocado/);
+		assert.equal(doc.querySelectorAll('[data-testid="study-sheet-example"] [data-testid="worked-example-step"]').length, 2, "every step shows by default");
+		assert.ok(q(doc, "worked-example-hide-steps"));
+		assert.equal(q(doc, "worked-example-progress")!.textContent, "2 / 2 steps");
+		assert.match(q(doc, "worked-example-takeaway")!.textContent!, /sinal trocado/);
 		assert.match(q(doc, "study-sheet-pitfalls")!.textContent!, /Somar/);
 		assert.equal(q(doc, "study-sheet-variation"), null, "a section the writer left out is not shown");
 		assert.deepEqual([...doc.querySelectorAll('[data-testid="study-sheet-link"]')].map((a) => a.getAttribute("data-node-id")), ["n_var", "n_inc", "n_eq"]);
@@ -216,22 +217,30 @@ describe("the study sheet, mounted", () => {
 		await settle();
 	}
 
-	it("hides the steps and reveals them one at a time", async () => {
+	it("hides the steps and reveals them one at a time, with a hint first when asked", async () => {
 		stubFetch(() => view());
 		await mount(<StudySheetBody node={NODE} sources={[]} chains={CHAINS} view={view()} loadError={null} busy={false} onGenerate={() => {}} onOpenNode={() => {}} />);
-		const steps = () => page.querySelectorAll('[data-testid="study-sheet-step"]').length;
+		const steps = () => page.querySelectorAll('[data-testid="worked-example-step"]').length;
 		assert.equal(steps(), 2);
-		await click(q(page, "study-sheet-hide-steps"));
+		await click(q(page, "worked-example-hide-steps"));
 		assert.equal(steps(), 0);
-		assert.equal(q(page, "study-sheet-takeaway"), null, "the takeaway waits for the last step");
-		await click(q(page, "study-sheet-reveal-next"));
+		assert.equal(q(page, "worked-example-progress")!.textContent, "0 / 2 steps");
+		assert.equal(q(page, "worked-example-takeaway"), null, "the takeaway waits for the last step");
+		await click(q(page, "worked-example-hint"));
+		assert.equal(steps(), 0, "a hint is not the step");
+		assert.match(q(page, "worked-example-step-hint")!.textContent!, /Substitua o ponto/);
+		assert.doesNotMatch(q(page, "worked-example-step-hint")!.textContent!, /porque/, "the hint shows the label alone");
+		assert.equal(q(page, "worked-example-hint"), null, "the hint is open");
+		await click(q(page, "worked-example-reveal-next"));
 		assert.equal(steps(), 1);
-		await click(q(page, "study-sheet-reveal-next"));
+		assert.equal(q(page, "worked-example-step-hint"), null);
+		assert.ok(q(page, "worked-example-hint"), "the next step has its own hint");
+		await click(q(page, "worked-example-reveal-next"));
 		assert.equal(steps(), 2);
-		assert.ok(q(page, "study-sheet-takeaway"));
-		assert.equal(q(page, "study-sheet-reveal-row"), null);
-		await click(q(page, "study-sheet-hide-steps"));
-		await click(q(page, "study-sheet-show-all"));
+		assert.ok(q(page, "worked-example-takeaway"));
+		assert.equal(q(page, "worked-example-reveal-row"), null);
+		await click(q(page, "worked-example-hide-steps"));
+		await click(q(page, "worked-example-show-all"));
 		assert.equal(steps(), 2);
 	});
 

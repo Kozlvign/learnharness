@@ -11,17 +11,18 @@ The **Materials** tab holds what the session produced, in the order it appeared:
 - the tutor's interactive demos and figures;
 - images: those the tutor shows you and those you attached to your messages;
 - the Mermaid diagrams the tutor wrote in its text;
+- the tutor's worked examples ([worked-examples.md](worked-examples.md));
 - the plan and the PDF and research readings.
 
-The selector at the top shows the item that's open. Its menu lists every item, and the ‹ › arrows go to the previous and next. Each item appears with its type's icon and its own title when it has one: the demo's title, the figure's title, the image's caption, the PDF's file name or the research question. Untitled items show their type and number, such as "Figure 2" or "Diagram 1". The plan is a shortcut: it opens the plan window, and the panel keeps showing what it showed.
+The selector at the top shows the item that's open. Its menu lists every item, and the ‹ › arrows go to the previous and next. Each item appears with its type's icon and its own title when it has one: the demo's title, the figure's title, the image's caption, the worked example's title, the PDF's file name or the research question. Untitled items show their type and number, such as "Figure 2" or "Diagram 1". The plan is a shortcut: it opens the plan window, and the panel keeps showing what it showed.
 
 The item fills the rest of the panel and scrolls on its own. Demos run in the panel just like in the conversation, and adapt to its width. A demo in the panel starts from its initial state and is separate from its copy in the conversation. Demos you opened stay alive while the panel is open, so switching to another item and back keeps what you did. Closing the panel or reloading the session starts them over. Figures, images and diagrams still open full screen.
 
 **Show in chat** (the target button next to the arrows) scrolls the conversation to the item and outlines it for a moment. The ↓ button that appears when you scroll up takes you back to the end.
 
-The cards of demos, figures and images the tutor shows, and the diagrams' hover buttons, have an **Open in side panel** button. It opens the panel on that item.
+The cards of demos, figures, images and worked examples the tutor shows, and the diagrams' hover buttons, have an **Open in side panel** button. It opens the panel on that item. A worked example in the panel shares its progress with its card in the conversation: a step revealed in one is revealed in the other.
 
-When the panel is open and the tutor delivers a new demo, figure or image, the panel switches to it. The previous demo stays alive in the selector. With the panel closed, nothing changes: the item appears in the conversation as usual.
+When the panel is open and the tutor delivers a new demo, figure or image, the panel switches to it (a new worked example does not). The previous demo stays alive in the selector. With the panel closed, nothing changes: the item appears in the conversation as usual.
 
 Each session remembers whether its panel was open and which item it showed.
 
@@ -31,7 +32,7 @@ A pinned side question now lives in the same panel, in a **Side question** tab. 
 
 ## How it works
 
-- **The list.** `components/session-materials.ts` derives the items from the conversation's view messages: demo, figure and reading deliveries (sub-agent steers), shown images (`show_image` results), the learner's image parts, the complete Mermaid fences of the tutor's text parts, and the plan. It is pure; each item has a stable id.
+- **The list.** `components/session-materials.ts` derives the items from the conversation's view messages: demo, figure and reading deliveries (sub-agent steers), shown images (`show_image` results), worked examples (`worked_example` results), the learner's image parts, the complete Mermaid fences of the tutor's text parts, and the plan. It is pure; each item has a stable id.
 - **The state.** `components/side-panel-state.ts` is the panel's state machine: open or closed, the tab, the selected item, the demos kept alive, and the side question rules above. It also reads and writes what is remembered, in this device's `localStorage` like the sidebar and the graph camera: `lh:side-panel:<session id>` for open/closed and the item, `lh:side-panel-width` for the width.
 - **The panel.** `components/side-panel.tsx` holds the `useSidePanel` hook and the panel. It renders the items with the conversation's own components (`DemoOutputCard`, `VisualOutputCard`, `ImageCard`, the brief cards, the markdown renderer for diagrams). Hidden demos stay mounted, invisible and out of the layout, so their iframes keep running.
 - **Open in side panel.** `components/side-panel-context.tsx` is the seam between the cards and the panel. The chat page provides it; the panel provides none, so cards inside the panel show no such button, and neither do cards outside a session.

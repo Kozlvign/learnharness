@@ -34,6 +34,8 @@ import {
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation } from "./plugin-questions.ts";
 import { readPluginProblemSnapshot, readPluginProblemSubmission, pluginProblemById } from "./plugin-problems.ts";
 import { RENAME_SESSION_TOOL } from "./session-title.ts";
+// Fork: worked examples (docs/worked-examples.md).
+import { parseWorkedExample, WORKED_EXAMPLE_TOOL, type WorkedExampleData } from "./worked-example.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 
 /** The practice join context (owner-approved, 2026-10-06 export round):
@@ -72,6 +74,22 @@ function markdownContext(messages: ReadonlyArray<LhMessage>): MarkdownContext {
 function outcomeLabel(outcome: string): string {
 	const spaced = outcome.replace(/([a-z])([A-Z])/g, (_, lo: string, hi: string) => `${lo} ${hi.toLowerCase()}`);
 	return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** Fork (docs/worked-examples.md): a worked example as Markdown — the
+ *  whole solution, whatever the learner had revealed. Continuation lines of
+ *  a step are indented so multi-line work stays inside its list item. */
+export function workedExampleMarkdown(example: WorkedExampleData): string {
+	const blocks: string[] = [];
+	if (example.title?.trim()) blocks.push(`**${example.title.trim()}**`);
+	if (example.source?.trim()) blocks.push(`*Source: ${example.source.trim()}*`);
+	blocks.push(`**Problem.** ${example.problem.trim()}`);
+	blocks.push(example.steps.map((step, index) => {
+		const detail = step.detail.trim();
+		return `${index + 1}. **${step.label.trim()}**${detail ? ` — ${detail.replace(/\r?\n/g, "\n    ")}` : ""}`;
+	}).join("\n"));
+	if (example.takeaway?.trim()) blocks.push(`**Takeaway.** ${example.takeaway.trim()}`);
+	return blocks.join("\n\n");
 }
 
 /** One tool result's learner-visible outcome, rendered as body lines. */
@@ -168,6 +186,13 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		else if (out?.dismissed === true) body.push("The learner skipped this question.");
 		if (typeof out?.note === "string" && out.note) body.push(`*(his thinking: ${out.note})*`);
 		return { heading: "Question", body };
+	}
+
+	// Fork (docs/worked-examples.md): the example itself, from the record's
+	// checked details (the call's arguments for a record without them).
+	if (result.toolName === WORKED_EXAMPLE_TOOL) {
+		const example = parseWorkedExample(result.details) ?? parseWorkedExample(ctx?.calls.get(result.toolCallId)?.args);
+		if (example) return { heading: "Worked example", body: [workedExampleMarkdown(example)] };
 	}
 
 	// Parity with the line builder: other clean tool results are one line.

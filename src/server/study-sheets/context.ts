@@ -11,7 +11,9 @@
  *     session that still exists), about SESSION_EXCERPT_CHARS of them,
  *     more after the passage than before (the explanation follows it);
  *   - that session's demos, figures, shown images and diagrams, with short
- *     ids the writer may cite.
+ *     ids the writer may cite;
+ *   - that session's worked examples (the tutor's worked_example cards,
+ *     docs/worked-examples.md), the nearest to the passage first.
  *
  * Imported notes are not kept as text (the browser uploaded them), so a
  * node from notes is written from its statement and the graph alone.
@@ -28,6 +30,7 @@ import { projectView, type LhViewMessage } from "../../core/view.ts";
 import type {
 	StudySheetIdea,
 	StudySheetMaterialChoice,
+	StudySheetSessionExample,
 	StudySheetWriterContext,
 } from "../../agent/subagents/study-sheet-writer.ts";
 
@@ -37,6 +40,8 @@ export const SESSION_EXCERPT_CHARS = 12_000;
 const MATERIALS_MAX = 12;
 /** How much of a material's brief is shown. */
 const ABOUT_CHARS = 300;
+/** The most worked examples offered to the writer (each one whole). */
+export const WORKED_EXAMPLES_MAX = 3;
 
 export interface StudySheetContextDeps {
 	readNodes(): GraphNode[];
@@ -122,6 +127,7 @@ function materialIndex(messages: readonly LhMessage[]): (item: SessionMaterial) 
 			case "figure":
 				return byMessage.get(item.messageId);
 			case "image":
+			case "worked-example":
 				return byToolCall.get(item.toolCallId);
 			case "diagram": {
 				const messageId = textPartMessageId(item.textPartId) ?? item.textPartId.replace(/:\d+$/, "");
@@ -159,6 +165,16 @@ function position(index: number | undefined, anchor: number): string {
 	return index < anchor ? `${messages} before the passage` : `${messages} after the passage`;
 }
 
+/** Items with their native index, the nearest to the anchor first (in
+ *  transcript order without an anchor), ties in transcript order. */
+function nearestFirst<T extends SessionMaterial>(items: readonly T[], indexOf: (item: SessionMaterial) => number | undefined, anchor: number) {
+	return items
+		.map((item, order) => ({ item, order, index: indexOf(item) }))
+		.sort((a, b) => anchor < 0 || a.index === undefined || b.index === undefined
+			? a.order - b.order
+			: Math.abs(a.index - anchor) - Math.abs(b.index - anchor) || a.order - b.order);
+}
+
 function clip(text: string, max: number): string {
 	const flat = text.replace(/\s+/g, " ").trim();
 	return flat.length > max ? `${flat.slice(0, max)}…` : flat;
@@ -174,11 +190,7 @@ export function sessionMaterialChoices(record: ChatRecord, anchorId: string | un
 	const indexOf = materialIndex(record.messages);
 	const anchor = anchorId ? record.messages.findIndex((m) => m.id === anchorId) : -1;
 	const briefs = briefsOf(view);
-	const nearest = items
-		.map((item, order) => ({ item, order, index: indexOf(item) }))
-		.sort((a, b) => anchor < 0 || a.index === undefined || b.index === undefined
-			? a.order - b.order
-			: Math.abs(a.index - anchor) - Math.abs(b.index - anchor) || a.order - b.order)
+	const nearest = nearestFirst(items, indexOf, anchor)
 		.slice(0, MATERIALS_MAX)
 		.sort((a, b) => a.order - b.order);
 	return nearest.map(({ item, index }, n) => {
@@ -195,6 +207,18 @@ export function sessionMaterialChoices(record: ChatRecord, anchorId: string | un
 			position: position(index, anchor),
 		};
 	});
+}
+
+/** The session's worked examples, the nearest to the passage first (at
+ *  most WORKED_EXAMPLES_MAX), each with where it sits. */
+export function sessionWorkedExamples(record: ChatRecord, anchorId: string | undefined): StudySheetSessionExample[] {
+	const items = sessionMaterials(projectView(record.messages), { plan: false })
+		.filter((item): item is Extract<SessionMaterial, { kind: "worked-example" }> => item.kind === "worked-example");
+	if (items.length === 0) return [];
+	const anchor = anchorId ? record.messages.findIndex((m) => m.id === anchorId) : -1;
+	return nearestFirst(items, materialIndex(record.messages), anchor)
+		.slice(0, WORKED_EXAMPLES_MAX)
+		.map(({ item, index }) => ({ position: position(index, anchor), example: item.example }));
 }
 
 /** The writer's context for one node, or null when the node is gone. */
@@ -245,6 +269,7 @@ export function buildStudySheetContext(nodeId: string, deps: StudySheetContextDe
 		session: record ? { title: record.title ?? "", excerpt: sessionExcerpt(record, anchorId) } : null,
 		...(notesFile ? { notesFile } : {}),
 		materials: record ? sessionMaterialChoices(record, anchorId) : [],
+		workedExamples: record ? sessionWorkedExamples(record, anchorId) : [],
 		...(instruction?.trim() ? { instruction: instruction.trim() } : {}),
 	};
 	return {

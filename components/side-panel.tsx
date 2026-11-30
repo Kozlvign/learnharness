@@ -10,6 +10,7 @@ import {
 	GlobeIcon,
 	ImageIcon,
 	ImageUpIcon,
+	ListOrderedIcon,
 	LocateFixedIcon,
 	ShapesIcon,
 	SlidersHorizontalIcon,
@@ -24,6 +25,8 @@ import { DemoOutputCard } from "@/components/artifacts/demo-card";
 import { VisualOutputCard } from "@/components/artifacts/visual-card";
 import { ImageCard } from "@/components/artifacts/image-card";
 import { PdfBriefCard, ResearchBriefCard } from "@/components/artifacts/job-card";
+// Fork: worked examples (docs/worked-examples.md).
+import { WorkedExampleView } from "@/components/artifacts/worked-example-card";
 import { attachmentUrl, ImageViewer } from "@/components/attachments/composer-images";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
@@ -206,6 +209,7 @@ const KIND_ICONS: Record<SessionMaterial["kind"], LucideIcon> = {
 	image: ImageIcon,
 	"learner-image": ImageUpIcon,
 	diagram: WorkflowIcon,
+	"worked-example": ListOrderedIcon,
 	plan: WaypointsIcon,
 	reading: BookOpenTextIcon,
 };
@@ -250,6 +254,9 @@ function MaterialView({ item }: { item: SessionMaterial }) {
 			return <LearnerImageView image={item.image} />;
 		case "diagram":
 			return <MessageResponse>{`\`\`\`mermaid\n${item.chart}\n\`\`\``}</MessageResponse>;
+		case "worked-example":
+			// The same card as the conversation's, sharing its progress.
+			return <WorkedExampleView example={item.example} toolCallId={item.toolCallId} />;
 		case "reading":
 			return item.source === "pdf" ? <PdfBriefCard output={item.result} /> : <ResearchBriefCard output={item.result} />;
 		case "demo":
@@ -355,7 +362,7 @@ function MaterialsTab({ panel, items, onShowInChat, onOpenPlan }: {
 	if (items.length === 0) {
 		return (
 			<p data-testid="side-panel-empty" className="px-4 py-6 text-sm text-muted-foreground">
-				Nothing here yet. The interactive demos, figures, images and diagrams of this session appear here.
+				Nothing here yet. The interactive demos, figures, images, diagrams and worked examples of this session appear here.
 			</p>
 		);
 	}

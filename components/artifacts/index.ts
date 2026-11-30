@@ -11,6 +11,8 @@ import { ProblemCard, ConcludeCard } from "@/components/practice-cards";
 import { AnkiCardChip } from "@/components/anki/anki-card-chip";
 // Fork: new courses (docs/rigor.md).
 import { CourseCreatedCard } from "@/components/course-cards";
+// Fork: worked examples (docs/worked-examples.md).
+import { WorkedExampleCard } from "@/components/artifacts/worked-example-card";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -59,4 +61,7 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	list_propositions: ToolCallCard,
 	anki_card: AnkiCardChip, // Fork: Anki cards (docs/anki.md).
 	create_course: CourseCreatedCard, // Fork: new courses (docs/rigor.md).
+	// Fork: worked examples (docs/worked-examples.md): renders its own
+	// working state too (see plugin-renderers.tsx), steps hidden at first.
+	worked_example: WorkedExampleCard,
 };

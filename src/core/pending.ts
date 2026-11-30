@@ -170,6 +170,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
 	pdf: "Reading a PDF…",
 	plan_init: "Drawing up the plan…",
 	probe_done: "Concluding the assessment…",
+	// Fork: worked examples (docs/worked-examples.md).
+	worked_example: "Writing a worked example…",
 };
 
 /** The activity label for ONE running tool (owner, streaming round

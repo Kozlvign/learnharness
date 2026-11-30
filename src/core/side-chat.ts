@@ -40,6 +40,8 @@ import {
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { citationsToReadableText, collectCitations } from "./citations.ts";
 import { messageMarkdown } from "./session-markdown.ts";
+// Fork: worked examples (docs/worked-examples.md).
+import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
 import { answeredOptionLetters } from "./answer-presentation.ts";
 import { displayedOptionLetter, questionDisplayOptions, type AnswerAttachments, type QuestionAnswerData } from "./question-core.ts";
 import { isAttachmentName } from "./attachments.ts";
@@ -468,8 +470,8 @@ function problemMarkdown(args: { statement?: unknown } | undefined, open: boolea
  * The lesson as one markdown document for the side model. Honors the
  * active compaction cut (retained tail, never its private summary).
  * An open assessment is preserved even before the cut. Teacher prose, learner text, practice
- * thinking, answered/open questions and practice problems render; other
- * tool traffic and scaffolding markers do not.
+ * thinking, answered/open questions, practice problems and worked examples
+ * render; other tool traffic and scaffolding markers do not.
  */
 export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 	const blocks: string[] = [];
@@ -568,6 +570,11 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 				if (md) blocks.push(md);
 			} else if (result.toolName === PRACTICE_CONCLUDE_TOOL) {
 				// Concluded: the shared engine reveals the committed solution.
+				const md = messageMarkdown(m, m.id, false, { messages, calls, failedOutputCalls: failedOutputs });
+				if (md) blocks.push(md);
+			} else if (result.toolName === WORKED_EXAMPLE_TOOL) {
+				// Fork (docs/worked-examples.md): the whole example, so a side
+				// question can be about any of its steps.
 				const md = messageMarkdown(m, m.id, false, { messages, calls, failedOutputCalls: failedOutputs });
 				if (md) blocks.push(md);
 			}

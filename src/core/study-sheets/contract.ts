@@ -14,6 +14,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CallUsage } from "../contracts/chat.ts";
 import type { SessionMaterial } from "../session-materials.ts";
+import { parseWorkedExample, type WorkedExampleData, type WorkedExampleStep } from "../worked-example.ts";
 
 /** Header every write request carries (with the same-origin rule), like
  *  the other fork controls. */
@@ -23,17 +24,11 @@ export const STUDY_SHEET_HEADER = "x-learnharness-study-sheets";
 export const STUDY_SHEET_VERSION = 1;
 
 /** One step of a worked example: what is done, then the work and why. */
-export interface StudySheetStep {
-	label: string;
-	detail: string;
-}
+export type StudySheetStep = WorkedExampleStep;
 
-export interface StudySheetWorkedExample {
-	title?: string;
-	problem: string;
-	steps: StudySheetStep[];
-	takeaway?: string;
-}
+/** The same shape as the session's worked examples (docs/worked-examples.md),
+ *  with their optional `source`. */
+export type StudySheetWorkedExample = WorkedExampleData;
 
 export interface StudySheetVariation {
 	title?: string;
@@ -168,29 +163,12 @@ export function parseStudySheetSettings(raw: unknown): StudySheetSettings {
 	return out;
 }
 
-function parseSteps(raw: unknown): StudySheetStep[] {
-	if (!Array.isArray(raw)) return [];
-	return raw.flatMap((step) => isObject(step) && text(step.label) !== undefined && typeof step.detail === "string"
-		? [{ label: String(step.label), detail: String(step.detail) }]
-		: []);
-}
-
 /** The generated part, defensively. Null when it has no explanation. */
 export function parseStudySheetContent(raw: unknown): StudySheetContent | null {
 	if (!isObject(raw) || text(raw.explanation) === undefined) return null;
 	const content: StudySheetContent = { explanation: String(raw.explanation) };
-	const example = raw.workedExample;
-	if (isObject(example) && text(example.problem) !== undefined) {
-		const steps = parseSteps(example.steps);
-		if (steps.length > 0) {
-			content.workedExample = {
-				...(text(example.title) ? { title: String(example.title) } : {}),
-				problem: String(example.problem),
-				steps,
-				...(text(example.takeaway) ? { takeaway: String(example.takeaway) } : {}),
-			};
-		}
-	}
+	const example = parseWorkedExample(raw.workedExample);
+	if (example) content.workedExample = example;
 	const variation = raw.variation;
 	if (isObject(variation) && text(variation.body) !== undefined) {
 		content.variation = { ...(text(variation.title) ? { title: String(variation.title) } : {}), body: String(variation.body) };
