@@ -62,9 +62,11 @@ function awayHeading(reason: "away" | "idle" | "sleep" | "recovery", minutesLabe
 		case "away":
 			return `Away for ${minutesLabel}`;
 		case "idle":
-			return `Paused after ${minutesLabel} inactive`;
+			return `Inactive for ${minutesLabel}`;
+		// "sleep" is the stored reason for a locked screen: sleep itself ends
+		// the sitting and never reaches this card.
 		case "sleep":
-			return `Computer paused for ${minutesLabel}`;
+			return `Screen locked for ${minutesLabel}`;
 		case "recovery":
 			return `Unrecorded gap (${minutesLabel})`;
 	}

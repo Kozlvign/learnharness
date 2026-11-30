@@ -135,6 +135,7 @@ export function idleStudyTimer(settings: Pick<StudyTimeSettings, "defaultSoftGoa
 		breakEndsAt: null,
 		breakDurationMinutes: null,
 		pendingAway: null,
+		lastAliveAt: null,
 	};
 }
 

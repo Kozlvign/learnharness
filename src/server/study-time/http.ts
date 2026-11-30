@@ -3,7 +3,7 @@
  *
  *   GET    /api/study-time               active timer + settings + today/session totals
  *   PUT    /api/study-time/settings      partial settings update
- *   POST   /api/study-time/action        timer transitions, reconciliation, heartbeat, shutdown
+ *   POST   /api/study-time/action        timer transitions, reconciliation, heartbeat, shutdown, offline
  *   GET    /api/study-time/stats         analytics, heatmap, time-of-day, activity, blocks
  *   GET    /api/study-time/blocks        all or filtered blocks
  *   POST   /api/study-time/blocks        create manual block
@@ -245,6 +245,7 @@ const VALID_ACTIONS = new Set([
 	"reconcile-away",
 	"heartbeat",
 	"shutdown",
+	"offline",
 ]);
 
 /** POST /api/study-time/action */

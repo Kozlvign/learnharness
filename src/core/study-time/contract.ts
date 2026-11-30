@@ -95,6 +95,10 @@ export interface ActiveStudyTimer {
 	breakEndsAt: string | null;
 	breakDurationMinutes: number | null;
 	pendingAway: PendingAwayGap | null;
+	/** Last liveness pulse of the server while the timer was not idle (every
+	 *  30s). A later gap of more than 3 minutes means the computer was off or
+	 *  asleep, or the app was closed: the sitting ends at this moment. */
+	lastAliveAt: string | null;
 }
 
 export interface StudyTimeSettings {
@@ -230,7 +234,9 @@ export type StudyTimeActionPayload =
 	| { action: "end-break"; resume?: boolean }
 	| { action: "reconcile-away"; resolution: "discard" | "keep" | "adjust"; minutes?: number; resume?: boolean }
 	| { action: "heartbeat" }
-	| { action: "shutdown" };
+	| { action: "shutdown" }
+	/** The computer is going to sleep (`at`): the sitting ends at that moment. */
+	| { action: "offline"; at?: string };
 
 export interface StudyManualBlockInput {
 	startedAt: string;

@@ -40,11 +40,19 @@ import {
 
 const CHAIN_KEY = Symbol.for("lh.study-time.chain");
 const SETTINGS_CACHE_KEY = Symbol.for("lh.study-time.settings");
+const LIVENESS_KEY = Symbol.for("lh.study-time.liveness");
 type SettingsCache = { file: string; mtimeMs: number; settings: StudyTimeSettings };
 const globalState = globalThis as typeof globalThis & {
 	[CHAIN_KEY]?: Promise<unknown>;
 	[SETTINGS_CACHE_KEY]?: SettingsCache;
+	[LIVENESS_KEY]?: ReturnType<typeof setInterval>;
 };
+
+/** How often the server stamps `lastAliveAt` while the timer is not idle. */
+export const STUDY_TIME_ALIVE_TICK_MS = 30_000;
+/** A longer silence since the last pulse means the computer was off or
+ *  asleep, or the app was closed. The slack covers a busy event loop. */
+export const STUDY_TIME_OFFLINE_GAP_MS = 3 * 60_000;
 
 let tmpCounter = 0;
 function tempFile(file: string): string {
@@ -255,6 +263,7 @@ function normalizeActiveTimer(raw: unknown, settings: StudyTimeSettings): Active
 			? r.lastHeartbeatAt
 			: startedAt;
 	const pausedAt = typeof r.pausedAt === "string" && Number.isFinite(Date.parse(r.pausedAt)) ? r.pausedAt : null;
+	const lastAliveAt = typeof r.lastAliveAt === "string" && Number.isFinite(Date.parse(r.lastAliveAt)) ? r.lastAliveAt : null;
 	const breakEndsAt = typeof r.breakEndsAt === "string" && Number.isFinite(Date.parse(r.breakEndsAt)) ? r.breakEndsAt : null;
 	const softGoalReachedAt =
 		typeof r.softGoalReachedAt === "string" && Number.isFinite(Date.parse(r.softGoalReachedAt))
@@ -297,6 +306,7 @@ function normalizeActiveTimer(raw: unknown, settings: StudyTimeSettings): Active
 		breakEndsAt,
 		breakDurationMinutes,
 		pendingAway: normalizePendingAway(r.pendingAway),
+		lastAliveAt: status === "idle" ? null : lastAliveAt,
 	};
 }
 
@@ -380,9 +390,68 @@ function projectPendingAway(state: ActiveStudyTimer, nowMs: number): ActiveStudy
 	return state;
 }
 
-/** Detect an orphaned running timer left behind by a crash or overnight sleep
- *  without a clean shutdown: flush up to lastHeartbeatAt and expose a calm
- *  recovery reconciliation gap instead of silently inflating study hours.
+/** Ends the sitting as of `endMs`, the way quitting the app does: the running
+ *  segment is saved up to that moment, a pending away gap is dropped, and the
+ *  timer returns to idle. Null when there is no sitting to end. */
+function endSittingAt(
+	state: ActiveStudyTimer,
+	endMs: number,
+	settings: StudyTimeSettings,
+	nowIso: string,
+): ActiveStudyTimer | null {
+	if (state.status === "idle" && !state.pendingAway) return null;
+	if (state.status === "running") closeRunningSegmentIfValid(state, endMs, settings, nowIso);
+	return idleStudyTimer(settings);
+}
+
+/** The moment of the last liveness pulse when the server has been silent for
+ *  longer than STUDY_TIME_OFFLINE_GAP_MS since: the computer was off or
+ *  asleep, or the app was closed (even killed by a Windows shutdown). Null
+ *  while alive, or before the first pulse of a sitting. */
+function offlineSince(state: ActiveStudyTimer, nowMs: number): number | null {
+	if (state.status === "idle" || !state.lastAliveAt) return null;
+	const aliveMs = Date.parse(state.lastAliveAt);
+	if (!Number.isFinite(aliveMs) || nowMs - aliveMs <= STUDY_TIME_OFFLINE_GAP_MS) return null;
+	return aliveMs;
+}
+
+/** Time off the air never counts and is never offered on the away card: the
+ *  sitting ends at the last pulse before the silence. */
+async function endSittingIfOffline(state: ActiveStudyTimer, settings: StudyTimeSettings, nowMs: number): Promise<ActiveStudyTimer> {
+	const aliveMs = offlineSince(state, nowMs);
+	if (aliveMs === null) return state;
+	const next = endSittingAt(state, aliveMs, settings, new Date(nowMs).toISOString()) ?? state;
+	await writeActiveTimer(next);
+	emit("study-time-changed", {});
+	return next;
+}
+
+/** One liveness pulse: ends a sitting the computer or the app was away from,
+ *  then stamps `lastAliveAt` while the timer is not idle. */
+export async function tickStudyTimeLiveness(nowMs = Date.now()): Promise<void> {
+	return serialize(async () => {
+		const settings = readStudyTimeSettings();
+		const state = await endSittingIfOffline(readRawActiveTimer(settings), settings, nowMs);
+		if (state.status === "idle") return;
+		await writeActiveTimer({ ...state, lastAliveAt: new Date(nowMs).toISOString() });
+	});
+}
+
+/** Starts the liveness pulse once per server process (instrumentation.ts). */
+export function startStudyTimeLiveness(): void {
+	if (globalState[LIVENESS_KEY]) return;
+	const pulse = setInterval(() => {
+		tickStudyTimeLiveness().catch((cause) => console.error("[study-time] liveness pulse failed:", cause));
+	}, STUDY_TIME_ALIVE_TICK_MS);
+	pulse.unref?.();
+	globalState[LIVENESS_KEY] = pulse;
+}
+
+/** Detect an orphaned running timer whose window stopped sending heartbeats
+ *  while the server stayed up (a closed browser tab, a hung renderer): flush
+ *  up to lastHeartbeatAt and expose a calm recovery reconciliation gap
+ *  instead of silently inflating study hours. Time with the computer off or
+ *  asleep never gets here: endSittingIfOffline ends that sitting first.
  *  Runs on reads (app launch / status poll), not before explicit live actions
  *  like stop/pause/heartbeat so background timer throttling never drops time. */
 async function recoverStaleIfNeeded(state: ActiveStudyTimer, settings: StudyTimeSettings, nowMs: number): Promise<ActiveStudyTimer> {
@@ -422,7 +491,7 @@ async function recoverStaleIfNeeded(state: ActiveStudyTimer, settings: StudyTime
 export async function readActiveStudyTimer(nowMs = Date.now()): Promise<ActiveStudyTimer> {
 	return serialize(async () => {
 		const settings = readStudyTimeSettings();
-		const raw = readRawActiveTimer(settings);
+		const raw = await endSittingIfOffline(readRawActiveTimer(settings), settings, nowMs);
 		const recovered = await recoverStaleIfNeeded(raw, settings, nowMs);
 		return projectPendingAway(recovered, nowMs);
 	});
@@ -439,13 +508,20 @@ export async function applyStudyTimeAction(
 		const nowIso = new Date(nowMs).toISOString();
 		const settings = readStudyTimeSettings();
 		let state = readRawActiveTimer(settings);
+		let changed = false;
+
+		// The computer or the app was off the air since the last pulse: that
+		// sitting ends first, so no action counts or offers the silence.
+		const offlineAtMs = offlineSince(state, nowMs);
+		if (offlineAtMs !== null) {
+			state = endSittingAt(state, offlineAtMs, settings, nowIso) ?? state;
+			changed = true;
+		}
 
 		const resolveCtx = (partial?: Partial<StudyContext>, fallback: StudyContext = state.context): StudyContext => {
 			if (options.resolveContext) return options.resolveContext(partial);
 			return normalizeStudyContext(partial, fallback);
 		};
-
-		let changed = false;
 
 		switch (payload.action) {
 			case "start": {
@@ -737,11 +813,22 @@ export async function applyStudyTimeAction(
 			}
 
 			case "shutdown": {
-				if (state.status === "running") {
-					closeRunningSegmentIfValid(state, nowMs, settings, nowIso);
+				const ended = endSittingAt(state, nowMs, settings, nowIso);
+				if (ended) {
+					state = ended;
+					changed = true;
 				}
-				if (state.status !== "idle" || state.pendingAway) {
-					state = idleStudyTimer(settings);
+				break;
+			}
+
+			case "offline": {
+				// The renderer reports the suspend moment; a sleep that started
+				// in the future (clock skew) ends the sitting now instead.
+				const atMs = payload.at ? Date.parse(payload.at) : NaN;
+				const endMs = Number.isFinite(atMs) && atMs <= nowMs ? atMs : nowMs;
+				const ended = endSittingAt(state, endMs, settings, nowIso);
+				if (ended) {
+					state = ended;
 					changed = true;
 				}
 				break;

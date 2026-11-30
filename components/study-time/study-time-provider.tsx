@@ -389,7 +389,18 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 			focusedRef.current = false;
 			if (blurredAtRef.current === null) blurredAtRef.current = at;
 		};
-		const handleSleepOrLock = (at = Date.now()) => {
+		// Sleep ends the sitting at the suspend moment: time with the computer
+		// asleep never counts and is never offered on the away card. The
+		// server's liveness pulse catches a sleep or shutdown this misses.
+		const handleSuspend = (at = Date.now()) => {
+			focusedRef.current = false;
+			if (blurredAtRef.current === null) blurredAtRef.current = at;
+			if (timerRef.current.status === "idle") return;
+			void runAction({ action: "offline", at: new Date(at).toISOString() }).catch(() => undefined);
+		};
+		// A locked screen pauses and asks on return ("Screen locked for …");
+		// "sleep" is the reason the store keeps for it.
+		const handleLock = (at = Date.now()) => {
 			focusedRef.current = false;
 			if (blurredAtRef.current === null) blurredAtRef.current = at;
 			if (timerRef.current.status === "running" && !actionInFlightRef.current) {
@@ -409,7 +420,8 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 		const offElectron = window.lh?.studyGuard?.onEvent((ev) => {
 			if (ev.type === "focus") handleFocus();
 			else if (ev.type === "blur") handleBlur(ev.at);
-			else if (ev.type === "suspend" || ev.type === "lock") handleSleepOrLock(ev.at);
+			else if (ev.type === "suspend") handleSuspend(ev.at);
+			else if (ev.type === "lock") handleLock(ev.at);
 			else if (ev.type === "resume" || ev.type === "unlock") void refreshRef.current();
 		});
 
