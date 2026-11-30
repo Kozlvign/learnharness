@@ -142,6 +142,8 @@ export * from "./study-time/format.ts";
 export * from "./notebook.ts";
 // Fork: worked examples (docs/worked-examples.md).
 export * from "./worked-example.ts";
+// Fork: session materials shared by the browser shell and study sheets.
+export * from "./session-materials.ts";
 // Fork: reading flow (docs/reading-flow.md).
 export * from "./reading-prefs.ts";
 export * from "./tts-text.ts";
