@@ -501,6 +501,10 @@ function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[]): void {
 			// UI-only (the ask-style dismissal): the synthesized conclude
 			// pair — which rides the NEXT input — carries the record's face.
 			return;
+		case "question-nudge":
+			// Fork (src/agent/question-nudge.ts): model-facing only. Showing
+			// nothing keeps the card it asked for in the same tutor message.
+			return;
 		case "session-resume": {
 			// Fork (docs/rigor.md, rule C3): a new class — a quiet centered
 			// line, the practice-next register. The model reads the content.
