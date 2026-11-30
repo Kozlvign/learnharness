@@ -20,6 +20,7 @@ in-app cheat sheet. See [Getting started](getting-started.md) for setup.
 | Toggle all your thinking in the session | Mod+T |
 | Toggle the session's side panel ([fork](side-panel.md)), or the graph's study sheet panel ([fork](study-sheets.md)) | Mod+E |
 | Toggle the session's notebook ([fork](notebook.md)) | Mod+. |
+| Toggle block focus mode in the session ([fork](reading-flow.md)) | Mod+Shift+O |
 | Find in session / search graph or chains view | Mod+F |
 | Shortcut cheat sheet | ? |
 
@@ -59,7 +60,7 @@ handling; this is not a guarantee for every OS/IME or layout-specific key.
   leave a field, dismiss a menu/dialog, or close Find. Handlers claim the event
   so one Esc does not also act on lower layers. With no layer claiming it, the
   fallback closes the cheat sheet or cancels dictation (discarding its pending
-  transcript) before reaching the chat's confirmation to dismiss a pending
+  transcript), then stops reading aloud ([fork](reading-flow.md)), before reaching the chat's confirmation to dismiss a pending
   question/problem or abort a running turn. Confirmed turn abort signals the
   server, including for background turns; it also detaches any local stream.
 

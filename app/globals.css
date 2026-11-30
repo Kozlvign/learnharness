@@ -323,6 +323,74 @@ body {
 	padding: 0.25em 0;
 }
 
+/* ============================================================
+ * Fork: reading flow (docs/reading-flow.md).
+ * ============================================================ */
+
+/* Display math starts near the text's left edge (Settings → Reading → Align
+ * display math left, on by default), so the eye does not jump to the middle
+ * of the column and back. Long equations still scroll. */
+:root[data-lh-math-align="left"] .katex-display {
+	text-align: left;
+	padding-left: 1rem;
+}
+:root[data-lh-math-align="left"] .katex-display > .katex {
+	text-align: left;
+}
+
+/* The collapsed `> [!DETAILS]` block: the chevron turns when it opens. */
+.lh-details-chevron {
+	transition: transform 150ms ease;
+}
+.lh-details[open] > summary .lh-details-chevron {
+	transform: rotate(90deg);
+}
+
+/* Block focus mode: the latest tutor message reads one block at a time.
+ * The current block keeps full ink and a quiet bar at its left; the others
+ * fade back but stay readable and clickable (a click moves the focus).
+ * data-lh-focus-active sits on the message's content box, which clips its
+ * overflow: its left padding makes room for the bar inside the clip. */
+[data-lh-focus-active] {
+	padding-left: 0.875rem;
+}
+[data-lh-focus-block] {
+	transition: opacity 160ms ease;
+	scroll-margin-block: 6rem;
+}
+[data-lh-focus-active] [data-lh-focus-block]:not([data-lh-focus-current]) {
+	opacity: 0.35;
+	cursor: pointer;
+}
+[data-lh-focus-active] [data-lh-focus-block]:not([data-lh-focus-current]):hover {
+	opacity: 0.6;
+}
+[data-lh-focus-active] [data-lh-focus-current] {
+	position: relative;
+}
+[data-lh-focus-active] [data-lh-focus-current]::before {
+	content: "";
+	position: absolute;
+	left: -0.75rem;
+	top: 0.125rem;
+	bottom: 0.125rem;
+	width: 2px;
+	border-radius: 1px;
+	background: var(--primary);
+	pointer-events: none;
+}
+/* The last block is read and a check waits: its invitation glows once. */
+[data-lh-focus-cue] {
+	animation: lh-focus-cue 1.2s ease-in-out 2;
+}
+@keyframes lh-focus-cue {
+	50% { background-color: color-mix(in oklab, var(--primary) 18%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+	[data-lh-focus-block], .lh-details-chevron { transition: none; }
+	[data-lh-focus-cue] { animation: none; outline: 2px solid var(--primary); outline-offset: -2px; }
+}
+
 /* Inline code and inline math never wrap on the session page (owner,
  * session-appearance-layout): a split box or formula reads badly. A span
  * moves to the next line whole; one wider than its column scrolls sideways

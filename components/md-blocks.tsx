@@ -27,8 +27,8 @@
  * EXPAND icon (opens the session overlay) when a chat page is mounted.
  */
 
-import { cloneElement, createContext, isValidElement, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, CopyIcon, MaximizeIcon } from "lucide-react";
+import { cloneElement, createContext, createElement, isValidElement, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { CheckIcon, ChevronRightIcon, CopyIcon, MaximizeIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
 	CodeBlock,
@@ -294,11 +294,17 @@ export function MarkdownCode(props: ComponentProps<"code"> & ExtraProps) {
  *  emphasis", and a literal marker line must never leak as text (owner
  *  design, callout round 2026-10-07). */
 const ALERT_MARKER_RE = /^\[!(note|tip|important|warning|caution)\][ \t]*(?:\n|$)/i;
+/** Fork: reading flow (docs/reading-flow.md). `> [!DETAILS] Title` is a
+ *  collapsed block: the rest of the marker line is its title, the quote's
+ *  following lines its content. */
+const DETAILS_MARKER_RE = /^\[!details\][ \t]*/i;
 
 export interface ParsedAlert {
 	kind: string;
 	/** The blockquote children with the marker line stripped — prose intact. */
 	children: ReactNode;
+	/** Fork (docs/reading-flow.md): a details block's title, when the marker line gives one. */
+	title?: ReactNode[];
 }
 
 const significant = (c: ReactNode) => c !== null && c !== undefined && c !== "" && !(typeof c === "string" && c.trim() === "");
@@ -327,7 +333,10 @@ export function parseAlertMarker(children: ReactNode): ParsedAlert | null {
 	const lead = innerList.find(significant);
 	if (typeof lead !== "string") return null;
 	const match = ALERT_MARKER_RE.exec(lead);
-	if (!match) return null;
+	if (!match) {
+		const details = DETAILS_MARKER_RE.exec(lead);
+		return details ? parseDetailsMarker(list, para, innerList, lead, details[0].length) : null;
+	}
 	const kind = match[1]!.toLowerCase();
 	const stripped = lead.slice(match[0].length);
 	// Rebuild the paragraph without the marker line; drop it entirely when
@@ -348,6 +357,54 @@ export function parseAlertMarker(children: ReactNode): ParsedAlert | null {
 	return { kind, children: restChildren };
 }
 
+const isBreak = (c: ReactNode) => isValidElement(c) && markdownTag(c) === "br";
+
+/** Fork (docs/reading-flow.md): splits a `[!DETAILS]` paragraph into the
+ *  title (the marker line's rest, up to its line break) and the content
+ *  after it. The paragraph is dropped when nothing follows the title. */
+function parseDetailsMarker(list: ReactNode[], para: React.ReactElement, innerList: ReactNode[], lead: string, markerLength: number): ParsedAlert {
+	const title: ReactNode[] = [];
+	const body: ReactNode[] = [];
+	let inTitle = true;
+	for (const piece of [lead.slice(markerLength), ...innerList.slice(innerList.indexOf(lead) + 1)]) {
+		if (!inTitle) { body.push(piece); continue; }
+		if (isBreak(piece)) { inTitle = false; continue; }
+		if (typeof piece === "string" && piece.includes("\n")) {
+			const newline = piece.indexOf("\n");
+			title.push(piece.slice(0, newline));
+			body.push(piece.slice(newline + 1));
+			inTitle = false;
+			continue;
+		}
+		title.push(piece);
+	}
+	while (body.length && (!significant(body[0]) || isBreak(body[0]))) body.shift();
+	if (typeof body[0] === "string") body[0] = body[0].replace(/^\s+/, "");
+	const kept = title.filter(significant);
+	if (typeof kept[0] === "string") kept[0] = kept[0].trimStart();
+	if (typeof kept.at(-1) === "string") kept[kept.length - 1] = (kept.at(-1) as string).trimEnd();
+	const paraIdx = list.indexOf(para);
+	const children = [...list.slice(0, paraIdx), ...(body.length ? [cloneElement(para, {}, ...body)] : []), ...list.slice(paraIdx + 1)];
+	return { kind: "details", children, ...(kept.some(significant) ? { title: kept } : {}) };
+}
+
+/** Fork (docs/reading-flow.md): the collapsed block — closed at first, a
+ *  chevron and its title; the content keeps Markdown, math and copy corners.
+ *  The fallback title is interface text, so it opts back into translation. */
+function MarkdownDetails({ alert }: { alert: ParsedAlert }) {
+	return (
+		<details data-testid="md-details" className="lh-details my-4 border-l-2 border-line-strong pl-3">
+			<summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+				<ChevronRightIcon className="lh-details-chevron size-4 shrink-0" aria-hidden />
+				{alert.title
+					? createElement("span", { "data-testid": "md-details-title" }, ...alert.title)
+					: <span data-testid="md-details-title" data-lh-i18n="on">Details</span>}
+			</summary>
+			<div className="mt-2 [&>:first-child]:mt-0 [&>:last-child]:mb-0">{alert.children}</div>
+		</details>
+	);
+}
+
 /** The key-idea callout (owner rulings, 2026-10-07): SHARP corners, a white
  *  stroke, NO background, NO label, NO icon — just the outline. The box
  *  hugs its text (width: fit-content, capped at the column) instead of
@@ -355,6 +412,8 @@ export function parseAlertMarker(children: ReactNode): ParsedAlert | null {
 export function MarkdownBlockquote(props: ComponentProps<"blockquote"> & ExtraProps) {
 	const { children, node, ...rest } = props;
 	const alert = parseAlertMarker(children);
+	// Fork: reading flow (docs/reading-flow.md).
+	if (alert?.kind === "details") return <MarkdownDetails alert={alert} />;
 	if (!alert) {
 		// Plain quote — Streamdown's own styling, restored by hand: overriding
 		// `blockquote` displaced its styled component (the classes below are

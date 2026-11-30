@@ -349,8 +349,10 @@ export function QuestionDockBar({
 				</span>
 				<span className="min-w-0 flex-1">
 					<span className="block text-sm font-medium">Check your understanding</span>
-					<span className="block text-xs text-muted-foreground">
-						<QuestionPreview>{question}</QuestionPreview>
+					{/* Fork: reading flow (docs/reading-flow.md): up to three lines of
+					    the question, a target to read the lesson for. */}
+					<span className="mt-0.5 block text-[13px] text-muted-foreground">
+						<QuestionPreview multiline>{question}</QuestionPreview>
 					</span>
 				</span>
 				<span className="flex shrink-0 items-center gap-1 text-xs font-medium text-primary">

@@ -59,6 +59,7 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 			["agent", "Agent", "bot"],
 			["appearance", "Appearance", "palette"],
 			["graph", "Graph", "waypoints"],
+			["reading", "Reading", "book-open-text"], // Fork: reading flow (docs/reading-flow.md).
 			["study-time", "Study time", "clock"], // Fork: study time (docs/study-time.md).
 			["anki", "Anki", "gallery-vertical-end"], // Fork: Anki cards (docs/anki.md).
 			["keyboard", "Keyboard", "keyboard"],

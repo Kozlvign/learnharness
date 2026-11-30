@@ -50,6 +50,8 @@ import { BUNDLED_READING_FONTS, useAppearance } from "./appearance.tsx";
 import { FontMenuList } from "./model-menu";
 import { ThemeCards } from "./theme-cards.tsx";
 import { CommitInput, SettingsMenuTrigger, SettingsRow, Toggle } from "./controls.tsx";
+// Fork: reading flow (docs/reading-flow.md).
+import { FocusedReadingButton } from "@/components/reading/focused-reading";
 
 /** The slider position past the last width step: Full (no cap). */
 const TRANSCRIPT_FULL_POSITION = TRANSCRIPT_WIDTH_MAX_REM + TRANSCRIPT_WIDTH_STEP_REM;
@@ -381,6 +383,10 @@ export function AppearanceSection({
 				</div>
 			</div>
 			<p className="mt-5 mb-2 text-xs uppercase tracking-widest text-muted-foreground">Typography</p>
+			{/* Fork: reading flow (docs/reading-flow.md). */}
+			<SettingsRow label="Focused reading" hint="Narrower column, 17px text, colored bold" testid="row-focused-reading">
+				<FocusedReadingButton appearance={appearance} theme={activeTheme} onApply={onSectionChange} />
+			</SettingsRow>
 			<SettingsRow
 				label="Reading font"
 				hint={`Empty = ${DEFAULT_READING_FONT}`}

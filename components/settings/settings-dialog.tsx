@@ -33,7 +33,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BotIcon, ClockIcon, GalleryVerticalEndIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BookOpenTextIcon, BotIcon, ClockIcon, GalleryVerticalEndIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -66,6 +66,8 @@ import { LanguageSettings } from "@/components/i18n/language-settings";
 import { AnkiSettings } from "@/components/anki/anki-settings";
 // Fork: study time (docs/study-time.md).
 import { StudyTimeSettings } from "@/components/study-time/study-time-settings";
+// Fork: reading flow (docs/reading-flow.md).
+import { ReadingSettings } from "@/components/reading/reading-settings";
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
@@ -75,6 +77,7 @@ const SECTIONS = [
 	{ id: "agent", label: "Agent", icon: BotIcon },
 	{ id: "appearance", label: "Appearance", icon: PaletteIcon },
 	{ id: "graph", label: "Graph", icon: WaypointsIcon },
+	{ id: "reading", label: "Reading", icon: BookOpenTextIcon }, // Fork: reading flow (docs/reading-flow.md).
 	{ id: "study-time", label: "Study time", icon: ClockIcon }, // Fork: study time (docs/study-time.md).
 	{ id: "anki", label: "Anki", icon: GalleryVerticalEndIcon }, // Fork: Anki cards (docs/anki.md).
 	{ id: "keyboard", label: "Keyboard", icon: KeyboardIcon, hint: "Stored on this device" },
@@ -560,6 +563,12 @@ export function SettingsDialogBody({
 											write("graph", next)
 										}
 									/>
+								</SettingsSection>
+							)}
+							{/* Fork: reading flow (docs/reading-flow.md). */}
+							{active === "reading" && (
+								<SettingsSection title="Reading" testid="section-reading">
+									<ReadingSettings />
 								</SettingsSection>
 							)}
 							{/* Fork: Anki cards (docs/anki.md). */}

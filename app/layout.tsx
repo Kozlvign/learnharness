@@ -9,9 +9,11 @@ import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
 import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
-import { readThemeBoot } from "@/src/server";
+import { readReadingPrefs, readThemeBoot } from "@/src/server";
 import { LanguageBootScript } from "@/components/i18n/boot-script";
 import { LanguageRuntime } from "@/components/i18n/language-provider";
+// Fork: reading flow (docs/reading-flow.md).
+import { ReadingRuntime } from "@/components/reading/reading-prefs";
 
 // Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
 // Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
@@ -30,17 +32,22 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
 	const { appearance, theme, vars } = readThemeBoot();
+	// Fork: reading flow (docs/reading-flow.md): display math alignment on the
+	// first paint, and the preferences the session controls start from.
+	const reading = readReadingPrefs();
 	return (
 		<html
 			lang="en"
 			className={`${theme.mode} ${ui.variable} ${prose.variable}`}
 			style={vars as React.CSSProperties}
+			data-lh-math-align={reading.leftAlignMath ? "left" : undefined}
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">
 			{/* Fork: interface language (docs/language.md). */}
 			<LanguageBootScript />
 			<LanguageRuntime />
+			<ReadingRuntime initial={reading} />
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>

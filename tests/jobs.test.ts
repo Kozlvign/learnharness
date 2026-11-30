@@ -1589,15 +1589,17 @@ describe("prompt composition", () => {
 		// teacher turn until the numeric-prefix filter stopped it. This guard
 		// catches the sibling failure mode — an accidental dump pasted into a
 		// fragment. Thresholds: largest real fragment is 40-demos.md at ~3.2k
-		// chars; 8k is generous headroom. Composed total ≤ 66k chars (fork,
+		// chars; 8k is generous headroom. Composed total ≤ 68k chars (fork,
 		// docs/session-titles.md: raised from 60k when the session-title
 		// doctrine brought the teacher to ~59.9k; docs/worked-examples.md:
-		// raised from 64k when the worked_example doctrine brought it to ~64.7k).
+		// raised from 64k when the worked_example doctrine brought it to ~64.7k;
+		// docs/reading-flow.md: raised from 66k when the delivery doctrine P1–P4
+		// brought it to ~66.6k).
 		for (const f of fs.readdirSync("src/agent/prompts").filter((f) => /^\d+-[\w.-]+\.md$/.test(f))) {
 			const body = fs.readFileSync(`src/agent/prompts/${f}`, "utf-8").trim();
 			assert.ok(body.length <= 8_000, `fragment ${f} is ${body.length} chars — over the 8k guard`);
 		}
-		assert.ok(composeInstructions("teacher").length <= 66_000, "composed system prompt over the 66k guard");
+		assert.ok(composeInstructions("teacher").length <= 68_000, "composed system prompt over the 68k guard");
 	});
 });
 

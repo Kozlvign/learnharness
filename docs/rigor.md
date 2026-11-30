@@ -85,6 +85,17 @@ Composed by every conversation agent (`teacher`, `prober`, `practice`, and `side
 | V3 | Decompose abstract or non-verbal problems (spatial, geometric, graphical, or structural) into explicit verbal-conceptual steps (invariants, definitions, causal relations, boundary behavior). | Leverages abstract verbal reasoning rather than relying on raw visual intuition. |
 | V4 | Avoid unguided visual picking ("which figure matches…?" with no explicit criteria); when the subject requires reading a graph or spatial layout, anchor its elements first and translate visual traits into explicit conceptual criteria. | Checks conceptual understanding instead of unguided pattern matching. |
 
+### P: delivery (`19-delivery.md`, [reading flow](reading-flow.md))
+
+| Code | Rule | Why |
+|---|---|---|
+| P1 | Each step's explanation, and each repair, opens with its core in one or two sentences inside a `> [!IMPORTANT]` callout. | Whoever reads only the callout holds the step's logic; the eye finds it without searching. |
+| P2 | Every example, proof or derivation with two or more moves, including an example the learner asks for, is a `worked_example` card, never a numbered solution in prose. | A solution open all at once is read passively or skipped; hidden steps invite an attempt. |
+| P3 | Outside the callout, cards and collapsed blocks: two to five short lines per step, one idea per paragraph, nothing repeated. | Long passive prose was skipped on the way to the question. |
+| P4 | Secondary reasoning (an edge case, why a shortcut fails, a side remark) goes in a collapsed `> [!DETAILS] Short title` block; nothing the check needs goes there. | Depth stays available without weighing on the first read. |
+
+Each session also has a pace, concise or question first; the teacher reads it from a `<teaching_pace>` note at the end of its prompt ([reading flow](reading-flow.md#the-teaching-pace)).
+
 The other fragments changed little: `10-planning.md` says the minimal tree is the course's spine, not its limit, and that teaching starts in the turn after the learner accepts the plan; `shared/20-question-tools.md` explains the mixed mechanic and reinforces `V1`/`V4` on questions; `teacher/50-demos.md`, `teacher/55-images.md`, `shared/40-formatting.md`, `prober/10-probe-doctrine.md`, and `practice/10-doctrine.md` hook verbal anchoring into demos, figures, images, Mermaid blocks, probing, and practice hints/solutions.
 
 ## What the app records
@@ -164,7 +175,7 @@ A chat id is looked up in `<data>/chats/<id>.json`, where `<data>` is `--data`, 
 | Mudanças do plano | C2 | each `plan_init`, nodes added and removed |
 | Transcrição | — | the tutor's prose, each question with its tags, options and committed answer, and the learner's answers and reasoning |
 
-Flags raised automatically: C3 (a class that did not open with review), C7 (a teaching turn that ended without a question; pre-teaching plan presentation/revision is excluded, and a closing balance after "I'm stopping" is a legitimate exception), E3 (no climb after a confident success within the same class), E7 (a node left without a challenge), E8 (a missed check not followed by repair), L4 (a repaired gap never re-checked in a later class once a later class exists), V1 (a delivered demo, figure, annotated image, `show_image`, or inline Mermaid diagram with no accompanying anchoring prose).
+Flags raised automatically: C3 (a class that did not open with review), C7 (a teaching turn that ended without a question; pre-teaching plan presentation/revision is excluded, and a closing balance after "I'm stopping" is a legitimate exception), E3 (no climb after a confident success within the same class), E7 (a node left without a challenge), E8 (a missed check not followed by repair), L4 (a repaired gap never re-checked in a later class once a later class exists), V1 (a delivered demo, figure, annotated image, `show_image`, or inline Mermaid diagram with no accompanying anchoring prose), P2 (a teaching turn with a numbered list of three or more items, two of them with math, and no `worked_example` card), P3 (a teaching turn whose visible prose, without `[!DETAILS]` blocks, code and diagrams, passes 1800 characters).
 
 Flags are review leads, not verdicts on teaching quality. C7 needs transcript review to distinguish a stall from an authorized closing balance. E3 compares recorded rungs (except at the ceiling of 6); it cannot determine whether two problems use the same template. V1 checks only whether prose accompanied the visual; whether the orientation actually guided the eye in order and decomposed non-verbal reasoning (V1–V4) is checked in the transcript. The tutor supplies the tags, so their semantic accuracy also needs review. Free-response grading lives in the tutor's prose: an answer alone never counts as a successful delayed gap verification. The transcript preserves the questions' details, committed answers and explanations for that review. Rejected question calls are shown in the transcript but excluded from question metrics.
 
@@ -182,5 +193,6 @@ Chats from before the tags still get everything that does not depend on them. Cl
 | `src/core/native-messages.ts`, `src/core/input-events.ts`, `src/core/view.ts`, `components/chat.tsx` | The new-class marker |
 | `src/core/course.ts`, `src/agent/tools/create-course.ts`, `src/server/courses.ts`, `components/course-cards.tsx` | New courses |
 | `src/core/anki/*`, `src/agent/tools/anki-card.ts`, `src/server/anki/tutor.ts`, `components/anki/*` | Concept cards |
+| `src/agent/prompts/teacher/19-delivery.md`, `src/core/reading-prefs.ts`, `src/agent/reading-prefs.ts` | Delivery doctrine (`P1–P4`) and the session's pace note ([reading flow](reading-flow.md)) |
 | `src/core/teaching-audit.ts`, `scripts/audit-session.ts` | The audit |
-| `tests/rigor.test.ts` | Tests for all of the above |
+| `tests/rigor.test.ts`, `tests/reading-flow.test.ts` | Tests for all of the above |

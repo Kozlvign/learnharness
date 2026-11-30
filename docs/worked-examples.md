@@ -1,6 +1,6 @@
 # Worked examples (fork)
 
-When the tutor teaches a step by solving a concrete problem in several moves (a computation, an application of a rule, a classification, a short proof), it shows the solution as a **worked example** card instead of writing it out in its text. The card starts with the problem and every step hidden, so you can try each move before you see it.
+When the tutor teaches a step by solving a concrete problem in several moves (a computation, an application of a rule, a classification, a short proof), it shows the solution as a **worked example** card instead of writing it out in its text. The card starts with the problem and every step hidden, so you can try each move before you see it. The delivery rule P2 ([reading flow](reading-flow.md)) makes the card the rule for every example, proof or derivation with two or more moves, including an example you ask for.
 
 ## The card
 

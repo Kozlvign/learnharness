@@ -8,6 +8,8 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import type { ComposerImages } from "@/components/attachments/use-composer-images";
 import { ComposerImageTray, FieldImagesButton } from "@/components/attachments/composer-images";
+// Fork: reading flow (docs/reading-flow.md).
+import { ReadingDictateButton, readingThinkingPlaceholder } from "@/components/reading/reading-thinking-extras";
 
 /**
  * The reading-thinking field (owner design 2026-10-03, "two questions per
@@ -72,10 +74,14 @@ export function ReadingThinkingField({
 			data-testid="reading-thinking-field"
 			className="pointer-events-auto mb-2 rounded-2xl border bg-card/60 px-3 py-2 transition-colors focus-within:border-primary/50"
 		>
-			{/* Fork: the image button beside the label (docs/images.md). */}
+			{/* Fork: the image button beside the label (docs/images.md); the
+			    dictate button while this field takes dictation (docs/reading-flow.md). */}
 			<div className="flex items-center justify-between gap-2 pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				<span>Thinking while reading</span>
-				{images && <FieldImagesButton images={images} />}
+				<span className="flex items-center gap-1">
+					{claim && <ReadingDictateButton />}
+					{images && <FieldImagesButton images={images} />}
+				</span>
 			</div>
 			<PathInput
 				ref={inputRef}
@@ -122,7 +128,7 @@ export function ReadingThinkingField({
 						e.currentTarget.blur();
 					}
 				}}
-				placeholder="Whatever comes to mind as you read."
+				placeholder={readingThinkingPlaceholder()}
 				className="field-sizing-content lh-input max-h-40 w-full resize-none bg-transparent py-0.5 outline-none placeholder:text-muted-foreground/70"
 			/>
 			{images && <ComposerImageTray images={images} className="pt-1" testId="field-images" />}

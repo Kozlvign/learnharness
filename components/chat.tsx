@@ -136,6 +136,10 @@ import { useLanguage } from "@/components/i18n/language-provider";
 import { formatResumeGap, type SessionResumeDetails, type CourseSeedDetails } from "@/src/core";
 // Fork: side panel (docs/side-panel.md).
 import { materialElement, SidePanel, useSidePanel } from "@/components/side-panel";
+// Fork: reading flow (docs/reading-flow.md).
+import { FocusModeButton, TeachingPaceChip } from "@/components/reading/session-reading-controls";
+import { MessageReadAloud } from "@/components/reading/message-read-aloud";
+import { messageSpeechMarkdown, SessionReading } from "@/components/reading/session-reading";
 import { SidePanelContext, type SidePanelControls } from "@/components/side-panel-context";
 // Fork: notebook (docs/notebook.md).
 import { NotebookDrawer, type NotebookPeek, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
@@ -1855,6 +1859,8 @@ export function Chat({
 						</button>
 </Hint>
 					)}
+					{/* Fork: reading flow (docs/reading-flow.md): this session's teaching pace. */}
+					{kind !== "practice" && <TeachingPaceChip chatId={chatId} />}
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
 					    flight, vanishes when the graph is off. Click → the exact
@@ -1878,6 +1884,8 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					{/* Fork: reading flow (docs/reading-flow.md): block focus mode. */}
+					<FocusModeButton chatId={chatId} />
 					{/* Fork: side panel (docs/side-panel.md). */}
 					<Hint label={sidePanelOpen ? "Close side panel" : "Open side panel"} action="toggle-side-panel" side="bottom">
 						<button
@@ -2168,6 +2176,9 @@ export function Chat({
 												}
 											})}
 										</MessageContent>
+										{/* Fork: reading flow (docs/reading-flow.md): read aloud. */}
+										<MessageReadAloud id={m.id || `m-${mi}`} markdown={messageSpeechMarkdown(m.parts)}
+											hidden={mi === messages.length - 1 && (status === "streaming" || status === "submitted" || turnInFlight)} />
 										{m.role === "assistant" && renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
 									</Message>
 									)}
@@ -2419,6 +2430,8 @@ export function Chat({
 				)}
 				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
+				{/* Fork: reading flow (docs/reading-flow.md). */}
+				<SessionReading chatId={chatId} transcript={transcriptElement} />
 				{citationEdit && (
 					<CitationCommentPopover
 						key={`${citationEdit.start}:${citationEdit.link}`}

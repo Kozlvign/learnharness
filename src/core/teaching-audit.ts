@@ -22,6 +22,7 @@ import {
 } from "./native-messages.ts";
 import { ASK_PURPOSES, normalizeOptions, normalizeQuizType, resolveCorrect, TEACH_INTENTS } from "./question-core.ts";
 import { CREATE_COURSE_TOOL } from "./course.ts";
+import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
 type ToolResult = Extract<LhMessage, { role: "toolResult" }>;
@@ -562,6 +563,19 @@ export function auditChat(record: AuditRecord): AuditReport {
 		flags.push({ rule: "C7", index, message: `Turno de ensino terminou sem pergunta: “${clip(text, 140)}”. Conferir na transcrição: um balanço após o aluno pedir para parar é uma exceção legítima.` });
 	});
 
+	// P2/P3 — delivery (fork, docs/reading-flow.md; teacher/19-delivery.md):
+	// a worked solution written as a numbered list in prose instead of a
+	// worked_example card; a teaching turn whose visible prose runs past the
+	// concise budget. Review leads: the transcript decides.
+	for (const turn of teachingTurns(messages, teachStart, failedOutputs, results)) {
+		if (!turn.workedExample) {
+			const steps = longestMathList(turn.text);
+			if (steps >= 3) flags.push({ rule: "P2", index: turn.index, message: `Lista numerada de ${steps} passos com matemática escrita em prosa, sem worked_example; conferir na transcrição se era um exemplo ou uma prova resolvidos.` });
+		}
+		const visible = visibleProseLength(turn.text);
+		if (visible > DELIVERY_PROSE_BUDGET) flags.push({ rule: "P3", index: turn.index, message: `Turno de ensino com ${visible} caracteres de prosa visível (orçamento: ${DELIVERY_PROSE_BUDGET}) fora de [!DETAILS], código e diagramas: “${clip(turn.text.replace(/\s+/g, " "), 100)}”.` });
+	}
+
 	// V1 — every delivered visual/demo/shown image/inline Mermaid diagram is
 	// accompanied by verbal-anchoring prose (review lead; quality of V1–V4 is
 	// checked in the transcript).
@@ -592,6 +606,93 @@ export function auditChat(record: AuditRecord): AuditReport {
 		visuals,
 		tagCoverage,
 	};
+}
+
+// ─── Delivery (P2, P3) ───────────────────────────────────────────────────────
+
+/** P3: visible prose per teaching turn, in characters, before it reads as a wall. */
+export const DELIVERY_PROSE_BUDGET = 1800;
+
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1[ \t]*(?=\n|$)|(?![\s\S]))/gm;
+
+/** The tutor's teaching turns after the probe: the prose between two learner
+ *  inputs, and whether a worked_example card was shown in it. */
+function teachingTurns(
+	messages: readonly LhMessage[],
+	teachStart: number,
+	failedOutputs: ReadonlySet<string>,
+	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
+): { index: number; text: string; workedExample: boolean }[] {
+	const turns: { index: number; text: string; workedExample: boolean }[] = [];
+	let current: { index: number; chunks: string[]; workedExample: boolean } | null = null;
+	const close = () => {
+		if (current && current.chunks.length) turns.push({ index: current.index, text: current.chunks.join("\n\n"), workedExample: current.workedExample });
+		current = null;
+	};
+	messages.forEach((m, index) => {
+		if (index <= teachStart) return;
+		if (isLearnerInput(m)) { close(); return; }
+		if (m.role !== "assistant") return;
+		const a = m as Assistant;
+		current ??= { index, chunks: [], workedExample: false };
+		const text = userFacingTextOf(a.content, failedOutputs).join("\n");
+		if (text.trim()) current.chunks.push(text);
+		for (const block of a.content) {
+			if (block.type === "toolCall" && block.name === WORKED_EXAMPLE_TOOL && results.get(block.id)?.message.isError === false) current.workedExample = true;
+		}
+	});
+	close();
+	return turns;
+}
+
+/** P2: the longest numbered list (outside code) with math in at least two of
+ *  its items — the shape of a worked solution written in prose. Lines
+ *  between numbered items belong to the item above. */
+export function longestMathList(text: string): number {
+	const lines = text.replace(FENCE_RE, "\n").split("\n").map((line) => line.replace(/^\s{0,3}(?:>\s?)+/, ""));
+	let best = 0;
+	let items = 0;
+	let withMath = 0;
+	let itemHasMath = false;
+	let blank = false;
+	const hasMath = (line: string) => /\$[^$]+\$|\\\(|\\\[|[=<>≤≥≠]/.test(line);
+	const end = () => {
+		if (itemHasMath) withMath++;
+		if (items >= 3 && withMath >= 2) best = Math.max(best, items);
+		items = 0;
+		withMath = 0;
+		itemHasMath = false;
+	};
+	for (const line of lines) {
+		if (/^\s*\d+[.)]\s+\S/.test(line)) {
+			if (items) { if (itemHasMath) withMath++; itemHasMath = false; }
+			items++;
+			itemHasMath = hasMath(line);
+			blank = false;
+			continue;
+		}
+		if (!line.trim()) { blank = true; continue; }
+		// After a blank line, only an indented line still continues the item.
+		if (items && (!blank || /^\s{2,}\S/.test(line))) { if (hasMath(line)) itemHasMath = true; blank = false; continue; }
+		end();
+		blank = false;
+	}
+	end();
+	return best;
+}
+
+/** P3: the characters a learner sees as prose — without code and diagrams and
+ *  without the collapsed `[!DETAILS]` blocks; whitespace runs count once. */
+export function visibleProseLength(text: string): number {
+	const kept: string[] = [];
+	let skipping = false;
+	for (const line of text.replace(FENCE_RE, "\n").split("\n")) {
+		if (/^\s{0,3}>\s?\[!details\]/i.test(line)) { skipping = true; continue; }
+		if (skipping && /^\s{0,3}>/.test(line)) continue;
+		skipping = false;
+		kept.push(line);
+	}
+	return kept.join(" ").replace(/\s+/g, " ").trim().length;
 }
 
 export interface GapEntry {
