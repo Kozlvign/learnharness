@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
-import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
+import { CornerDownLeftIcon, DumbbellIcon, BookMarkedIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
 import { MinimalHome } from "@/components/minimal-home";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -25,6 +25,8 @@ import { AttachImagesButton, ComposerImageTray } from "@/components/attachments/
 import { useComposerImages } from "@/components/attachments/use-composer-images";
 // Fork: study time (docs/study-time.md).
 import { StudyTimerPill } from "@/components/study-time/timer-pill";
+// Fork: living glossary (docs/glossary.md).
+import { GlobalGlossaryPanel } from "@/components/glossary/global-glossary-panel";
 
 /**
  * Home — the knowledge graph is the main view, full-bleed edge to edge
@@ -52,6 +54,37 @@ export function Home({
 	const [zoomControlsSlot, setZoomControlsSlot] = useState<HTMLElement | null>(null); // Fork: zoom buttons
 	// Fork: study sheets (docs/study-sheets.md) — the panel's column.
 	const [studySheetSlot, setStudySheetSlot] = useState<HTMLElement | null>(null);
+	// Fork: living glossary (docs/glossary.md) — Global Glossary panel & deep-link `/?sheet=<nodeId>`.
+	const [globalGlossaryOpen, setGlobalGlossaryOpen] = useState(false);
+	const [requestedSheetId, setRequestedSheetId] = useState<string | null>(null);
+	const [closeSheetTick, setCloseSheetTick] = useState(0);
+	useEffect(() => {
+		if (typeof window === "undefined" || !window.location?.search) return;
+		const params = new URLSearchParams(window.location.search);
+		const sheet = params.get("sheet");
+		if (sheet) {
+			setGlobalGlossaryOpen(false);
+			setRequestedSheetId(sheet);
+			params.delete("sheet");
+			const nextSearch = params.toString();
+			const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash ?? ""}`;
+			window.history?.replaceState?.(null, "", nextUrl);
+		}
+	}, []);
+	const toggleGlobalGlossary = useCallback(() => {
+		setGlobalGlossaryOpen((open) => {
+			if (!open) setCloseSheetTick((tick) => tick + 1);
+			return !open;
+		});
+	}, []);
+	const handleOpenSheetFromGlossary = useCallback((nodeId: string) => {
+		setGlobalGlossaryOpen(false);
+		setRequestedSheetId(nodeId);
+	}, []);
+	const handleSheetOpenChange = useCallback((open: boolean) => {
+		if (open) setGlobalGlossaryOpen(false);
+	}, []);
+	const clearRequestedSheet = useCallback(() => setRequestedSheetId(null), []);
 	const [topic, setTopic] = useState("");
 	/* The topic MIRROR ("nothing gets lost" round, 2026-10-01 — same
 	 * mechanics as the chat composer, owner's consistency ruling): a
@@ -220,6 +253,10 @@ export function Home({
 						zoomControlsSlot={zoomControlsSlot}
 						studySheetSlot={studySheetSlot}
 						onPracticeIdea={practiceIdea}
+						requestedSheetId={requestedSheetId}
+						onRequestedSheetHandled={clearRequestedSheet}
+						closeSheetTick={closeSheetTick}
+						onSheetOpenChange={handleSheetOpenChange}
 						chainSelectOpen={chainSelectOpen}
 						practiceSelection={pickedIds}
 						onPracticeSelectionChange={setPracticeProps}
@@ -371,6 +408,14 @@ export function Home({
 			</div>
 			{/* Fork: study sheets — the panel's column (empty while closed). */}
 			<div ref={setStudySheetSlot} data-testid="study-sheet-slot" className="relative flex h-full shrink-0 empty:hidden" />
+			{/* Fork: living glossary (docs/glossary.md) — Global Glossary panel beside the graph. */}
+			{globalGlossaryOpen && (
+				<GlobalGlossaryPanel
+					onClose={() => setGlobalGlossaryOpen(false)}
+					onOpenStudySheet={rendering ? handleOpenSheetFromGlossary : undefined}
+					onNavigate={(href) => router.push(href)}
+				/>
+			)}
 			</div>
 
 			<SurfaceRegion target={surfaceTarget} />
@@ -389,8 +434,22 @@ export function Home({
 				    rendering on). Empty when GraphView renders no control. */}
 				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto empty:hidden" />
 				{/* Fork: study time pill, fixed at the top beside Home controls. */}
-				<div className="pointer-events-auto">
+				<div className="pointer-events-auto flex items-center gap-2">
 					<StudyTimerPill variant="floating" />
+					{/* Fork: living glossary (docs/glossary.md). */}
+					<button
+						type="button"
+						data-testid="home-glossary-toggle"
+						aria-pressed={globalGlossaryOpen}
+						onClick={toggleGlobalGlossary}
+						className={
+							"lh-no-drag inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card/90 px-2.5 font-ui text-xs font-medium backdrop-blur-sm transition-colors hover:bg-accent " +
+							(globalGlossaryOpen ? "text-foreground bg-accent" : "text-muted-foreground hover:text-foreground")
+						}
+					>
+						<BookMarkedIcon aria-hidden className="size-3.5" />
+						Glossary
+					</button>
 				</div>
 			</header>
 

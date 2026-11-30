@@ -92,6 +92,8 @@ import { ClaudeBackgroundAccess } from "./claude-connection";
 import { AntigravityBackgroundAccess } from "./antigravity-connection";
 // Fork: study sheets (docs/study-sheets.md).
 import { StudySheetModelRow } from "@/components/study-sheets/study-sheet-model-row";
+// Fork: living glossary (docs/glossary.md).
+import { GlossaryModelRow, GlossarySettingsGroup } from "@/components/glossary/glossary-settings-rows";
 
 /** The slots this section shows (owner, 2026-11-27): the helpers follow
  *  the session's model, so the unused Cheap slot is not offered. */
@@ -765,6 +767,8 @@ export function AgentSection({
 				})}
 				{/* Fork: study sheets (docs/study-sheets.md). */}
 				<StudySheetModelRow />
+				{/* Fork: living glossary (docs/glossary.md). */}
+				<GlossaryModelRow />
 				<ModelCatalogRefreshRow />
 				<SettingsRow
 					label="Concurrent worker requests"
@@ -950,6 +954,9 @@ export function AgentSection({
 					);
 				})()}
 			</SettingsGroup>
+
+			{/* Fork: living glossary (docs/glossary.md). */}
+			<GlossarySettingsGroup />
 
 			<SettingsGroup label="Context" testid="group-context">
 				<SettingsRow

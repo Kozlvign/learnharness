@@ -22,6 +22,7 @@ import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE }
 import { makeQuestionNudge, questionNudgeApplies } from "./question-nudge.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { ANKI_CARD_TOOL } from "../core/anki/contract.ts";
+import { GLOSSARY_TOOL } from "../core/glossary/contract.ts";
 import { CREATE_COURSE_TOOL } from "../core/course.ts";
 import { RENAME_SESSION_TOOL, sessionTitleContextNote } from "../core/session-title.ts";
 // Fork: worked examples (docs/worked-examples.md).
@@ -71,6 +72,8 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
 	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL,
+	// Fork: living glossary (docs/glossary.md).
+	GLOSSARY_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE

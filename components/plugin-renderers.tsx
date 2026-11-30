@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { QUESTION_TOOLS, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
+import { GLOSSARY_TOOL, QUESTION_TOOLS, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
 import { usePlugins } from "@/components/plugins";
 import { type CodeBlockRegistration, type ToolRendererRegistration, type PluginMount } from "@/components/plugin-manager";
 import { artifactRenderers } from "@/components/artifacts";
@@ -114,6 +114,9 @@ export function ToolPartRenderer({ part }: { part: LhViewPart }) {
 	// Fork (docs/session-titles.md): a rename shows nothing in the conversation,
 	// streaming, done or refused; the header and the sidebar show the title.
 	if (toolName === RENAME_SESSION_TOOL) return null;
+	// Fork (docs/glossary.md): a glossary entry shows as the marks in the
+	// tutor's text and in the Glossary tab, never as a card.
+	if (toolName === GLOSSARY_TOOL) return null;
 	const Builtin = Object.hasOwn(artifactRenderers, toolName) ? artifactRenderers[toolName] : undefined;
 	const reserved = Builtin || toolName === "plan_init" || (QUESTION_TOOLS as readonly string[]).includes(toolName);
 	// Fork (docs/worked-examples.md): a worked example's live card would show

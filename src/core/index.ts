@@ -147,3 +147,8 @@ export * from "./session-materials.ts";
 // Fork: reading flow (docs/reading-flow.md).
 export * from "./reading-prefs.ts";
 export * from "./tts-text.ts";
+// Fork: living glossary (docs/glossary.md).
+export * from "./glossary/contract.ts";
+export * from "./glossary/normalize.ts";
+export * from "./glossary/match.ts";
+export * from "./glossary/resolve.ts";

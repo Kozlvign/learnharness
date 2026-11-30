@@ -79,6 +79,8 @@ import type {CallUsage} from "../core/contracts.ts";
 // Fork: Anki cards (docs/anki.md).
 import { ankiTutorTools } from "./anki/tutor-tools.ts";
 import { courseTutorTools } from "./courses.ts";
+// Fork: living glossary (docs/glossary.md).
+import { glossaryLookupUpdates, glossaryTutorTools } from "./glossary/tutor.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -318,7 +320,15 @@ export async function handleChatInput(
 	const tentativeSideIds = new Set<string>();
 	const admittedSideIds = new Set<string>();
 	let preparedSideIds = new Set<string>();
-	const admitSideContext = () => { for (const id of preparedSideIds) admittedSideIds.add(id); };
+	// Fork: living glossary (docs/glossary.md) — the lookup signal rides the
+	// same seam; like a side update it is saved only once a request that
+	// carries it is admitted, so an undelivered signal is offered again.
+	const tentativeGlossaryIds = new Set<string>();
+	let preparedGlossaryIds = new Set<string>();
+	const admitSideContext = () => {
+		for (const id of preparedSideIds) admittedSideIds.add(id);
+		for (const id of preparedGlossaryIds) admittedSideIds.add(id);
+	};
 	const lifecycle: SubscriptionDispatchLifecycle = {
 		captured: (scope) => requestCycle?.captured(scope),
 		beforeDispatch: (scope) => { requestCycle?.beforeDispatch(scope); admitSideContext(); },
@@ -678,6 +688,7 @@ export async function handleChatInput(
 			// and already-drained steering have joined it. A pre-queue estimate
 			// cannot authorize this combined payload.
 			preparedSideIds = new Set(messages.map((message) => (message as LhMessage).id).filter((id) => tentativeSideIds.has(id)));
+			preparedGlossaryIds = new Set(messages.map((message) => (message as LhMessage).id).filter((id) => tentativeGlossaryIds.has(id))); // Fork: glossary
 			if (pendingSideBudgetError || (preparedSideIds.size > 0 && !fitsSideContext(messages as readonly LhMessage[]))) {
 				pendingSideBudgetError = sideBudgetError();
 				const rejected = new Set([...tentativeSideIds].filter((id) => !admittedSideIds.has(id)));
@@ -709,7 +720,12 @@ export async function handleChatInput(
 				return []; // no delivery watermark for exchanges the model cannot receive
 			}
 			for (const update of updates) tentativeSideIds.add(update.id);
-			return asAgentMessages(updates);
+			// Fork: living glossary (docs/glossary.md) — what the learner looked
+			// up since the last reply; markers already in the loop count as sent.
+			const glossaryHistory = [...current.messages, ...live.filter((message) => message.role === "custom" && message.customType === "glossary-lookup" && !saved.has(message.id))];
+			const lookups = glossaryLookupUpdates(chatId, glossaryHistory);
+			for (const update of lookups) tentativeGlossaryIds.add(update.id);
+			return asAgentMessages([...updates, ...lookups]);
 		},
 		onUsage: collectUsage,
 		toolToggles: effective.agent.tools,
@@ -751,7 +767,8 @@ export async function handleChatInput(
 						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
 					},
 					// Fork: Anki cards (docs/anki.md).
-					{ ...agentOpts, extraTools: ankiTutorTools(chatId, "practice") },
+					// Fork: living glossary (docs/glossary.md).
+					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "practice"), ...glossaryTutorTools(chatId) } },
 				)
 			: teaching
 			? createTeacherAgent(
@@ -765,7 +782,8 @@ export async function handleChatInput(
 						searchAvailable,
 					},
 					// Fork: Anki cards (docs/anki.md) and new courses (docs/rigor.md).
-					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "teach"), ...courseTutorTools(chatId) } },
+					// Fork: living glossary (docs/glossary.md).
+					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "teach"), ...courseTutorTools(chatId), ...glossaryTutorTools(chatId) } },
 				)
 			: createProberAgent(
 					{
@@ -860,7 +878,7 @@ export async function handleChatInput(
 				// Retry's saved record still includes its earlier failed attempts.
 				// Unadmitted reference entries cannot become delivery watermarks
 				// merely because a local/provider refusal settled the running turn.
-				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
+				const admittedMessages = turnMessages.filter((message) => (!tentativeSideIds.has((message as LhMessage).id) && !tentativeGlossaryIds.has((message as LhMessage).id)) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
 				// usage log append (idempotent per turn id) — the stats bar

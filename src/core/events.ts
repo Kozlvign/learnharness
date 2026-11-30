@@ -58,6 +58,10 @@ export interface ServerEvents {
 	/** Fork: study sheets (docs/study-sheets.md). A sheet, its queue or its
 	 *  settings changed (nodeId when one sheet); open views re-read. */
 	"study-sheets-changed": { nodeId?: string };
+	/** Fork: living glossary (docs/glossary.md). Entries, hidden terms or
+	 *  settings changed (chatId when one session's view changed); open
+	 *  views re-read. */
+	"glossary-changed": { chatId?: string };
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -87,6 +91,8 @@ export const SERVER_EVENT_TYPES = [
 	// Fork: study sheets (docs/study-sheets.md). graph-nodes-created stays
 	// server-side.
 	"study-sheets-changed",
+	// Fork: living glossary (docs/glossary.md).
+	"glossary-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`

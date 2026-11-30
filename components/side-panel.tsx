@@ -431,17 +431,25 @@ function MaterialsTab({ panel, items, onShowInChat, onOpenPlan }: {
 }
 
 /** The panel. `sideQuestion` is the pinned side question's body, or
- *  undefined (no Side question tab). */
-export function SidePanel({ panel, items, sideQuestion, onShowInChat, onOpenPlan }: {
+ *  undefined (no Side question tab). `glossary` is the living glossary tab
+ *  (Fork: docs/glossary.md). */
+export function SidePanel({ panel, items, glossary, glossaryCount, sideQuestion, onShowInChat, onOpenPlan }: {
 	panel: SidePanelHandle;
 	items: readonly SessionMaterial[];
+	glossary?: ReactNode;
+	glossaryCount?: number;
 	sideQuestion?: ReactNode;
 	onShowInChat: (item: SessionMaterial) => void;
 	onOpenPlan: () => void;
 }) {
 	const asideRef = useRef<HTMLElement>(null);
 	const [dragging, setDragging] = useState(false);
-	const tab: SidePanelTab = sideQuestion && panel.state.tab === "side-question" ? "side-question" : "materials";
+	const tab: SidePanelTab =
+		sideQuestion && panel.state.tab === "side-question"
+			? "side-question"
+			: glossary && panel.state.tab === "glossary"
+				? "glossary"
+				: "materials";
 	const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
 		const aside = asideRef.current;
 		const area = aside?.parentElement;
@@ -484,6 +492,11 @@ export function SidePanel({ panel, items, sideQuestion, onShowInChat, onOpenPlan
 				<div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-2">
 					<div role="tablist" aria-label="Side panel" className="flex min-w-0 flex-1 items-center gap-1">
 						<TabButton testId="side-panel-tab-materials" active={tab === "materials"} onClick={() => panel.setTab("materials")}>Materials</TabButton>
+						{glossary && (
+							<TabButton testId="side-panel-tab-glossary" active={tab === "glossary"} onClick={() => panel.setTab("glossary")}>
+								{typeof glossaryCount === "number" && glossaryCount > 0 ? `Glossary (${glossaryCount})` : "Glossary"}
+							</TabButton>
+						)}
 						{sideQuestion && (
 							<TabButton testId="side-panel-tab-side-question" active={tab === "side-question"} onClick={() => panel.setTab("side-question")}>Side question</TabButton>
 						)}
@@ -499,6 +512,11 @@ export function SidePanel({ panel, items, sideQuestion, onShowInChat, onOpenPlan
 				<div role="tabpanel" data-testid="side-panel-materials" className={cn("min-h-0 flex-1 flex-col", tab === "materials" ? "flex" : "hidden")}>
 					<MaterialsTab panel={panel} items={items} onShowInChat={onShowInChat} onOpenPlan={onOpenPlan} />
 				</div>
+				{glossary && (
+					<div role="tabpanel" data-testid="side-panel-glossary" className={cn("min-h-0 flex-1 flex-col", tab === "glossary" ? "flex" : "hidden")}>
+						{glossary}
+					</div>
+				)}
 				{sideQuestion && (
 					<div role="tabpanel" data-testid="side-panel-side-question" className={cn("min-h-0 flex-1 flex-col p-3", tab === "side-question" ? "flex" : "hidden")}>
 						{sideQuestion}

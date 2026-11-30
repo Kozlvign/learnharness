@@ -15,7 +15,7 @@
  *    controls survive switching items; closing the panel drops them.
  */
 
-export type SidePanelTab = "materials" | "side-question";
+export type SidePanelTab = "materials" | "glossary" | "side-question";
 
 export interface SidePanelState {
 	open: boolean;
@@ -57,7 +57,7 @@ export function sidePanelReducer(state: SidePanelState, action: SidePanelAction)
 			return { ...state, open: true, tab: "materials", selectedId: action.id, alive: keepAlive(state.open ? state.alive : [], action.id), openedBySideQuestion: false };
 		case "tab":
 			if (!state.open) return state;
-			return { ...state, tab: action.tab, openedBySideQuestion: action.tab === "materials" ? false : state.openedBySideQuestion };
+			return { ...state, tab: action.tab, openedBySideQuestion: action.tab !== "side-question" ? false : state.openedBySideQuestion };
 		case "side-pinned":
 			if (state.open) return { ...state, tab: "side-question" };
 			return { ...state, open: true, tab: "side-question", alive: [], openedBySideQuestion: true };

@@ -34,6 +34,7 @@ import {
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation } from "./plugin-questions.ts";
 import { readPluginProblemSnapshot, readPluginProblemSubmission, pluginProblemById } from "./plugin-problems.ts";
 import { RENAME_SESSION_TOOL } from "./session-title.ts";
+import { GLOSSARY_TOOL } from "./glossary/contract.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { parseWorkedExample, WORKED_EXAMPLE_TOOL, type WorkedExampleData } from "./worked-example.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
@@ -235,7 +236,8 @@ export function messageMarkdown(
 	} else if (role === "toolResult") {
 		const result = message as ToolResultMessage;
 		// Fork (docs/session-titles.md): a rename ack is not learning evidence either.
-		if (result.isError || result.toolName === SEND_TO_USER_TOOL || result.toolName === RENAME_SESSION_TOOL) return null; // retry context or output ack, not learning evidence
+		// Fork (docs/glossary.md): a glossary ack is not learning evidence either.
+		if (result.isError || result.toolName === SEND_TO_USER_TOOL || result.toolName === RENAME_SESSION_TOOL || result.toolName === GLOSSARY_TOOL) return null; // retry context or output ack, not learning evidence
 		const { heading, body } = toolResultBody(result, ctx);
 		parts.push(`### ${heading}${anchor}\n\n${citationsToReadableText(body.join("\n\n"))}`);
 	}

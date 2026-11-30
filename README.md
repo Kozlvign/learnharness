@@ -39,6 +39,8 @@
 > And a **notebook** in each session: notes, sketches with pen pressure and grid paper, and pages, in a drawer you pull up from the bottom dock beside Dictate. Private until you send it to the field below. **Ctrl+.**. See [docs/notebook.md](docs/notebook.md).
 >
 > And a **reading flow** for when long explanations get skipped: the tutor writes the core first with the details collapsed and examples step by step, at a concise or question-first pace per session; the waiting check shows what it asks; block focus mode (**Ctrl+Shift+O**), read aloud, display math on the left and a Focused reading preset. **Settings → Reading**. See [docs/reading-flow.md](docs/reading-flow.md).
+>
+> And a **living glossary**: key terms (including inline LaTeX) are softly underlined across tutor prose, worked examples, side-chat and study sheets with hover/click intuition cards, spoiler-guarded reveals in Practice/Probing, quiet lookup signals to the tutor, a **Glossary** tab in the side panel, a global glossary beside the graph, and 1-click Anki export. See [docs/glossary.md](docs/glossary.md).
 
 LearnHarness uses AI agents to plan and teach lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
 

@@ -7,9 +7,11 @@
  * its state (./study-sheet-state.ts) and portals it beside the canvas, so
  * opening it narrows the graph instead of covering it.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, ListChecksIcon, RefreshCwIcon, XIcon } from "lucide-react";
-import type { GraphNode, StudySheetsOverview, StudySheetView } from "@/src/core";
+import { messageAnchorId, type GlossaryResolvedEntry, type GraphNode, type StudySheetsOverview, type StudySheetView } from "@/src/core";
+// Fork: living glossary (docs/glossary.md).
+import { GlossarySurfaceContext, useGlossary, type GlossarySurfaceValue } from "@/components/glossary/glossary-context";
 import { STUDY_SHEET_INSTRUCTION_MAX } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -166,6 +168,39 @@ export function StudySheetPanel({
 	const [dragging, setDragging] = useState(false);
 	const [areaWidth, setAreaWidth] = useState<number | null>(null);
 	const { view, error, busy, generate } = useStudySheetView(node?.id ?? null);
+	// Fork: living glossary (docs/glossary.md) — highlight terms inside study sheets,
+	// prioritizing the sheet's source session when present.
+	const sourceChatId = view?.sheet?.sourceChatId;
+	const glossary = useGlossary(sourceChatId);
+	const jumpToGlossarySession = useCallback((entry: GlossaryResolvedEntry) => {
+		if (!entry.chatId || entry.chatDeleted) return;
+		const hash = entry.sourceMessageId ? `#${messageAnchorId(entry.sourceMessageId)}` : "";
+		window.location.assign(`/chat/${entry.chatId}${hash}`);
+	}, []);
+	const glossarySurface = useMemo<GlossarySurfaceValue>(() => ({
+		enabled: glossary.settings?.enabled ?? true,
+		entries: glossary.entries,
+		byId: glossary.byId,
+		matcher: glossary.matcher,
+		spoilerGuard: false,
+		ankiEnabled: glossary.ankiEnabled,
+		onJumpToMessage: jumpToGlossarySession,
+		onOpenStudySheet: onOpenNode,
+		onSendToAnki: glossary.sendToAnki,
+		onEdit: glossary.editEntry,
+		onDelete: glossary.deleteEntry,
+	}), [
+		glossary.settings?.enabled,
+		glossary.entries,
+		glossary.byId,
+		glossary.matcher,
+		glossary.ankiEnabled,
+		glossary.sendToAnki,
+		glossary.editEntry,
+		glossary.deleteEntry,
+		jumpToGlossarySession,
+		onOpenNode,
+	]);
 
 	// The panel never takes more than 60% of the home area.
 	useLayoutEffect(() => {
@@ -267,17 +302,19 @@ export function StudySheetPanel({
 					className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 cursor-ew-resize touch-none" />
 				<div ref={bodyRef} data-testid="study-sheet-body" className="min-h-0 flex-1 overflow-y-auto">
 					{node ? (
-						<StudySheetBody
-							node={node}
-							sources={sources}
-							chains={chains}
-							view={view}
-							loadError={error}
-							busy={busy}
-							onGenerate={() => generate({ force: true })}
-							onOpenNode={onOpenNode}
-							onPractice={onPractice ? () => onPractice(node) : undefined}
-						/>
+						<GlossarySurfaceContext.Provider value={glossarySurface}>
+							<StudySheetBody
+								node={node}
+								sources={sources}
+								chains={chains}
+								view={view}
+								loadError={error}
+								busy={busy}
+								onGenerate={() => generate({ force: true })}
+								onOpenNode={onOpenNode}
+								onPractice={onPractice ? () => onPractice(node) : undefined}
+							/>
+						</GlossarySurfaceContext.Provider>
 					) : (
 						<p data-testid="study-sheet-empty" className="px-4 py-6 text-sm text-muted-foreground">
 							Click a node in the graph to see its study sheet.
