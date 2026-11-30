@@ -94,7 +94,10 @@ export interface LhMarkerMessage {
 		| "course-seed"
 		// Fork (src/agent/question-nudge.ts): a hidden note asking for the
 		// question card the model's last message introduced but never called.
-		| "question-nudge";
+		| "question-nudge"
+		// Fork (docs/glossary.md): the learner's glossary lookups, a quiet
+		// signal for the tutor (never shown in the transcript).
+		| "glossary-lookup";
 	/** The model-facing text ("" for plan blocks — UI-only). */
 	content: string;
 	display: boolean;
@@ -148,7 +151,9 @@ export function asAgentMessages(messages: readonly LhMessage[]): AgentMessage[] 
 export function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): boolean {
 	if ((m as { role?: string } | undefined)?.role !== "custom") return false;
 	const type = (m as LhMarkerMessage).customType;
-	return type === "side-question" || type === "side-question-told";
+	// Fork (docs/glossary.md): a glossary lookup signal rides the same seam
+	// and is just as tail-transparent.
+	return type === "side-question" || type === "side-question-told" || type === "glossary-lookup";
 }
 
 /** Fork (docs/rigor.md): the new-class marker rides the learner's own
@@ -1117,7 +1122,9 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
 		if (["practice-thinking", "plugin-problem-submission", "practice-next"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge"].includes(message.customType) ? "neutral" : "unrecognizable";
+		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge",
+			// Fork (docs/glossary.md).
+			"glossary-lookup"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);

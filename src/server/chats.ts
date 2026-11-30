@@ -11,6 +11,9 @@ import { discardChatDeliveries } from "./jobs.ts";
 import { sideChats } from "./side-chat.ts";
 // Fork: study sheets (docs/study-sheets.md).
 import { pruneStudySheets } from "./study-sheets/store.ts";
+// Fork: living glossary (docs/glossary.md).
+import { detachGlossaryChat } from "./glossary/store.ts";
+import { cancelGlossaryWork } from "./glossary/queue.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -177,10 +180,15 @@ function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatD
 
 function finishChatRecordDeletion(chatId: string): number {
 	const jobsRemoved = stores.jobStore.deleteJobsForChat(chatId);
+	const title = stores.chatStore.getChat(chatId)?.title; // Fork: living glossary
 	if (stores.chatStore.deleteChat(chatId)) {
 		discardChatDeliveries(chatId);
 		clearTurnFailure(chatId);
 		sideChats.stopAll(chatId); // a running side answer has nowhere left to land
+		// Fork: living glossary (docs/glossary.md) — the session's terms stay,
+		// as global versions; its queued glossary work stops.
+		cancelGlossaryWork(chatId);
+		detachGlossaryChat(chatId, title);
 	}
 	return jobsRemoved;
 }

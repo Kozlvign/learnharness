@@ -497,6 +497,10 @@ function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[]): void {
 			// loud transcript pills. Its quiet speech-bubble reopens the saved
 			// conversation in the floating/docked companion.
 			return;
+		case "glossary-lookup":
+			// Fork (docs/glossary.md): the tutor's quiet signal; the learner
+			// already sees the glossary itself.
+			return;
 		case "problem-dismissed":
 			// UI-only (the ask-style dismissal): the synthesized conclude
 			// pair — which rides the NEXT input — carries the record's face.

@@ -1017,6 +1017,10 @@ export function GraphView({
 	zoomControlsSlot,
 	studySheetSlot,
 	onPracticeIdea,
+	requestedSheetId,
+	onRequestedSheetHandled,
+	closeSheetTick,
+	onSheetOpenChange,
 }: {
 	/** Where the folder filter control portals: the home header's top-left
 	 *  chrome, after the sidebar toggle. Absent → no folder filter control. */
@@ -1031,6 +1035,14 @@ export function GraphView({
 	/** Fork: study sheets — "Practice this idea": home picks the node and
 	 *  switches its composer to practice. */
 	onPracticeIdea?: (node: { id: string; name: string; statement: string }) => void;
+	/** Fork: living glossary (docs/glossary.md) — open a study sheet from a
+	 *  glossary card or deep-link (`/?sheet=<nodeId>`). */
+	requestedSheetId?: string | null;
+	onRequestedSheetHandled?: () => void;
+	/** Fork: living glossary — increments to close the study sheet when the
+	 *  Global Glossary panel opens in the right-hand slot. */
+	closeSheetTick?: number;
+	onSheetOpenChange?: (open: boolean) => void;
 	/** PRACTICE SELECT (owner vision, 2026-10-04): the LIFTED, persistent
 	 *  pick set — every check/clear in the chain table (however opened)
 	 *  reports the full node list up immediately; the composer-side chip
@@ -1341,6 +1353,26 @@ export function GraphView({
 		setSelected(null);
 		if (focus) rendererRef.current?.focusNode(nodeId);
 	}, []);
+	// Fork: living glossary (docs/glossary.md) — open a requested sheet and
+	// coordinate the right-hand panel slot with the Global Glossary panel.
+	useEffect(() => {
+		if (!requestedSheetId || !snapshot) return;
+		if (snapshot.propositions.some((node) => node.id === requestedSheetId)) {
+			openSheet(requestedSheetId, true);
+		}
+		onRequestedSheetHandled?.();
+	}, [requestedSheetId, snapshot, openSheet, onRequestedSheetHandled]);
+	const prevCloseSheetTick = useRef(closeSheetTick ?? 0);
+	useEffect(() => {
+		const next = closeSheetTick ?? 0;
+		if (next !== prevCloseSheetTick.current) {
+			prevCloseSheetTick.current = next;
+			dispatchSheet({ type: "close" });
+		}
+	}, [closeSheetTick]);
+	useEffect(() => {
+		onSheetOpenChange?.(sheetPanel.open);
+	}, [sheetPanel.open, onSheetOpenChange]);
 	// Deleted nodes leave the panel and its history.
 	useEffect(() => {
 		if (snapshot) dispatchSheet({ type: "prune", alive: new Set((snapshot.propositions ?? []).map((node) => node.id)) });

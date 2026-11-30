@@ -38,6 +38,9 @@ import {
 import { mdComponents } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 import { rehypeGluePunctuation } from "@/components/md-nobreak";
+// Fork: living glossary (docs/glossary.md).
+import { useGlossarySurface } from "@/components/glossary/glossary-context";
+import { rehypeGlossary } from "@/components/glossary/rehype-glossary";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: LhViewMessage["role"];
@@ -385,7 +388,7 @@ export const streamdownRehypePlugins = [
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;
 
 export const MessageResponse = memo(
-  ({ className, children, ...props }: MessageResponseProps) => {
+  ({ className, children, rehypePlugins: customRehypePlugins, ...props }: MessageResponseProps) => {
     // Legacy backslash delimiters are converted in a single linear scan;
     // native dollar math passes through to Streamdown unchanged. Incomplete
     // legacy spans are left for a later render when their closer arrives.
@@ -393,6 +396,25 @@ export const MessageResponse = memo(
       typeof children === "string"
         ? transformMathDelimiters(children)
         : children;
+    // Fork: living glossary (docs/glossary.md). Only surfaces inside an active
+    // GlossarySurfaceContext highlight terms; user messages and cards opt out.
+    const glossary = useGlossarySurface();
+    const glossaryMatcher = glossary?.enabled && glossary.matcher.size > 0 ? glossary.matcher : null;
+    const baseRehypePlugins = customRehypePlugins ?? streamdownRehypePlugins;
+    const rehypePlugins = useMemo(() => {
+      if (!glossaryMatcher) return baseRehypePlugins;
+      // Insert before rehypeGluePunctuation (last item) so inline math stays
+      // a direct sibling of surrounding text nodes while matching.
+      const glueIndex = baseRehypePlugins.indexOf(rehypeGluePunctuation);
+      if (glueIndex === -1) {
+        return [...baseRehypePlugins, [rehypeGlossary, glossaryMatcher]] as NonNullable<StreamdownProps["rehypePlugins"]>;
+      }
+      return [
+        ...baseRehypePlugins.slice(0, glueIndex),
+        [rehypeGlossary, glossaryMatcher],
+        ...baseRehypePlugins.slice(glueIndex),
+      ] as NonNullable<StreamdownProps["rehypePlugins"]>;
+    }, [baseRehypePlugins, glossaryMatcher]);
 
     return (
       <Streamdown
@@ -407,7 +429,7 @@ export const MessageResponse = memo(
         )}
         components={mdComponents}
         plugins={streamdownPlugins}
-        rehypePlugins={streamdownRehypePlugins}
+        rehypePlugins={rehypePlugins}
         remend={streamdownRemend}
         {...props}
       >

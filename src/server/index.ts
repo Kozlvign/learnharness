@@ -99,3 +99,15 @@ export {
 	studySheetsOverviewResponse,
 	studySheetsSettingsResponse,
 } from "./study-sheets/http.ts";
+// Fork: living glossary (docs/glossary.md).
+export {
+	glossaryAnkiResponse,
+	glossaryCreateResponse,
+	glossaryDefineResponse,
+	glossaryEntryResponse,
+	glossaryExtractResponse,
+	glossaryLookupResponse,
+	glossaryMuteResponse,
+	glossarySettingsResponse,
+	glossaryViewResponse,
+} from "./glossary/http.ts";

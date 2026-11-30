@@ -148,6 +148,12 @@ import { useNotebookDock } from "@/components/notebook/use-notebook";
 import { findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, workedExampleMaterialId, type SessionMaterial } from "@/components/session-materials";
 // Fork: worked examples (docs/worked-examples.md).
 import { WorkedExampleRevealProvider } from "@/components/worked-example";
+// Fork: living glossary (docs/glossary.md).
+import { GlossarySurfaceContext, useGlossary, type GlossarySurfaceValue } from "@/components/glossary/glossary-context";
+import { SessionGlossaryTab } from "@/components/glossary/session-glossary-tab";
+import { createGlossarySelectionAction, type GlossarySelectionRequest } from "@/components/glossary/selection-action";
+import { defineGlossarySelectionApi } from "@/components/glossary/api";
+import type { GlossaryPhase, GlossaryResolvedEntry } from "@/src/core";
 import { revealSessionElement } from "@/components/session-navigation";
 import { PanelRightIcon } from "lucide-react";
 
@@ -1131,7 +1137,32 @@ export function Chat({
 	}, [toggleQuestionThread]);
 	// Advancing the lesson does not close or disable an old conversation.
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }), [openSideThread]);
-	const selectionActions = useMemo(() => [citeAction, ...sideActions], [citeAction, sideActions]);
+	// Fork: living glossary (docs/glossary.md).
+	const glossary = useGlossary(chatId);
+	const [definingSelection, setDefiningSelection] = useState<string | null>(null);
+	const [defineError, setDefineError] = useState<string | null>(null);
+	const handleDefineSelection = useCallback((request: GlossarySelectionRequest) => {
+		setDefiningSelection(request.selection);
+		setDefineError(null);
+		void defineGlossarySelectionApi({
+			chatId,
+			selection: request.selection,
+			passage: request.passage,
+			sourceMessageId: request.sourceMessageId,
+		})
+			.then(() => glossary.refresh())
+			.catch((err) => {
+				setDefineError(err instanceof Error ? err.message : "Could not define the selected term.");
+			})
+			.finally(() => {
+				setDefiningSelection((cur) => (cur === request.selection ? null : cur));
+			});
+	}, [chatId, glossary]);
+	const glossaryAction = useMemo(
+		() => createGlossarySelectionAction({ enabled: glossary.settings?.enabled ?? true, onDefine: handleDefineSelection }),
+		[glossary.settings?.enabled, handleDefineSelection],
+	);
+	const selectionActions = useMemo(() => [citeAction, ...sideActions, glossaryAction], [citeAction, sideActions, glossaryAction]);
 	const router = useRouter();
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
 	transcriptElementRef.current = transcriptElement;
@@ -1347,6 +1378,66 @@ export function Chat({
 		const element = transcript ? materialElement(transcript, item) : null;
 		if (element) revealSessionElement(element, scrollContextRef.current);
 	}, []);
+	// Fork: living glossary (docs/glossary.md).
+	const glossaryPhase: GlossaryPhase = kind === "practice" ? "practice" : (phases.at(-1) ?? "probe") === "probe" ? "probe" : "teach";
+	const jumpToGlossaryEntry = useCallback((entry: GlossaryResolvedEntry) => {
+		if (entry.chatId === chatId && entry.sourceMessageId) {
+			const transcript = transcriptElementRef.current;
+			const byId = document.getElementById(messageAnchorId(entry.sourceMessageId));
+			const target = (byId && transcript?.contains(byId) ? byId : null)
+				?? transcript?.querySelector<HTMLElement>(`[data-source-message-id="${entry.sourceMessageId.replace(/["\\]/g, "\\$&")}"]`)
+				?? null;
+			if (target && revealSessionElement(target, scrollContextRef.current)) return;
+		}
+		if (entry.chatId && !entry.chatDeleted) {
+			const hash = entry.sourceMessageId ? `#${messageAnchorId(entry.sourceMessageId)}` : "";
+			router.push(`/chat/${entry.chatId}${hash}`);
+		}
+	}, [chatId, router]);
+	const askGlossaryInSideChat = useCallback((entry: GlossaryResolvedEntry, anchorEl: HTMLElement | null) => {
+		const inThisChat = entry.chatId === chatId && entry.sourceMessageId;
+		openSideThread({
+			anchor: anchorEl ? { kind: "element", element: anchorEl } : { kind: "composer" },
+			...(inThisChat ? { sourceMessageId: entry.sourceMessageId, passage: { text: entry.term, sourceMessageId: entry.sourceMessageId! } } : {}),
+		});
+	}, [chatId, openSideThread]);
+	const openGlossaryStudySheet = useCallback((nodeId: string) => {
+		router.push(`/?sheet=${encodeURIComponent(nodeId)}`);
+	}, [router]);
+	const glossarySurface = useMemo<GlossarySurfaceValue>(() => ({
+		enabled: glossary.settings?.enabled ?? true,
+		entries: glossary.entries,
+		byId: glossary.byId,
+		matcher: glossary.matcher,
+		chatId,
+		phase: glossaryPhase,
+		spoilerGuard: glossaryPhase === "practice" || glossaryPhase === "probe",
+		ankiEnabled: glossary.ankiEnabled,
+		onLookup: (entryId, revealed) => glossary.recordLookup(entryId, glossaryPhase, revealed),
+		onJumpToMessage: jumpToGlossaryEntry,
+		onAskSideChat: askGlossaryInSideChat,
+		onOpenStudySheet: openGlossaryStudySheet,
+		onSendToAnki: glossary.sendToAnki,
+		onEdit: glossary.editEntry,
+		onDelete: glossary.deleteEntry,
+		onMute: glossary.muteEntry,
+	}), [
+		glossary.settings?.enabled,
+		glossary.entries,
+		glossary.byId,
+		glossary.matcher,
+		glossary.ankiEnabled,
+		glossary.recordLookup,
+		glossary.sendToAnki,
+		glossary.editEntry,
+		glossary.deleteEntry,
+		glossary.muteEntry,
+		chatId,
+		glossaryPhase,
+		jumpToGlossaryEntry,
+		askGlossaryInSideChat,
+		openGlossaryStudySheet,
+	]);
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
 	const [coverageTick, setCoverageTick] = useState(0);
@@ -1753,6 +1844,8 @@ export function Chat({
 		{/* Fork (docs/worked-examples.md): a worked example's progress, shared
 		    by its card in the transcript and its copy in the side panel. */}
 		<WorkedExampleRevealProvider>
+		{/* Fork (docs/glossary.md): inline terms and popovers on tutor surfaces. */}
+		<GlossarySurfaceContext.Provider value={glossarySurface}>
 		{/* The session surface: the transcript column (header + scroller) and
 		    the plan-tree panel as full-height SIBLINGS — the panel spans top to
 		    bottom exactly like the left sidebar, and the header (name + phase
@@ -2374,6 +2467,17 @@ export function Chat({
 					<SidePanel
 						panel={sidePanel}
 						items={materials}
+						glossaryCount={glossary.entries.filter((entry) => !entry.muted).length}
+						glossary={
+							<SessionGlossaryTab
+								glossary={glossary}
+								definingSelection={definingSelection}
+								defineError={defineError}
+								onJumpToMessage={jumpToGlossaryEntry}
+								onAskSideChat={(entry) => askGlossaryInSideChat(entry, null)}
+								onOpenStudySheet={openGlossaryStudySheet}
+							/>
+						}
 						onShowInChat={showMaterialInChat}
 						onOpenPlan={() => setPlanOpen(true)}
 						sideQuestion={sideThread.state?.mode === "panel" ? (
@@ -2451,6 +2555,7 @@ export function Chat({
 				</div>
 			</div>
 		</div>
+		</GlossarySurfaceContext.Provider>
 		</WorkedExampleRevealProvider>
 		</SidePanelContext.Provider>
 		</CitationActionsContext.Provider>

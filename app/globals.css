@@ -868,3 +868,21 @@ body {
 	outline-offset: 4px;
 	border-radius: 0.75rem;
 }
+/* Fork: living glossary (docs/glossary.md) — subtle dotted underline on terms. */
+.lh-glossary-term {
+	text-decoration-line: underline;
+	text-decoration-style: dotted;
+	text-decoration-thickness: 1.5px;
+	text-underline-offset: 3px;
+	text-decoration-color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+	border-radius: 0.2rem;
+	cursor: help;
+	transition: text-decoration-color 120ms ease, background-color 120ms ease;
+}
+.lh-glossary-term:hover,
+.lh-glossary-term:focus-visible,
+.lh-glossary-term[data-glossary-pinned="true"] {
+	text-decoration-color: var(--foreground);
+	background-color: color-mix(in oklab, var(--accent) 55%, transparent);
+	outline: none;
+}

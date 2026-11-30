@@ -42,6 +42,8 @@ import { useAppearance } from "@/components/settings/appearance";
 import { MermaidError } from "@/components/mermaid-error";
 // Fork: side panel (docs/side-panel.md).
 import { OpenInSidePanelButton } from "@/components/side-panel-context";
+// Fork: living glossary (docs/glossary.md).
+import { GlossaryTermMark } from "@/components/glossary/glossary-term";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { chartSize, useSessionMermaid } from "@/components/session-overlay";
 import { Hint } from "@/components/ui/hint";
@@ -490,8 +492,13 @@ export function MarkdownTable(props: ComponentProps<"table"> & ExtraProps) {
  *  Every other span passes through untouched. */
 export function MathDisplay(props: ComponentProps<"span"> & ExtraProps) {
 	const displayOnly = useContext(MarkdownDisplayOnlyContext);
-	const { children, className, node, ...rest } = props;
 	const ref = useRef<HTMLSpanElement>(null);
+	const { children, className, node, ...rest } = props;
+	// Fork: living glossary (docs/glossary.md).
+	const glossaryTermId = (rest as Record<string, unknown>)["data-glossary-term"];
+	if (typeof glossaryTermId === "string" && glossaryTermId) {
+		return <GlossaryTermMark entryId={glossaryTermId}>{children}</GlossaryTermMark>;
+	}
 	if (!className?.includes("katex-display")) {
 		return (
 			<span className={className} {...rest}>

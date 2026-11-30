@@ -10,6 +10,7 @@ export async function register() {
 		await registerAnki();
 		await registerStudyTime();
 		await registerStudySheets();
+		await registerGlossary();
 	}
 }
 
@@ -73,5 +74,25 @@ async function registerStudySheets(): Promise<void> {
 	} catch (err) {
 		// A broken fork feature must never keep the server from starting.
 		console.error("[study-sheets] the trigger could not start:", err);
+	}
+}
+
+// Fork: living glossary (docs/glossary.md).
+/**
+ * The glossary's light trigger: after each turn it queues the session (its
+ * new terms are linked to their messages and, with the background extractor
+ * on, its new text is read), loading the runner only on the first job.
+ * Node runtime only; never under tests.
+ */
+async function registerGlossary(): Promise<void> {
+	if (process.env.NODE_ENV === "test") return;
+	try {
+		if (process.env.NEXT_RUNTIME === "nodejs") {
+			const { registerGlossaryTrigger } = await import("./src/server/glossary/trigger.ts");
+			registerGlossaryTrigger();
+		}
+	} catch (err) {
+		// A broken fork feature must never keep the server from starting.
+		console.error("[glossary] the trigger could not start:", err);
 	}
 }
