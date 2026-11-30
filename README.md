@@ -37,6 +37,8 @@
 > And **study time tracking**: a calm top-bar timer with desktop focus guard, silent notifications, and Day/Week/Month/Year statistics (**Ctrl+Shift+T** / **Ctrl+Shift+E**, **Settings → Study time**). See [docs/study-time.md](docs/study-time.md).
 >
 > And a **notebook** in each session: notes, sketches with pen pressure and grid paper, and pages, in a drawer you pull up from the bottom dock beside Dictate. Private until you send it to the field below. **Ctrl+.**. See [docs/notebook.md](docs/notebook.md).
+>
+> And a **reading flow** for when long explanations get skipped: the tutor writes the core first with the details collapsed and examples step by step, at a concise or question-first pace per session; the waiting check shows what it asks; block focus mode (**Ctrl+Shift+O**), read aloud, display math on the left and a Focused reading preset. **Settings → Reading**. See [docs/reading-flow.md](docs/reading-flow.md).
 
 LearnHarness uses AI agents to plan and teach lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
 

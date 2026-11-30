@@ -1,0 +1,207 @@
+"use client";
+/**
+ * Settings → Reading (fork feature, docs/reading-flow.md): the teaching
+ * pace, display math alignment, block focus mode at session start and the
+ * read-aloud voice. Self-contained over /api/reading, like Study time.
+ */
+import { useEffect, useRef, useState } from "react";
+import {
+	bindingForAction,
+	formatBinding,
+	TTS_PITCH_MAX,
+	TTS_PITCH_MIN,
+	TTS_RATE_MAX,
+	TTS_RATE_MIN,
+	type ReadAloudPrefs,
+	type ReadingPrefs,
+	type ReadingPrefsPatch,
+	type SpeechLocale,
+	type TeachingPace,
+} from "@/src/core";
+import { SettingsGroup, SettingsRow, SettingsSegmentedControl, ThinSelect, Toggle } from "@/components/settings/controls";
+import { useSpeechLocale } from "./message-read-aloud";
+import { pickVoice, stopReadAloud, testVoice, useReadAloudAvailable, useSpeakingId, useVoices, voicesForLocale, type VoiceLike } from "./read-aloud";
+import { useReadingPrefs } from "./reading-prefs";
+
+const PACE_OPTIONS: readonly { value: TeachingPace; label: string }[] = [
+	{ value: "concise", label: "Concise" },
+	{ value: "question-first", label: "Question first" },
+];
+
+/** A range that saves once, on release (or a keyboard step), not per tick. */
+function CommitRange({ label, min, max, step, value, format, testid, onCommit }: {
+	label: string;
+	min: number;
+	max: number;
+	step: number;
+	value: number;
+	format: (value: number) => string;
+	testid: string;
+	onCommit: (value: number) => void;
+}) {
+	const [draft, setDraft] = useState(value);
+	const inputRef = useRef<HTMLInputElement>(null);
+	const commitRef = useRef(onCommit);
+	commitRef.current = onCommit;
+	useEffect(() => setDraft(value), [value]);
+	useEffect(() => {
+		const input = inputRef.current;
+		if (!input) return;
+		const onChange = () => commitRef.current(Number(input.value));
+		input.addEventListener("change", onChange);
+		return () => input.removeEventListener("change", onChange);
+	}, []);
+	return (
+		<span className="flex items-center gap-2">
+			<input
+				ref={inputRef}
+				type="range"
+				aria-label={label}
+				aria-valuetext={format(draft)}
+				data-testid={testid}
+				min={min}
+				max={max}
+				step={step}
+				value={draft}
+				onChange={(e) => setDraft(Number(e.target.value))}
+				className="h-1.5 w-40 accent-primary"
+			/>
+			<span className="w-12 text-right text-[11px] tabular-nums text-muted-foreground">{format(draft)}</span>
+		</span>
+	);
+}
+
+export interface ReadingSettingsViewProps {
+	prefs: ReadingPrefs;
+	error?: string | null;
+	onPatch: (patch: ReadingPrefsPatch) => void;
+	/** Read aloud is available in this browser. */
+	speechAvailable: boolean;
+	voices: readonly VoiceLike[];
+	locale: SpeechLocale;
+	testing: boolean;
+	onTestVoice: (tts: ReadAloudPrefs) => void;
+}
+
+export function ReadingSettingsView({ prefs, error, onPatch, speechAvailable, voices, locale, testing, onTestVoice }: ReadingSettingsViewProps) {
+	const languageVoices = voicesForLocale(voices, locale);
+	const otherVoices = voices.filter((voice) => !languageVoices.includes(voice));
+	const automatic = pickVoice(voices, locale, "");
+	const chosenMissing = prefs.tts.voiceURI !== "" && !voices.some((voice) => voice.voiceURI === prefs.tts.voiceURI);
+	return (
+		<div className="flex flex-col gap-1" data-testid="reading-settings">
+			{error && (
+				<p role="alert" className="mb-2 rounded-sm border border-error/40 px-3 py-2 text-xs text-error">
+					{error}
+				</p>
+			)}
+
+			<SettingsGroup label="Teaching pace">
+				<SettingsRow
+					label="Default pace"
+					hint="Concise: the core first, examples step by step, details on demand. Question first: the tutor asks before explaining. Each session can switch in its top bar."
+				>
+					<SettingsSegmentedControl
+						label="Default pace"
+						options={PACE_OPTIONS}
+						value={prefs.defaultPace}
+						testidPrefix="reading-pace"
+						onChange={(pace) => onPatch({ defaultPace: pace })}
+					/>
+				</SettingsRow>
+			</SettingsGroup>
+
+			<SettingsGroup label="Reading">
+				<SettingsRow label="Align display math left" hint="Equations on their own line start near the text instead of the middle of the column.">
+					<Toggle checked={prefs.leftAlignMath} onChange={(on) => onPatch({ leftAlignMath: on })} label="Align display math left" />
+				</SettingsRow>
+				<SettingsRow label="Start sessions in block focus mode" hint={`The latest message reads one block at a time: ↓ / ↑ or J / K, or a click. Toggle it in a session with the focus button or ${formatBinding(bindingForAction("toggle-focus-mode"))}.`}>
+					<Toggle checked={prefs.focusMode} onChange={(on) => onPatch({ focusMode: on })} label="Start sessions in block focus mode" />
+				</SettingsRow>
+			</SettingsGroup>
+
+			<SettingsGroup label="Read aloud">
+				{!speechAvailable ? (
+					<p className="text-xs text-muted-foreground">This browser has no speech voices.</p>
+				) : (
+					<>
+						<SettingsRow label="Voice" hint={automatic ? `Automatic: ${automatic.name}` : "Automatic: the system's default voice"}>
+							<ThinSelect
+								value={chosenMissing ? "" : prefs.tts.voiceURI}
+								ariaLabel="Voice"
+								testid="reading-voice"
+								onChange={(voiceURI) => onPatch({ tts: { voiceURI } })}
+							>
+								<option value="">Automatic</option>
+								{languageVoices.length > 0 && (
+									<optgroup label="Tutor's language">
+										{languageVoices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
+									</optgroup>
+								)}
+								{otherVoices.length > 0 && (
+									<optgroup label="Other languages">
+										{otherVoices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}
+									</optgroup>
+								)}
+							</ThinSelect>
+						</SettingsRow>
+						<SettingsRow label="Speed">
+							<CommitRange
+								label="Speed"
+								min={TTS_RATE_MIN}
+								max={TTS_RATE_MAX}
+								step={0.05}
+								value={prefs.tts.rate}
+								format={(value) => `${value.toFixed(2)}×`}
+								testid="reading-rate"
+								onCommit={(rate) => onPatch({ tts: { rate } })}
+							/>
+						</SettingsRow>
+						<SettingsRow label="Pitch" hint="Lower is deeper.">
+							<CommitRange
+								label="Pitch"
+								min={TTS_PITCH_MIN}
+								max={TTS_PITCH_MAX}
+								step={0.01}
+								value={prefs.tts.pitch}
+								format={(value) => value.toFixed(2)}
+								testid="reading-pitch"
+								onCommit={(pitch) => onPatch({ tts: { pitch } })}
+							/>
+						</SettingsRow>
+						<SettingsRow label="Test voice" hint="A short sentence with these settings. Nothing ever reads on its own.">
+							<button
+								type="button"
+								data-testid="reading-test-voice"
+								onClick={() => onTestVoice(prefs.tts)}
+								className="flex h-7 items-center rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+							>
+								{testing ? "Stop" : "Test voice"}
+							</button>
+						</SettingsRow>
+					</>
+				)}
+			</SettingsGroup>
+		</div>
+	);
+}
+
+export function ReadingSettings() {
+	const { prefs, error, update } = useReadingPrefs();
+	const speechAvailable = useReadAloudAvailable();
+	const voices = useVoices();
+	const locale = useSpeechLocale();
+	const testing = useSpeakingId() === "lh:test-voice";
+	return (
+		<ReadingSettingsView
+			prefs={prefs}
+			error={error}
+			onPatch={(patch) => void update(patch)}
+			speechAvailable={speechAvailable}
+			voices={voices}
+			locale={locale}
+			testing={testing}
+			onTestVoice={(tts) => (testing ? stopReadAloud() : testVoice(tts, locale))}
+		/>
+	);
+}

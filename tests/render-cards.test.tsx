@@ -478,8 +478,10 @@ changed and the final volume must be calculated from the combined gas law.`,
 		assert.ok(bar, "the collapsed check invitation is rendered");
 		assert.ok(bar.includes('class="katex"'), "math in the teaser renders through KaTeX");
 		assert.ok(!bar.includes("textL") && !bar.includes("textatm"), "LaTeX commands are not shown as plain text");
-		assert.ok(bar.includes("whitespace-nowrap"), "the teaser prevents rendered text from wrapping");
-		assert.ok(bar.includes("data-preview-line") && !bar.includes("text-ellipsis"), "the measured line uses one explicit continuation marker, not a second CSS ellipsis");
+		// Fork (docs/reading-flow.md): the invitation wraps up to three lines of
+		// the question (the scroll-collapse strip keeps the measured line).
+		assert.ok(bar.includes("data-multiline") && bar.includes("line-clamp-3"), "the teaser wraps, clamped to three lines");
+		assert.ok(!bar.includes("data-preview-line"), "not the one-line measured strip");
 		assert.ok(!bar.includes("<br"), "source newlines are flattened rather than rendered as forced line breaks");
 	});
 

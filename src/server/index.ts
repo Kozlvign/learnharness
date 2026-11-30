@@ -87,6 +87,9 @@ export {
 } from "./study-time/http.ts";
 // Fork: notebook (docs/notebook.md).
 export { notebookPrefsResponse, notebookResponse } from "./notebook/http.ts";
+// Fork: reading flow (docs/reading-flow.md).
+export { readingPrefsResponse } from "./reading-http.ts";
+export { readReadingPrefs } from "../agent/reading-prefs.ts";
 // Fork: study sheets (docs/study-sheets.md).
 export {
 	studySheetGenerateResponse,

@@ -37,6 +37,8 @@ import {
 } from "@/src/core";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
 import { isDictationActive } from "@/components/dictation";
+// Fork: reading flow (docs/reading-flow.md).
+import { isReadingAloud, stopReadAloud } from "@/components/reading/read-aloud";
 import { dispatchFocusedPluginShortcut, hasLegacyInteractionForeground, isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
 import { usePlugins } from "./plugins";
@@ -105,6 +107,13 @@ export function KeyboardShortcuts() {
 					window.dispatchEvent(new CustomEvent("lh:kbd-cancel-dictation"));
 					return;
 				}
+				// Fork: reading flow (docs/reading-flow.md). Reading aloud is a
+				// live output like dictation: Esc stops it before aborting a turn.
+				if (isReadingAloud()) {
+					e.preventDefault();
+					stopReadAloud();
+					return;
+				}
 				window.dispatchEvent(new CustomEvent("lh:kbd-abort-turn"));
 				return;
 			}
@@ -157,6 +166,11 @@ export function KeyboardShortcuts() {
 					break;
 				// Fork: notebook (docs/notebook.md). The session dock owns it.
 				case "toggle-notebook":
+					e.preventDefault();
+					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					break;
+				// Fork: reading flow (docs/reading-flow.md). The session view owns it.
+				case "toggle-focus-mode":
 					e.preventDefault();
 					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 					break;

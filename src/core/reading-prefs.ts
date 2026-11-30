@@ -1,0 +1,167 @@
+/**
+ * Reading flow preferences (fork feature, docs/reading-flow.md): the
+ * teaching pace (concise, or question first; one default and per-session
+ * overrides), display math aligned left, block focus mode at session start,
+ * and the read-aloud voice.
+ *
+ * Pure and browser-safe. The file lives at `<data>/reading.json`, beside
+ * upstream's settings record, so upstream's settings schema stays as it is
+ * (src/agent/reading-prefs.ts reads and writes it; the tutor reads the pace).
+ */
+
+export const TEACHING_PACES = ["concise", "question-first"] as const;
+export type TeachingPace = (typeof TEACHING_PACES)[number];
+
+/** The read-aloud voice (Web Speech API). An empty voiceURI picks a voice
+ *  automatically for the tutor's language. */
+export interface ReadAloudPrefs {
+	voiceURI: string;
+	rate: number;
+	pitch: number;
+}
+
+export interface ReadingPrefs {
+	/** The pace every session uses unless it has its own. */
+	defaultPace: TeachingPace;
+	/** Per-session overrides, by chat id. */
+	sessionPaces: Record<string, TeachingPace>;
+	/** Display math (`$$`) starts at the text's left edge instead of centered. */
+	leftAlignMath: boolean;
+	/** Sessions open in block focus mode. */
+	focusMode: boolean;
+	tts: ReadAloudPrefs;
+}
+
+export const TTS_RATE_MIN = 0.8;
+export const TTS_RATE_MAX = 1.75;
+export const TTS_PITCH_MIN = 0.75;
+export const TTS_PITCH_MAX = 1.1;
+
+export const DEFAULT_READ_ALOUD: Readonly<ReadAloudPrefs> = Object.freeze({ voiceURI: "", rate: 1.2, pitch: 0.92 });
+
+export const DEFAULT_READING_PREFS: Readonly<ReadingPrefs> = Object.freeze({
+	defaultPace: "concise",
+	sessionPaces: Object.freeze({}) as Record<string, TeachingPace>,
+	leftAlignMath: true,
+	focusMode: false,
+	tts: DEFAULT_READ_ALOUD,
+});
+
+/** Writes need this header and a same-origin request, like the other fork controls. */
+export const READING_HEADER = "x-learnharness-reading";
+/** The oldest session overrides are dropped past this many. */
+export const READING_MAX_SESSION_PACES = 500;
+const MAX_VOICE_URI = 512;
+const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function isTeachingPace(value: unknown): value is TeachingPace {
+	return typeof value === "string" && (TEACHING_PACES as readonly string[]).includes(value);
+}
+
+export function isReadingChatId(value: unknown): value is string {
+	return typeof value === "string" && CHAT_ID.test(value);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+	return Math.round(Math.min(max, Math.max(min, value)) * 100) / 100;
+}
+
+function sanitizeTts(raw: unknown, base: ReadAloudPrefs): ReadAloudPrefs {
+	const r = isObject(raw) ? raw : {};
+	return {
+		voiceURI: typeof r.voiceURI === "string" && r.voiceURI.length <= MAX_VOICE_URI ? r.voiceURI : base.voiceURI,
+		rate: clampNumber(r.rate, TTS_RATE_MIN, TTS_RATE_MAX, base.rate),
+		pitch: clampNumber(r.pitch, TTS_PITCH_MIN, TTS_PITCH_MAX, base.pitch),
+	};
+}
+
+/** Keeps only valid entries, the newest last, at most READING_MAX_SESSION_PACES. */
+function sanitizeSessionPaces(raw: unknown): Record<string, TeachingPace> {
+	if (!isObject(raw)) return {};
+	const entries = Object.entries(raw).filter(([id, pace]) => isReadingChatId(id) && isTeachingPace(pace)) as [string, TeachingPace][];
+	return Object.fromEntries(entries.slice(-READING_MAX_SESSION_PACES));
+}
+
+/** A stored or received record: unknown or invalid fields fall back to the defaults. */
+export function sanitizeReadingPrefs(raw: unknown): ReadingPrefs {
+	const r = isObject(raw) ? raw : {};
+	return {
+		defaultPace: isTeachingPace(r.defaultPace) ? r.defaultPace : DEFAULT_READING_PREFS.defaultPace,
+		sessionPaces: sanitizeSessionPaces(r.sessionPaces),
+		leftAlignMath: typeof r.leftAlignMath === "boolean" ? r.leftAlignMath : DEFAULT_READING_PREFS.leftAlignMath,
+		focusMode: typeof r.focusMode === "boolean" ? r.focusMode : DEFAULT_READING_PREFS.focusMode,
+		tts: sanitizeTts(r.tts, DEFAULT_READ_ALOUD),
+	};
+}
+
+/** What a PUT may change. `session` sets one session's pace; `pace: null`
+ *  removes its override, so it follows the default again. */
+export interface ReadingPrefsPatch {
+	defaultPace?: TeachingPace;
+	leftAlignMath?: boolean;
+	focusMode?: boolean;
+	tts?: Partial<ReadAloudPrefs>;
+	session?: { chatId: string; pace: TeachingPace | null };
+}
+
+/** Applies a patch, or answers null when any field it carries is invalid. */
+export function applyReadingPrefsPatch(prefs: ReadingPrefs, raw: unknown): ReadingPrefs | null {
+	if (!isObject(raw)) return null;
+	const next: ReadingPrefs = { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts } };
+	if (raw.defaultPace !== undefined) {
+		if (!isTeachingPace(raw.defaultPace)) return null;
+		next.defaultPace = raw.defaultPace;
+	}
+	if (raw.leftAlignMath !== undefined) {
+		if (typeof raw.leftAlignMath !== "boolean") return null;
+		next.leftAlignMath = raw.leftAlignMath;
+	}
+	if (raw.focusMode !== undefined) {
+		if (typeof raw.focusMode !== "boolean") return null;
+		next.focusMode = raw.focusMode;
+	}
+	if (raw.tts !== undefined) {
+		if (!isObject(raw.tts)) return null;
+		next.tts = sanitizeTts({ ...next.tts, ...raw.tts }, next.tts);
+	}
+	if (raw.session !== undefined) {
+		const session = raw.session;
+		if (!isObject(session) || !isReadingChatId(session.chatId)) return null;
+		if (session.pace !== null && !isTeachingPace(session.pace)) return null;
+		// Re-inserting moves the session to the newest end, so the cap drops the oldest.
+		delete next.sessionPaces[session.chatId];
+		if (session.pace !== null) next.sessionPaces[session.chatId] = session.pace;
+		next.sessionPaces = sanitizeSessionPaces(next.sessionPaces);
+	}
+	return next;
+}
+
+/** The pace a session teaches at: its own, or the default. */
+export function effectiveTeachingPace(prefs: Pick<ReadingPrefs, "defaultPace" | "sessionPaces">, chatId?: string | null): TeachingPace {
+	return (chatId ? prefs.sessionPaces[chatId] : undefined) ?? prefs.defaultPace;
+}
+
+/** The `<teaching_pace>` note at the end of the teacher's prompt (the
+ *  delivery rules P1–P4 live in src/agent/prompts/teacher/19-delivery.md). */
+export function teachingPaceNote(pace: TeachingPace): string {
+	if (pace === "question-first") {
+		return [
+			"<teaching_pace>",
+			"Pace: question first (the learner's choice for this session). The learner learns best by attempting before reading:",
+			"- Open every new step with its question, before any explanation: a `predict` question (it arrives open), framed by one sentence at most. Do not skip the prediction on a new step.",
+			"- Explain only after the attempt, aimed at what the attempt showed, in the delivery format (P1–P4); then the check, as usual.",
+			"- When the learner explicitly asks for the explanation or an example first, give it first.",
+			"</teaching_pace>",
+		].join("\n");
+	}
+	return [
+		"<teaching_pace>",
+		"Pace: concise (the learner's choice). Deliver each step in the delivery format (P1–P4): the core in a `> [!IMPORTANT]` callout, a multi-step example or derivation as `worked_example`, short prose, side reasoning in `> [!DETAILS]`, then the check.",
+		"</teaching_pace>",
+	].join("\n");
+}

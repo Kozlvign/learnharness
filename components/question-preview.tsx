@@ -98,9 +98,50 @@ const previewComponents = {
 
 /** A single inert line inside the dock's expand button. No block renderers,
  * media, links, copy buttons or streaming block splitting belong in a teaser. */
-export function QuestionPreview({ children }: { children: string }) {
+export function QuestionPreview({ children, multiline = false }: {
+	children: string;
+	/** Fork: reading flow (docs/reading-flow.md). Up to three wrapped lines
+	 *  instead of one measured line: the waiting check's invitation shows
+	 *  what the question asks, so the learner can read the lesson looking
+	 *  for it. */
+	multiline?: boolean;
+}) {
+	if (multiline) return <MultilineQuestionPreview source={children} />;
 	// A new question must be measured in full, independently of the old cutoff.
 	return <MeasuredQuestionPreview key={children} source={children} />;
+}
+
+// Fork: reading flow (docs/reading-flow.md). The same inline prefix as the
+// one-line teaser (it stops at a code block or display math), wrapped and
+// clamped to three lines by CSS: nothing to measure. Built on first use:
+// the message module (streamdownPlugins) may still be loading at import time.
+let multilinePlugins: PluginConfig | null = null;
+function multilinePluginConfig(): PluginConfig {
+	multilinePlugins ??= {
+		cjk: {
+			...streamdownPlugins.cjk!,
+			remarkPluginsAfter: [...streamdownPlugins.cjk!.remarkPluginsAfter, [remarkQuestionPreviewPrefix, { cutBeforeMath: null }]],
+		},
+		math: streamdownPlugins.math,
+	} satisfies PluginConfig;
+	return multilinePlugins;
+}
+
+function MultilineQuestionPreview({ source }: { source: string }) {
+	return (
+		<span data-question-preview data-multiline="" className="block min-w-0">
+			<Streamdown
+				mode="static"
+				plugins={multilinePluginConfig()}
+				components={previewComponents}
+				controls={false}
+				skipHtml
+				className="lh-prose line-clamp-3 min-w-0 break-words text-[length:inherit]! leading-snug! [&_.katex]:max-w-full"
+			>
+				{transformMathDelimiters(repairMathForDisplay(source))}
+			</Streamdown>
+		</span>
+	);
 }
 
 function MeasuredQuestionPreview({ source }: { source: string }) {

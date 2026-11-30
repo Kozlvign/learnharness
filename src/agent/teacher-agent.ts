@@ -26,6 +26,8 @@ import { CREATE_COURSE_TOOL } from "../core/course.ts";
 import { RENAME_SESSION_TOOL, sessionTitleContextNote } from "../core/session-title.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { WORKED_EXAMPLE_TOOL } from "../core/worked-example.ts";
+// Fork: reading flow (docs/reading-flow.md).
+import { teachingPaceContextNote } from "./reading-prefs.ts";
 import { quizInputObject, quizInputProblems, quizOptionExplanationProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
@@ -396,7 +398,16 @@ export function createTeacherAgent(
 	// Fork: Anki cards (docs/anki.md).
 	return baseAgentOptions("teacher", opts, withExtraTools(tools, opts), ctx
 		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
-		: undefined, undefined, opts.tools === undefined ? sessionNoteOf(ctx) : undefined);
+		: undefined, undefined, opts.tools === undefined ? teacherSessionNote(ctx) : undefined);
+}
+
+/** Fork (docs/reading-flow.md): the teacher's tail notes — the session's
+ *  `<teaching_pace>`, then the title note (docs/session-titles.md), which
+ *  stays last. Only a real session (a context with its chat) gets them. */
+function teacherSessionNote(ctx: TeacherToolContext | undefined): string | undefined {
+	const title = sessionNoteOf(ctx);
+	if (!ctx?.chatId || typeof ctx.chatStore?.getChat !== "function") return title;
+	return [teachingPaceContextNote(ctx.chatId), ...(title ? [title] : [])].join("\n\n---\n\n");
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared
