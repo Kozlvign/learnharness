@@ -189,6 +189,77 @@ describe("glossary interactive popover and spoiler guard", () => {
 		assert.deepEqual(lookups, [{ id: "g_fechamento", revealed: true }]);
 	});
 
+	it("marks already-mounted messages once the glossary loads asynchronously and updates when terms change", async () => {
+		host = document.createElement("div");
+		document.body.appendChild(host);
+		root = createRoot(host);
+
+		const DECOMPOSICAO: GlossaryResolvedEntry = {
+			...FECHAMENTO,
+			id: "g_decomp",
+			term: "decomposição polinomial",
+			aliases: ["decomposição decimal"],
+		};
+
+		const emptySurface = makeSurface({ entries: [] });
+		const loadedSurface = makeSurface({ entries: [FECHAMENTO] });
+		const twoTermsSurface = makeSurface({ entries: [FECHAMENTO, DECOMPOSICAO] });
+		const mutedSurface = makeSurface({ entries: [{ ...FECHAMENTO, muted: true }] });
+		const disabledSurface = makeSurface({ enabled: false, entries: [FECHAMENTO] });
+
+		const renderWith = (surface: GlossarySurfaceValue) => (
+			<InteractionLayersProvider>
+				<GlossarySurfaceContext.Provider value={surface}>
+					<div data-testid="streaming-msg">
+						<MessageResponse>{"Use o fechamento de Q e a decomposição decimal aqui."}</MessageResponse>
+					</div>
+					<div data-testid="static-msg">
+						<MessageResponse mode="static">{"Aplique o fechamento de Q e a decomposição decimal."}</MessageResponse>
+					</div>
+				</GlossarySurfaceContext.Provider>
+			</InteractionLayersProvider>
+		);
+
+		// 1. Initial mount before /api/glossary resolves: no marks yet.
+		await act(async () => {
+			root!.render(renderWith(emptySurface));
+		});
+		assert.equal(host.querySelectorAll("[data-glossary-term]").length, 0);
+
+		// 2. Glossary loads asynchronously: both streaming and static messages must mark the term.
+		await act(async () => {
+			root!.render(renderWith(loadedSurface));
+		});
+		assert.equal(host.querySelectorAll("[data-testid='streaming-msg'] [data-glossary-term='g_fechamento']").length, 1);
+		assert.equal(host.querySelectorAll("[data-testid='static-msg'] [data-glossary-term='g_fechamento']").length, 1);
+		assert.equal(host.querySelectorAll("[data-glossary-term='g_decomp']").length, 0);
+
+		// 3. Adding another term later highlights it in already-mounted messages too.
+		await act(async () => {
+			root!.render(renderWith(twoTermsSurface));
+		});
+		assert.equal(host.querySelectorAll("[data-testid='streaming-msg'] [data-glossary-term='g_decomp']").length, 1);
+		assert.equal(host.querySelectorAll("[data-testid='static-msg'] [data-glossary-term='g_decomp']").length, 1);
+
+		// 4. Muting the term removes the marks from already-mounted messages.
+		await act(async () => {
+			root!.render(renderWith(mutedSurface));
+		});
+		assert.equal(host.querySelectorAll("[data-glossary-term]").length, 0);
+
+		// 5. Unmuting restores the marks.
+		await act(async () => {
+			root!.render(renderWith(loadedSurface));
+		});
+		assert.equal(host.querySelectorAll("[data-glossary-term='g_fechamento']").length, 2);
+
+		// 6. Disabling the glossary removes the marks.
+		await act(async () => {
+			root!.render(renderWith(disabledSurface));
+		});
+		assert.equal(host.querySelectorAll("[data-glossary-term]").length, 0);
+	});
+
 	it("renders SessionGlossaryTab with search, filters, and extract action", async () => {
 		let extracted = 0;
 		const controller: GlossaryController = {
