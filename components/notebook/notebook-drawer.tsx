@@ -261,10 +261,12 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: 
 		<NotebookSketch
 			pageId={page.id}
 			strokes={page.strokes}
+			pan={page.pan}
 			prefs={prefs}
 			canUndo={snapshot.canUndo}
 			canRedo={snapshot.canRedo}
 			onPrefs={(patch) => store.setPrefs(patch)}
+			onPan={(pan) => store.setPan(pan)}
 			onCommit={(strokes) => store.commitStrokes(strokes)}
 			onUndo={() => store.undo()}
 			onRedo={() => store.redo()}

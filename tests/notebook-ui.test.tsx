@@ -95,6 +95,17 @@ describe("notebook drawer", () => {
 		assert.match(split, /data-testid="notebook-canvas"/);
 	});
 
+	it("opens the sketch where the page was left", async () => {
+		const moved = emptyNotebookDocument();
+		moved.pages[0]!.pan = { x: -880, y: 40 };
+		const html = drawer(await loadedStore({ mode: "sketch", paper: "grid" }, moved));
+		assert.match(html, /data-testid="notebook-canvas"[^>]*style="[^"]*background-position:-880px 40px/);
+		assert.match(html, /data-testid="notebook-recenter"/);
+		const origin = drawer(await loadedStore({ mode: "sketch", paper: "grid" }));
+		assert.match(origin, /background-position:0px 0px/);
+		assert.ok(!origin.includes("notebook-recenter"));
+	});
+
 	it("names pages and never translates a learner's page name", async () => {
 		const doc = emptyNotebookDocument();
 		doc.pages[0]!.title = "Limits";

@@ -3,9 +3,9 @@
  * The notebook's sketch pane (fork feature, docs/notebook.md): an endless
  * page of vector ink. Pen and highlighter follow the stylus's pressure (a
  * mouse draws the nominal width), the eraser removes whole strokes, and the
- * hand tool, the right or the middle mouse button pan the page. A stylus's
- * eraser end erases too. Ctrl+Z / Ctrl+Shift+Z (⌘ on macOS) undo and redo
- * while the sketch has focus.
+ * hand tool, the right or the middle mouse button pan the page, which opens
+ * again where it was left. A stylus's eraser end erases too. Ctrl+Z /
+ * Ctrl+Shift+Z (⌘ on macOS) undo and redo while the sketch has focus.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { EraserIcon, HandIcon, HighlighterIcon, LocateFixedIcon, PenLineIcon, Redo2Icon, Trash2Icon, Undo2Icon } from "lucide-react";
@@ -74,25 +74,32 @@ function pressureOf(e: PointerEvent<HTMLCanvasElement> | globalThis.PointerEvent
 export interface NotebookSketchProps {
 	pageId: string;
 	strokes: NotebookStroke[];
+	/** Where this page was left: the sketch opens there. */
+	pan: XY;
 	prefs: NotebookPrefs;
 	canUndo: boolean;
 	canRedo: boolean;
 	onPrefs(patch: Partial<NotebookPrefs>): void;
+	/** A finished move of the page, or Back to start. */
+	onPan(pan: XY): void;
 	onCommit(strokes: NotebookStroke[]): void;
 	onUndo(): void;
 	onRedo(): void;
 	onClear(): void;
 }
 
-export function NotebookSketch({ pageId, strokes, prefs, canUndo, canRedo, onPrefs, onCommit, onUndo, onRedo, onClear }: NotebookSketchProps) {
+export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo, canRedo, onPrefs, onPan, onCommit, onUndo, onRedo, onClear }: NotebookSketchProps) {
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const layerRef = useRef<HTMLCanvasElement | null>(null);
 	const layerValid = useRef(false);
 	const frame = useRef(0);
 	const size = useRef({ width: 0, height: 0, ratio: 1 });
-	const [pan, setPan] = useState<XY>({ x: 0, y: 0 });
+	// Moves stay local while the page is dragged; onPan saves where it ends.
+	const [pan, setPan] = useState<XY>(savedPan);
 	const panRef = useRef(pan);
+	const savedPanRef = useRef(savedPan);
+	savedPanRef.current = savedPan;
 	const strokesRef = useRef(strokes);
 	const gesture = useRef<Gesture | null>(null);
 	const [palette, setPalette] = useState<InkPalette>(() => inkPalette(false, "#1f2328"));
@@ -143,9 +150,9 @@ export function NotebookSketch({ pageId, strokes, prefs, canUndo, canRedo, onPre
 		schedule(true);
 	}, [strokes, schedule]);
 
-	// A new page starts at its origin.
+	// Each page opens where it was left (a new page, at its origin).
 	useLayoutEffect(() => {
-		panRef.current = { x: 0, y: 0 };
+		panRef.current = savedPanRef.current;
 		setPan(panRef.current);
 		schedule(true);
 	}, [pageId, schedule]);
@@ -262,6 +269,8 @@ export function NotebookSketch({ pageId, strokes, prefs, canUndo, canRedo, onPre
 			onCommit([...strokesRef.current, { ...live.stroke, points }]);
 		} else if (live.kind === "erase" && live.touched.size > 0) {
 			onCommit(strokesRef.current.filter((stroke) => !live.touched.has(stroke.id)));
+		} else if (live.kind === "pan" && (panRef.current.x !== live.origin.x || panRef.current.y !== live.origin.y)) {
+			onPan(panRef.current);
 		}
 		schedule(true);
 	};
@@ -280,6 +289,7 @@ export function NotebookSketch({ pageId, strokes, prefs, canUndo, canRedo, onPre
 	const recenter = () => {
 		panRef.current = { x: 0, y: 0 };
 		setPan(panRef.current);
+		onPan(panRef.current);
 		schedule(true);
 	};
 	const panned = Math.abs(pan.x) > 0.5 || Math.abs(pan.y) > 0.5;

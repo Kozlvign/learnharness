@@ -19,9 +19,11 @@ import {
 	emptyNotebookDocument,
 	emptyNotebookPage,
 	notebookHasContent,
+	sanitizeNotebookPan,
 	sanitizeNotebookPrefs,
 	type NotebookDocument,
 	type NotebookPage,
+	type NotebookPan,
 	type NotebookPrefs,
 	type NotebookScope,
 	type NotebookStroke,
@@ -311,6 +313,20 @@ export class NotebookStore {
 
 	clearSketch(): void {
 		if (this.snapshot.page?.strokes.length) this.commitStrokes([]);
+	}
+
+	/** Where the sketch was moved to. Saved like an edit, but no undo step,
+	 *  and the page's updatedAt stays (a position is not content). */
+	setPan(pan: NotebookPan): void {
+		const next = sanitizeNotebookPan(pan);
+		this.mutate((doc) => {
+			const index = doc.pages.findIndex((page) => page.id === doc.activePageId);
+			const page = doc.pages[index];
+			if (!page || (page.pan.x === next.x && page.pan.y === next.y)) return null;
+			const pages = doc.pages.slice();
+			pages[index] = { ...page, pan: next };
+			return { ...doc, pages };
+		});
 	}
 
 	undo(): void {
