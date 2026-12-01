@@ -71,6 +71,8 @@ export interface ChatStore {
 	saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot): void;
 	/** Persist the session plan tree (plan tools call this in execute). */
 	saveTree(id: string, tree: PlanTree): void;
+	/** Persist the session's multi-plan Atlas (also mirrors active plan's tree into record.tree). */
+	saveAtlas?(id: string, atlas: import("./contracts/atlas.ts").CourseAtlas): void;
 	/** Append one usage entry to the record's turn log (the money channel,
 	 * 2026-09): idempotent per turn id — each request carries its own, so
 	 * a turn persisted twice appends once while continuation turns (which

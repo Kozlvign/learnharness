@@ -4,6 +4,7 @@ import { serverExecute } from "../tool-execute.ts";
 import type { PlanToolResult, PlanTree } from "../../core/contracts.ts";
 import type { ChatStore } from "../../core/ports.ts";
 import { createTree, PlanTreeError } from "../../core/plan-tree.ts";
+import { AtlasError, setAtlasPlanTree } from "../../core/atlas.ts";
 import { parseMermaidPlan } from "./mermaid-plan.ts";
 import { needsSessionTitle, SESSION_TITLE_REQUIRED } from "../../core/session-title.ts";
 
@@ -58,6 +59,13 @@ const planInitInput = Type.Object({
 			"The only strict rule: ids are permanent lowercase slugs (a-z, 0-9, hyphens/underscores) — checks reference them via nodeId. " +
 			"Titles are free single-line text; `-->` means 'from = prerequisite' (chains fine); no subgraphs, styles, or classes.",
 	}),
+	planId: Type.Optional(
+		Type.String({
+			description:
+				"Optional — when this session uses a multi-plan Atlas, target plan id to crystallize or rewrite. " +
+				"Defaults to the Atlas's activePlanId. Omit in single-plan sessions.",
+		}),
+	),
 });
 
 export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> {
@@ -77,7 +85,7 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 			// Fork (docs/session-titles.md): sequential, so a rename earlier in the
 			// same batch has landed before the title gate below reads the record.
 			executionMode: "sequential",
-			execute: serverExecute("plan_init", planInitInput, async ({ mermaid }) => {
+			execute: serverExecute("plan_init", planInitInput, async ({ mermaid, planId }) => {
 				const { chatId, chatStore } = ctx;
 				const record = chatStore.getChat(chatId);
 				if (!record) return { ok: false, error: `Chat not found: ${chatId}` };
@@ -95,6 +103,27 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 					// createTree validates the structure (duplicate ids, missing
 					// edge endpoints, self-loops, cycles → PlanTreeError).
 					const next = createTree(parsed.plan.nodes, parsed.plan.edges);
+					if (record.atlas) {
+						const targetPlanId = planId?.trim() || record.atlas.activePlanId;
+						const nextAtlas = setAtlasPlanTree(record.atlas, targetPlanId, next);
+						if (typeof chatStore.saveAtlas === "function") {
+							chatStore.saveAtlas(chatId, nextAtlas);
+						} else if (targetPlanId === nextAtlas.activePlanId) {
+							chatStore.saveTree(chatId, next);
+						}
+						return {
+							text: JSON.stringify({
+								ok: true,
+								planId: targetPlanId,
+								nodeIds: next.nodes.map((n) => n.id),
+								reminder: PLAN_NODE_IDS_REMINDER,
+							}),
+							details: { ok: true, tree: next, planId: targetPlanId, atlas: nextAtlas },
+						};
+					}
+					if (planId?.trim()) {
+						return { ok: false, error: `This session has no Atlas yet — omit planId or create the Atlas with atlas_init first.` };
+					}
 					chatStore.saveTree(chatId, next);
 					// Context diet: content = the validated nodeIds + the reminder (the
 				// ids just became binding for every quiz/explain call); details =
@@ -109,7 +138,7 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 						details: { ok: true, tree: next },
 					};
 				} catch (err) {
-					if (err instanceof PlanTreeError) return { ok: false, error: err.message };
+					if (err instanceof PlanTreeError || err instanceof AtlasError) return { ok: false, error: err.message };
 					throw err;
 				}
 			}),

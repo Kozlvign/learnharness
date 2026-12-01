@@ -68,6 +68,8 @@ import {
 	type ModelSlotName,
 } from "@/src/core";
 import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
+import { AtlasBlock, AtlasFocusDivider } from "@/components/atlas-block";
+import { AtlasPopupView } from "@/components/atlas-view";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
@@ -133,7 +135,7 @@ import { AnkiQuestionCard } from "@/components/anki/anki-question-card";
 // Fork: the course's classes and proposed courses (docs/rigor.md).
 import { CourseSeedCard, CourseSeedEmptyState } from "@/components/course-cards";
 import { useLanguage } from "@/components/i18n/language-provider";
-import { formatResumeGap, type SessionResumeDetails, type CourseSeedDetails } from "@/src/core";
+import { activeAtlasPlan, formatResumeGap, type AtlasBlockData, type AtlasFocusDetails, type CourseAtlas, type SessionResumeDetails, type CourseSeedDetails } from "@/src/core";
 // Fork: side panel (docs/side-panel.md).
 import { materialElement, SidePanel, useSidePanel } from "@/components/side-panel";
 // Fork: reading flow (docs/reading-flow.md).
@@ -298,6 +300,7 @@ export function Chat({
 	chatId,
 	title,
 	initialMessages,
+	initialAtlas,
 	initialError,
 	initialPrompt,
 	initiallyInFlight,
@@ -308,6 +311,8 @@ export function Chat({
 	chatId: string;
 	title: string;
 	initialMessages: LhMessage[];
+	/** Initial multi-plan Atlas from the server-rendered record. */
+	initialAtlas?: CourseAtlas;
 	/** Memory-only settlement notice supplied on reopening. */
 	initialError?: string;
 	/** The session kind (practice sessions, owner 2026-10-04): practice
@@ -339,8 +344,8 @@ export function Chat({
 	// (core/view.ts projectView); sends are ONE explicit input event each
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
-	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
-		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
+	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, atlas, setAtlas, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
+		useChatSession({ chatId, initialMessages, initialAtlas, initialError, initiallyInFlight });
 
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
@@ -1344,14 +1349,42 @@ export function Chat({
 		};
 	}, []);
 
-	// The live plan popup (wave 4): opened by any transcript plan block, the
-	// top-bar plan chip, and the dock band's marginalia.
+	// The live plan / Atlas popup (wave 4 + multi-plan Atlas): opened by any
+	// transcript plan/atlas block, the top-bar chip, and the dock band's marginalia.
 	const [planOpen, setPlanOpen] = useState(false);
+	const [planInitialId, setPlanInitialId] = useState<string | null>(null);
+	const openPlanOverlay = useCallback((initialPlanId: string | null = null) => {
+		setPlanInitialId(initialPlanId);
+		setPlanOpen(true);
+	}, []);
+	const focusAtlasPlan = useCallback(async (planId: string) => {
+		const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/atlas`, {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ action: "focus-plan", planId }),
+		});
+		const json = (await res.json().catch(() => null)) as {
+			atlas?: CourseAtlas;
+			previousPlanId?: string;
+			previousPlanTitle?: string;
+			error?: string;
+		} | null;
+		if (!res.ok || !json?.atlas) {
+			throw new Error(json?.error ?? "Could not switch plan focus.");
+		}
+		setAtlas(json.atlas);
+		await send({
+			type: "atlas-focus",
+			planId,
+			...(json.previousPlanId ? { previousPlanId: json.previousPlanId } : {}),
+			...(json.previousPlanTitle ? { previousPlanTitle: json.previousPlanTitle } : {}),
+		});
+	}, [chatId, send, setAtlas]);
 	// Real plan presence — gates the marginalia's clickable flank. A JSX
 	// element is always truthy; gating on the node alone mounted a phantom
 	// (invisible, clickable) button in the bottom-right whenever a question
 	// was pending with no plan yet (owner report, UI round 2026-10-01).
-	const hasPlan = useMemo(() => planExists(messages), [messages]);
+	const hasPlan = useMemo(() => planExists(messages, atlas), [messages, atlas]);
 	// Fork: side panel (docs/side-panel.md): the session's materials beside
 	// the transcript, and the pinned side question's tab.
 	const materials = useMemo(() => sessionMaterials(messages, { plan: hasPlan }), [messages, hasPlan]);
@@ -1936,22 +1969,34 @@ export function Chat({
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
-					{planTree && (
-						<Hint label="Open the full plan" side="bottom">
-<button
-							type="button"
-							data-testid="plan-chip"
-							onClick={(e) => {
-								blurAfterPointerClick(e);
-								setPlanOpen(true);
-							}}
-							className="lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:border-border hover:text-foreground"
-						>
-							<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
-							Plan
-						</button>
-</Hint>
-					)}
+					{(atlas || planTree) && (() => {
+						const activePlan = atlas ? activeAtlasPlan(atlas) : undefined;
+						const activeIndex = atlas && activePlan ? atlas.plans.findIndex((p) => p.id === activePlan.id) + 1 : 0;
+						return (
+							<Hint label={atlas ? "Open course Atlas" : "Open the full plan"} side="bottom">
+								<button
+									type="button"
+									data-testid="plan-chip"
+									onClick={(e) => {
+										blurAfterPointerClick(e);
+										openPlanOverlay(null);
+									}}
+									className="lh-no-drag flex max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+								>
+									<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+									{atlas && activePlan ? (
+										<span className="truncate">
+											<span className="uppercase tracking-wide">Atlas</span>
+											{` · ${activeIndex}/${atlas.plans.length} · `}
+											<span data-lh-i18n="off">{activePlan.title}</span>
+										</span>
+									) : (
+										<span className="uppercase tracking-wide">Plan</span>
+									)}
+								</button>
+							</Hint>
+						);
+					})()}
 					{/* Fork: reading flow (docs/reading-flow.md): this session's teaching pace. */}
 					{kind !== "practice" && <TeachingPaceChip chatId={chatId} />}
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
@@ -2060,6 +2105,8 @@ export function Chat({
 											case "data-course-seed":
 												// Fork (docs/rigor.md): the proposed course's context note.
 												return <CourseSeedCard key={pi} data={part.data as CourseSeedDetails} defaultOpen={isFreshSeededCourse} />;
+											case "data-atlas-focus":
+												return <AtlasFocusDivider key={pi} data={part.data as AtlasFocusDetails} />;
 											case "data-session-resume": {
 												// Fork (docs/rigor.md, rule C3): a new class — the quiet
 												// centered line of the practice-next register.
@@ -2218,7 +2265,15 @@ export function Chat({
 															<PlanBlock
 																key={pi}
 																data={part.data as PlanBlockData}
-																onOpen={() => setPlanOpen(true)}
+																onOpen={() => openPlanOverlay(atlas ? atlas.activePlanId : null)}
+															/>
+														);
+													case "data-atlas-block":
+														return (
+															<AtlasBlock
+																key={pi}
+																data={part.data as AtlasBlockData}
+																onOpen={(planId) => openPlanOverlay(planId ?? null)}
 															/>
 														);
 													case "tool-quiz":
@@ -2377,8 +2432,8 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
-					onOpenPlan={() => setPlanOpen(true)}
+					plan={hasPlan ? <PlanMarginalia messages={messages} atlas={atlas} /> : undefined}
+					onOpenPlan={() => openPlanOverlay(atlas ? atlas.activePlanId : null)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
 					readingThinkingRevision={readingThinkingSeed.revision}
@@ -2532,7 +2587,20 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{planOpen && (atlas ? (
+					<AtlasPopupView
+						chatId={chatId}
+						atlas={atlas}
+						messages={messages}
+						busy={busy}
+						initialPlanId={planInitialId}
+						onAtlasChange={setAtlas}
+						onFocusPlan={focusAtlasPlan}
+						onClose={() => setPlanOpen(false)}
+					/>
+				) : (
+					<PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />
+				))}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{/* Fork: reading flow (docs/reading-flow.md). */}
 				<SessionReading chatId={chatId} transcript={transcriptElement} />

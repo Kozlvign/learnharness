@@ -408,6 +408,7 @@ export const ASK_PURPOSE_VALUES = {
 	detour: ["explore", "save", "skip"],
 	reading: ["read-first", "direct"],
 	course: ["create", "skip"],
+	atlas: ["accept", "customize", "single"],
 } as const;
 export type AskPurpose = keyof typeof ASK_PURPOSE_VALUES;
 export const ASK_PURPOSES = Object.keys(ASK_PURPOSE_VALUES) as AskPurpose[];
@@ -610,7 +611,8 @@ export const askInputSchema = Type.Object({
 				"Optional — set it only when this question is one of these course decisions; its options must then carry " +
 				"exactly these values (labels in the learner's language): detour = offer a detour (explore, save, skip); " +
 				"reading = offer to read a source section before the lesson (read-first, direct); course = propose a " +
-				"separate new course (create, skip).",
+				"separate new course (create, skip); atlas = propose splitting or expanding the course into multiple " +
+				"interconnected plans (accept, customize, single).",
 		}),
 	),
 });

@@ -1,0 +1,1030 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { graphlib } from "dagre-d3-es";
+import { layout as dagreLayout } from "dagre-d3-es/src/dagre/index.js";
+import { curveBasis, line } from "d3-shape";
+import {
+	AlertTriangleIcon,
+	ArrowLeftIcon,
+	BookOpenIcon,
+	ChevronRightIcon,
+	CompassIcon,
+	LayersIcon,
+	MaximizeIcon,
+	MinusIcon,
+	PlayIcon,
+	PlusIcon,
+	SparklesIcon,
+	XIcon,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+	PLAN_DEPTHS,
+	derivedNodeStatus,
+	deriveAtlasProgress,
+	derivePlanStatuses,
+	unmetPrerequisitesOf,
+	type AtlasEdge,
+	type AtlasEdgeRelation,
+	type AtlasPlan,
+	type CourseAtlas,
+	type DerivedAtlasPlanProgress,
+	type PlanDepth,
+	type PlanNodeStatus,
+} from "@/src/core";
+import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
+import { PlanDiagram, PlanLayoutProbe, usePlanLayout, type PopupMessage } from "@/components/plan-block";
+import { Hint } from "@/components/ui/hint";
+import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
+import { PLAN_DEPTH_LABEL, PLAN_KIND_LABEL, PLAN_KIND_TONE, PLAN_STATUS_LABEL } from "./atlas-block";
+
+const CARD_W = 248;
+const CARD_H = 128;
+const MACRO_PAD = 32;
+
+const RELATION_LABEL: Record<AtlasEdgeRelation, string> = {
+	requires: "Requires",
+	bridges: "Bridges",
+	enriches: "Enriches",
+	synthesizes: "Synthesizes",
+};
+
+interface MacroNodePos {
+	id: string;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+interface MacroEdgePath {
+	from: string;
+	to: string;
+	relation: AtlasEdgeRelation;
+	d: string;
+}
+
+const macroCurve = line<{ x: number; y: number }>()
+	.x((p) => p.x)
+	.y((p) => p.y)
+	.curve(curveBasis);
+
+function computeMacroLayout(
+	plans: readonly AtlasPlan[],
+	edges: readonly AtlasEdge[],
+): { width: number; height: number; nodes: Map<string, MacroNodePos>; edges: MacroEdgePath[] } {
+	const g = new graphlib.Graph();
+	g.setGraph({ rankdir: "LR", nodesep: 28, ranksep: 64, marginx: 16, marginy: 16 });
+	g.setDefaultEdgeLabel(() => ({}));
+	for (const plan of plans) {
+		g.setNode(plan.id, { width: CARD_W, height: CARD_H });
+	}
+	for (const edge of edges) {
+		g.setEdge(edge.from, edge.to);
+	}
+	dagreLayout(g, undefined);
+
+	let maxX = CARD_W;
+	let maxY = CARD_H;
+	const nodes = new Map<string, MacroNodePos>();
+	for (const plan of plans) {
+		const n = g.node(plan.id) as { x: number; y: number; width: number; height: number } | undefined;
+		if (!n) continue;
+		const x = n.x - n.width / 2;
+		const y = n.y - n.height / 2;
+		nodes.set(plan.id, { id: plan.id, x, y, w: n.width, h: n.height });
+		maxX = Math.max(maxX, x + n.width);
+		maxY = Math.max(maxY, y + n.height);
+	}
+	const outEdges: MacroEdgePath[] = [];
+	for (const edge of edges) {
+		const laid = g.edge(edge.from, edge.to) as { points?: Array<{ x: number; y: number }> } | undefined;
+		if (!laid?.points?.length) continue;
+		const d = macroCurve(laid.points) ?? "";
+		if (d) outEdges.push({ from: edge.from, to: edge.to, relation: edge.relation, d });
+		for (const pt of laid.points) {
+			maxX = Math.max(maxX, pt.x);
+			maxY = Math.max(maxY, pt.y);
+		}
+	}
+	return { width: maxX + 16, height: maxY + 16, nodes, edges: outEdges };
+}
+
+export interface AtlasPopupViewProps {
+	chatId: string;
+	atlas: CourseAtlas;
+	messages: readonly PopupMessage[];
+	busy: boolean;
+	initialPlanId?: string | null;
+	onAtlasChange: (atlas: CourseAtlas) => void;
+	onFocusPlan: (planId: string) => Promise<void>;
+	onClose: () => void;
+}
+
+export function AtlasPopupView({
+	chatId,
+	atlas,
+	messages,
+	busy,
+	initialPlanId,
+	onAtlasChange,
+	onFocusPlan,
+	onClose,
+}: AtlasPopupViewProps) {
+	const [selectedPlanId, setSelectedPlanId] = useState<string | null>(initialPlanId ?? null);
+	const [memoryOpen, setMemoryOpen] = useState(false);
+	const [savingDepth, setSavingDepth] = useState(false);
+	const [focusing, setFocusing] = useState(false);
+	const [actionError, setActionError] = useState<string | null>(null);
+
+	const progressMap = useMemo(() => deriveAtlasProgress(atlas, messages), [atlas, messages]);
+	const selectedPlan = useMemo(
+		() => (selectedPlanId ? atlas.plans.find((p) => p.id === selectedPlanId) ?? null : null),
+		[atlas.plans, selectedPlanId],
+	);
+
+	// Collect all open gaps across all plans for the Course Memory drawer.
+	const allOpenGaps = useMemo(() => {
+		const out: Array<{ gap: string; planTitle: string; planId: string }> = [];
+		const seen = new Set<string>();
+		for (const plan of atlas.plans) {
+			const p = progressMap.get(plan.id);
+			for (const g of p?.openGaps ?? []) {
+				if (seen.has(g)) continue;
+				seen.add(g);
+				out.push({ gap: g, planTitle: plan.title, planId: plan.id });
+			}
+		}
+		return out;
+	}, [atlas.plans, progressMap]);
+
+	const rootRef = useRef<HTMLDivElement>(null);
+	const layer = useInteractionLayer({
+		kind: "view",
+		enabled: true,
+		rootRef,
+		onClose: () => {
+			if (selectedPlan) {
+				setSelectedPlanId(null);
+				return "handled-without-close";
+			}
+			onClose();
+			return "closed";
+		},
+	});
+
+	const handleDepthChange = async (plan: AtlasPlan, depth: PlanDepth) => {
+		if (plan.depth === depth || savingDepth) return;
+		setActionError(null);
+		setSavingDepth(true);
+		// Optimistic update so the selector feels instantaneous.
+		const previous = atlas;
+		onAtlasChange({
+			...atlas,
+			plans: atlas.plans.map((p) => (p.id === plan.id ? { ...p, depth } : p)),
+		});
+		try {
+			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/atlas`, {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "set-depth", planId: plan.id, depth }),
+			});
+			const json = (await res.json().catch(() => null)) as { atlas?: CourseAtlas; error?: string } | null;
+			if (!res.ok || !json?.atlas) {
+				onAtlasChange(previous);
+				setActionError(json?.error ?? "Could not update plan depth.");
+				return;
+			}
+			onAtlasChange(json.atlas);
+		} catch {
+			onAtlasChange(previous);
+			setActionError("Could not update plan depth.");
+		} finally {
+			setSavingDepth(false);
+		}
+	};
+
+	const handleFocusPlan = async (planId: string) => {
+		if (busy || focusing) return;
+		setActionError(null);
+		setFocusing(true);
+		try {
+			await onFocusPlan(planId);
+			onClose();
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : "Could not switch plan focus.");
+		} finally {
+			setFocusing(false);
+		}
+	};
+
+	return (
+		<InteractionLayerOwner.Provider value={layer.id}>
+			<div
+				ref={rootRef}
+				data-testid="plan-popup"
+				className="pointer-events-auto absolute inset-0 z-40 flex flex-col bg-background/85 p-4 backdrop-blur-sm"
+				style={{ zIndex: 100 + layer.order }}
+				role="region"
+				aria-label="Course Atlas"
+				onClick={(e) => {
+					if (e.target === e.currentTarget) onClose();
+				}}
+			>
+				{/* Header & 2-level breadcrumb */}
+				<div className="mb-2 flex flex-wrap items-center gap-2">
+					<button
+						type="button"
+						onClick={() => setSelectedPlanId(null)}
+						className={cn(
+							"inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium transition-colors",
+							selectedPlan ? "text-muted-foreground hover:bg-accent hover:text-foreground" : "text-foreground",
+						)}
+					>
+						<CompassIcon className="size-4 text-primary" aria-hidden="true" />
+						<span data-lh-i18n="off">{atlas.title}</span>
+					</button>
+					<span className="rounded-full border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+						{atlas.plans.length} plans
+					</span>
+					{selectedPlan && (
+						<>
+							<ChevronRightIcon className="size-3.5 text-muted-foreground/70" aria-hidden="true" />
+							<span className="truncate text-sm font-medium text-foreground" data-lh-i18n="off">
+								{selectedPlan.title}
+							</span>
+						</>
+					)}
+
+					<div className="ml-auto flex items-center gap-1.5">
+						{selectedPlan && (
+							<button
+								type="button"
+								onClick={() => setSelectedPlanId(null)}
+								className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/70 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+							>
+								<ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+								<span>Back to Atlas</span>
+							</button>
+						)}
+						{((atlas.symbols?.length ?? 0) > 0 || allOpenGaps.length > 0) && (
+							<button
+								type="button"
+								onClick={() => setMemoryOpen((v) => !v)}
+								className={cn(
+									"inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+									memoryOpen
+										? "border-primary/60 bg-primary/10 text-foreground"
+										: "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+								)}
+							>
+								<BookOpenIcon className="size-3.5" aria-hidden="true" />
+								<span>Course memory</span>
+							</button>
+						)}
+						<Hint label="Close" binding="escape" side="left">
+							<button
+								type="button"
+								onClick={onClose}
+								aria-label="Close"
+								data-testid="plan-popup-close"
+								className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+							>
+								<XIcon className="size-4" />
+							</button>
+						</Hint>
+					</div>
+				</div>
+
+				{actionError && (
+					<div className="mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+						<AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+						<span data-lh-i18n="off">{actionError}</span>
+					</div>
+				)}
+
+				<div className="flex min-h-0 flex-1 gap-3">
+					<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+						{selectedPlan ? (
+							<MicroPlanView
+								atlas={atlas}
+								plan={selectedPlan}
+								progress={progressMap.get(selectedPlan.id)}
+								messages={messages}
+								busy={busy || focusing}
+								savingDepth={savingDepth}
+								onSelectPlan={(id) => setSelectedPlanId(id)}
+								onDepthChange={(depth) => void handleDepthChange(selectedPlan, depth)}
+								onFocusPlan={() => void handleFocusPlan(selectedPlan.id)}
+							/>
+						) : (
+							<MacroAtlasCanvas
+								atlas={atlas}
+								progressMap={progressMap}
+								onInspectPlan={(id) => setSelectedPlanId(id)}
+							/>
+						)}
+					</div>
+
+					{memoryOpen && (
+						<aside
+							data-testid="atlas-memory-drawer"
+							className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto rounded-xl border border-border/80 bg-card/90 p-3.5 text-xs"
+						>
+							<div>
+								<h3 className="mb-1.5 font-medium text-foreground">Course symbols</h3>
+								{atlas.symbols && atlas.symbols.length > 0 ? (
+									<ul className="space-y-1.5">
+										{atlas.symbols.map((sym) => (
+											<li key={sym.symbol} className="rounded-md border border-border/60 bg-background/60 px-2 py-1.5">
+												<span className="font-mono font-semibold text-foreground" data-lh-i18n="off">
+													{sym.symbol}
+												</span>
+												<span className="text-muted-foreground"> — </span>
+												<span className="text-foreground/90" data-lh-i18n="off">
+													{sym.meaning}
+												</span>
+											</li>
+										))}
+									</ul>
+								) : (
+									<p className="text-muted-foreground">No symbol conventions recorded yet.</p>
+								)}
+							</div>
+
+							<div>
+								<h3 className="mb-1.5 font-medium text-foreground">Open gaps across plans</h3>
+								{allOpenGaps.length > 0 ? (
+									<ul className="space-y-1.5">
+										{allOpenGaps.map((entry) => (
+											<li key={entry.gap}>
+												<button
+													type="button"
+													onClick={() => setSelectedPlanId(entry.planId)}
+													className="flex w-full cursor-pointer flex-col rounded-md border border-warning/35 bg-warning/5 px-2 py-1.5 text-left transition-colors hover:bg-warning/10"
+												>
+													<span className="font-mono text-[11px] font-medium text-warning" data-lh-i18n="off">
+														{entry.gap}
+													</span>
+													<span className="text-[11px] text-muted-foreground" data-lh-i18n="off">
+														{entry.planTitle}
+													</span>
+												</button>
+											</li>
+										))}
+									</ul>
+								) : (
+									<p className="text-muted-foreground">No open gaps recorded.</p>
+								)}
+							</div>
+						</aside>
+					)}
+				</div>
+			</div>
+		</InteractionLayerOwner.Provider>
+	);
+}
+
+// ─── Level 1: Macro Atlas DAG Canvas ─────────────────────────────────────────
+
+function MacroAtlasCanvas({
+	atlas,
+	progressMap,
+	onInspectPlan,
+}: {
+	atlas: CourseAtlas;
+	progressMap: ReadonlyMap<string, DerivedAtlasPlanProgress>;
+	onInspectPlan: (planId: string) => void;
+}) {
+	const layout = useMemo(() => computeMacroLayout(atlas.plans, atlas.edges), [atlas.plans, atlas.edges]);
+	const viewportRef = useRef<HTMLDivElement>(null);
+	const [size, setSize] = useState({ w: 0, h: 0 });
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, []);
+
+	const box = useMemo(
+		() => ({ w: layout.width + 2 * MACRO_PAD, h: layout.height + 2 * MACRO_PAD }),
+		[layout.width, layout.height],
+	);
+	const fitZoom = useMemo(() => fitZoomFor(box, size), [box, size]);
+	const [view, setView] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
+	const userAdjustedRef = useRef(false);
+	const atFloor = view.zoom <= fitZoom + 1e-9;
+	const [settled, setSettled] = useState(false);
+
+	useEffect(() => {
+		if (atFloor) userAdjustedRef.current = false;
+	}, [atFloor]);
+	useEffect(() => {
+		if (userAdjustedRef.current || !size.w || !size.h) return;
+		setView(fitGraphView(box, size, fitZoom));
+		const raf = requestAnimationFrame(() => setSettled(true));
+		return () => cancelAnimationFrame(raf);
+	}, [fitZoom, size, box]);
+
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el) return;
+		const onWheel = (e: WheelEvent) => {
+			e.preventDefault();
+			const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+			const factor = Math.exp(-dy * 0.0015);
+			const rect = el.getBoundingClientRect();
+			setView((v) =>
+				zoomedGraphView(v, factor, fitZoom, { x: e.clientX - rect.left, y: e.clientY - rect.top }, box, size),
+			);
+			userAdjustedRef.current = true;
+		};
+		el.addEventListener("wheel", onWheel, { passive: false });
+		return () => el.removeEventListener("wheel", onWheel);
+	}, [fitZoom, box, size]);
+
+	const [panning, setPanning] = useState(false);
+	const dragRef = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+		if (atFloor) return;
+		dragRef.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
+		setPanning(true);
+		e.currentTarget.setPointerCapture(e.pointerId);
+	};
+	const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+		const d = dragRef.current;
+		if (!d) return;
+		d.moved = true;
+		setView((v) => (v.zoom <= fitZoom + 1e-9 ? v : { ...v, x: d.x + (e.clientX - d.px), y: d.y + (e.clientY - d.py) }));
+	};
+	const endDrag = () => {
+		if (dragRef.current?.moved) userAdjustedRef.current = true;
+		dragRef.current = null;
+		setPanning(false);
+	};
+	const stepZoom = (factor: number) => {
+		userAdjustedRef.current = true;
+		setView((v) => zoomedGraphView(v, factor, fitZoom, { x: size.w / 2, y: size.h / 2 }, box, size));
+	};
+	const fitView = () => {
+		userAdjustedRef.current = false;
+		if (!size.w || !size.h) return;
+		setView(fitGraphView(box, size, fitZoom));
+	};
+
+	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
+
+	return (
+		<div className="flex min-h-0 flex-1 flex-col gap-2">
+			<p className="text-xs text-muted-foreground" data-lh-i18n="off">
+				{atlas.overview}
+			</p>
+			<div
+				ref={viewportRef}
+				data-testid="atlas-macro-canvas"
+				className={cn(
+					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border border-border/80 bg-card/30 select-none",
+					atFloor ? "cursor-default" : "cursor-grab",
+				)}
+				onPointerDown={startDrag}
+				onPointerMove={moveDrag}
+				onPointerUp={endDrag}
+				onPointerCancel={endDrag}
+			>
+				<div
+					className="absolute top-0 left-0 origin-top-left"
+					style={{
+						width: box.w,
+						height: box.h,
+						transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+						opacity: settled ? 1 : 0,
+						transition: panning || !settled ? "none" : "transform 180ms ease-out, opacity 160ms ease-out",
+					}}
+				>
+					<svg
+						width={box.w}
+						height={box.h}
+						className="pointer-events-none absolute inset-0 overflow-visible"
+					>
+						<defs>
+							<marker
+								id={`atlas-arrow-${markerId}`}
+								viewBox="0 0 10 10"
+								refX="8"
+								refY="5"
+								markerWidth="6"
+								markerHeight="6"
+								orient="auto-start-reverse"
+							>
+								<path d="M 0 1.5 L 8 5 L 0 8.5 z" className="fill-muted-foreground/60" />
+							</marker>
+						</defs>
+						<g transform={`translate(${MACRO_PAD}, ${MACRO_PAD})`}>
+							{layout.edges.map((edge) => (
+								<path
+									key={`${edge.from}->${edge.to}`}
+									d={edge.d}
+									fill="none"
+									strokeWidth={edge.relation === "requires" ? 1.75 : 1.4}
+									strokeDasharray={edge.relation === "requires" ? undefined : "5 4"}
+									markerEnd={`url(#atlas-arrow-${markerId})`}
+									className={cn(
+										edge.relation === "requires"
+											? "stroke-muted-foreground/55"
+											: edge.relation === "bridges"
+												? "stroke-warning/70"
+												: edge.relation === "synthesizes"
+													? "stroke-success/70"
+													: "stroke-primary/60",
+									)}
+								/>
+							))}
+						</g>
+					</svg>
+
+					{atlas.plans.map((plan) => {
+						const pos = layout.nodes.get(plan.id);
+						if (!pos) return null;
+						const progress = progressMap.get(plan.id);
+						const isActive = plan.id === atlas.activePlanId;
+						return (
+							<button
+								key={plan.id}
+								type="button"
+								data-testid={`atlas-plan-card-${plan.id}`}
+								onClick={() => onInspectPlan(plan.id)}
+								style={{
+									left: pos.x + MACRO_PAD,
+									top: pos.y + MACRO_PAD,
+									width: pos.w,
+									height: pos.h,
+								}}
+								className={cn(
+									"absolute flex cursor-pointer flex-col justify-between rounded-xl border p-3 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md",
+									isActive
+										? "border-primary bg-card ring-2 ring-primary/25"
+										: plan.status === "consolidated"
+											? "border-success/45 bg-card/90"
+											: "border-border/80 bg-card/90 hover:border-border",
+								)}
+							>
+								<div className="flex items-center gap-1.5">
+									<span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-medium", PLAN_KIND_TONE[plan.kind])}>
+										{PLAN_KIND_LABEL[plan.kind]}
+									</span>
+									<span className="rounded border border-border/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+										{PLAN_DEPTH_LABEL[plan.depth]}
+									</span>
+									<span className="ml-auto text-[10px] font-medium text-muted-foreground">
+										{isActive ? "Active" : PLAN_STATUS_LABEL[plan.status]}
+									</span>
+								</div>
+
+								<div className="min-w-0">
+									<div className="truncate text-xs font-semibold text-foreground" data-lh-i18n="off">
+										{plan.title}
+									</div>
+									<p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground" data-lh-i18n="off">
+										{plan.goal}
+									</p>
+								</div>
+
+								<div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+									{progress?.crystallized ? (
+										<span>
+											{progress.visitedNodes}/{progress.totalNodes} nodes
+											{progress.highestRung ? ` · rung ${progress.highestRung}` : ""}
+										</span>
+									) : (
+										<span className="inline-flex items-center gap-1 text-primary/90">
+											<SparklesIcon className="size-2.5" aria-hidden="true" />
+											<span>Seed blueprint</span>
+										</span>
+									)}
+									{progress && progress.openGaps.length > 0 && (
+										<span className="ml-auto rounded bg-warning/15 px-1.5 py-0.5 text-warning">
+											{progress.openGaps.length} gap{progress.openGaps.length > 1 ? "s" : ""}
+										</span>
+									)}
+								</div>
+							</button>
+						);
+					})}
+				</div>
+
+				{/* Footer legend + zoom controls */}
+				<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
+					<div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground/75">
+						<span>Click any plan to inspect</span>
+						<span className="hidden sm:inline">·</span>
+						<span className="hidden sm:inline">Solid: {RELATION_LABEL.requires}</span>
+						<span className="hidden sm:inline">Dashed: {RELATION_LABEL.bridges} / {RELATION_LABEL.enriches} / {RELATION_LABEL.synthesizes}</span>
+					</div>
+					<div className="flex gap-1">
+						<Hint label="Zoom out" side="bottom">
+							<button
+								type="button"
+								aria-label="Zoom out"
+								onClick={() => stepZoom(1 / 1.25)}
+								className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+							>
+								<MinusIcon className="size-3.5" />
+							</button>
+						</Hint>
+						<Hint label="Fit plan to screen" side="bottom">
+							<button
+								type="button"
+								aria-label="Fit plan to screen"
+								onClick={fitView}
+								data-testid="plan-popup-fit"
+								className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+							>
+								<MaximizeIcon className="size-3.5" />
+							</button>
+						</Hint>
+						<Hint label="Zoom in" side="bottom">
+							<button
+								type="button"
+								aria-label="Zoom in"
+								onClick={() => stepZoom(1.25)}
+								className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+							>
+								<PlusIcon className="size-3.5" />
+							</button>
+						</Hint>
+					</div>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+// ─── Level 2: Micro Plan Manifesto + Interactive Diagram / Seed Blueprint ───
+
+function MicroPlanView({
+	atlas,
+	plan,
+	progress,
+	messages,
+	busy,
+	savingDepth,
+	onSelectPlan,
+	onDepthChange,
+	onFocusPlan,
+}: {
+	atlas: CourseAtlas;
+	plan: AtlasPlan;
+	progress?: DerivedAtlasPlanProgress;
+	messages: readonly PopupMessage[];
+	busy: boolean;
+	savingDepth: boolean;
+	onSelectPlan: (planId: string) => void;
+	onDepthChange: (depth: PlanDepth) => void;
+	onFocusPlan: () => void;
+}) {
+	const isActive = plan.id === atlas.activePlanId;
+	const isSeed = !(plan.tree && plan.tree.nodes.length > 0);
+	const unmet = useMemo(() => unmetPrerequisitesOf(atlas, plan.id), [atlas, plan.id]);
+
+	const incoming = useMemo(
+		() => atlas.edges.filter((e) => e.to === plan.id).map((e) => ({ edge: e, plan: atlas.plans.find((p) => p.id === e.from) })).filter((x) => x.plan),
+		[atlas.edges, atlas.plans, plan.id],
+	);
+	const outgoing = useMemo(
+		() => atlas.edges.filter((e) => e.from === plan.id).map((e) => ({ edge: e, plan: atlas.plans.find((p) => p.id === e.to) })).filter((x) => x.plan),
+		[atlas.edges, atlas.plans, plan.id],
+	);
+
+	const tree = plan.tree ?? null;
+	const statuses = useMemo(
+		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
+		[tree, messages],
+	);
+	const statusOf = (id: string): PlanNodeStatus => (statuses ? derivedNodeStatus(statuses, id) : "upcoming");
+	const layoutHook = usePlanLayout(tree);
+
+	const viewportRef = useRef<HTMLDivElement>(null);
+	const [size, setSize] = useState({ w: 0, h: 0 });
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [isSeed]);
+
+	const POPUP_PAD = 18;
+	const box = useMemo(
+		() => (tree ? { w: layoutHook.layout.width + 2 * POPUP_PAD, h: layoutHook.layout.height + 2 * POPUP_PAD } : { w: 0, h: 0 }),
+		[tree, layoutHook.layout],
+	);
+	const fitZoom = useMemo(() => fitZoomFor(box, size), [box, size]);
+	const [view, setView] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
+	const userAdjustedRef = useRef(false);
+	const atFloor = view.zoom <= fitZoom + 1e-9;
+	const [settled, setSettled] = useState(false);
+
+	useEffect(() => {
+		userAdjustedRef.current = false;
+		setSettled(false);
+	}, [plan.id]);
+	useEffect(() => {
+		if (atFloor) userAdjustedRef.current = false;
+	}, [atFloor]);
+	useEffect(() => {
+		if (userAdjustedRef.current || !size.w || !size.h || !tree) return;
+		setView(fitGraphView(box, size, fitZoom));
+		const raf = requestAnimationFrame(() => setSettled(true));
+		return () => cancelAnimationFrame(raf);
+	}, [fitZoom, size, box, tree]);
+
+	useEffect(() => {
+		const el = viewportRef.current;
+		if (!el || !tree) return;
+		const onWheel = (e: WheelEvent) => {
+			e.preventDefault();
+			const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+			const factor = Math.exp(-dy * 0.0015);
+			const rect = el.getBoundingClientRect();
+			setView((v) =>
+				zoomedGraphView(v, factor, fitZoom, { x: e.clientX - rect.left, y: e.clientY - rect.top }, box, size),
+			);
+			userAdjustedRef.current = true;
+		};
+		el.addEventListener("wheel", onWheel, { passive: false });
+		return () => el.removeEventListener("wheel", onWheel);
+	}, [fitZoom, box, size, tree]);
+
+	const [panning, setPanning] = useState(false);
+	const dragRef = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0 || (e.target as HTMLElement).closest("button") || atFloor) return;
+		dragRef.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
+		setPanning(true);
+		e.currentTarget.setPointerCapture(e.pointerId);
+	};
+	const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+		const d = dragRef.current;
+		if (!d) return;
+		d.moved = true;
+		setView((v) => (v.zoom <= fitZoom + 1e-9 ? v : { ...v, x: d.x + (e.clientX - d.px), y: d.y + (e.clientY - d.py) }));
+	};
+	const endDrag = () => {
+		if (dragRef.current?.moved) userAdjustedRef.current = true;
+		dragRef.current = null;
+		setPanning(false);
+	};
+	const stepZoom = (factor: number) => {
+		userAdjustedRef.current = true;
+		setView((v) => zoomedGraphView(v, factor, fitZoom, { x: size.w / 2, y: size.h / 2 }, box, size));
+	};
+	const fitView = () => {
+		userAdjustedRef.current = false;
+		if (!size.w || !size.h) return;
+		setView(fitGraphView(box, size, fitZoom));
+	};
+
+	const markerId = useId().replace(/[^a-zA-Z0-9-]/g, "");
+
+	return (
+		<div className="flex min-h-0 flex-1 flex-col gap-2.5">
+			{/* Manifesto & direct controls bar */}
+			<div className="rounded-xl border border-border/80 bg-card/85 p-3 text-xs">
+				<div className="flex flex-wrap items-start gap-3">
+					<div className="min-w-0 flex-1 space-y-1">
+						<div className="flex flex-wrap items-center gap-1.5">
+							<span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-medium", PLAN_KIND_TONE[plan.kind])}>
+								{PLAN_KIND_LABEL[plan.kind]}
+							</span>
+							<span className="rounded border border-border/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+								{isActive ? "Active" : PLAN_STATUS_LABEL[plan.status]}
+							</span>
+							{progress?.crystallized && (
+								<span className="text-[11px] text-muted-foreground">
+									{progress.visitedNodes}/{progress.totalNodes} nodes
+									{progress.highestRung ? ` · max rung ${progress.highestRung}` : ""}
+								</span>
+							)}
+						</div>
+						<p className="text-xs leading-relaxed text-foreground" data-lh-i18n="off">
+							{plan.goal}
+						</p>
+						{plan.lens && (
+							<p className="text-[11px] text-muted-foreground">
+								<span>Lens: </span>
+								<span data-lh-i18n="off">{plan.lens}</span>
+							</p>
+						)}
+						{plan.sources && plan.sources.length > 0 && (
+							<p className="text-[11px] text-muted-foreground">
+								<span>Sources: </span>
+								<span data-lh-i18n="off">{plan.sources.join(" · ")}</span>
+							</p>
+						)}
+					</div>
+
+					{/* Direct actions: depth selector + Study this plan button */}
+					<div className="flex shrink-0 flex-col items-end gap-2">
+						<div className="flex items-center gap-1 rounded-lg border border-border/70 bg-background/70 p-0.5">
+							{PLAN_DEPTHS.map((d) => (
+								<button
+									key={d}
+									type="button"
+									disabled={savingDepth}
+									data-testid={`atlas-depth-${d}`}
+									onClick={() => onDepthChange(d)}
+									className={cn(
+										"cursor-pointer rounded-md px-2 py-1 text-[11px] transition-colors",
+										plan.depth === d
+											? "bg-primary text-primary-foreground font-medium"
+											: "text-muted-foreground hover:bg-accent hover:text-foreground",
+									)}
+								>
+									{PLAN_DEPTH_LABEL[d]}
+								</button>
+							))}
+						</div>
+
+						{(!isActive || isSeed) && (
+							<button
+								type="button"
+								disabled={busy}
+								data-testid="atlas-focus-plan-button"
+								onClick={onFocusPlan}
+								className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+							>
+								<PlayIcon className="size-3.5" aria-hidden="true" />
+								<span>{isSeed ? "Crystallize & start" : "Study this plan"}</span>
+							</button>
+						)}
+					</div>
+				</div>
+
+				{/* Neighbor boundary chips + non-linear notice + handover */}
+				{(incoming.length > 0 || outgoing.length > 0 || unmet.length > 0 || plan.handover) && (
+					<div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-[11px]">
+						{incoming.map(({ edge, plan: dep }) => (
+							<button
+								key={`in-${edge.from}`}
+								type="button"
+								onClick={() => onSelectPlan(dep!.id)}
+								className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+							>
+								<span>From:</span>
+								<span className="font-medium text-foreground/85" data-lh-i18n="off">{dep!.title}</span>
+							</button>
+						))}
+						{outgoing.map(({ edge, plan: next }) => (
+							<button
+								key={`out-${edge.to}`}
+								type="button"
+								onClick={() => onSelectPlan(next!.id)}
+								className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+							>
+								<span>Unlocks:</span>
+								<span className="font-medium text-foreground/85" data-lh-i18n="off">{next!.title}</span>
+							</button>
+						))}
+						{unmet.length > 0 && !isActive && (
+							<span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-warning">
+								<AlertTriangleIcon className="size-3" aria-hidden="true" />
+								<span>Non-linear jump: tutor will check boundary premises</span>
+							</span>
+						)}
+					</div>
+				)}
+
+				{plan.handover && (
+					<div className="mt-2 rounded-lg border border-border/60 bg-background/50 p-2 text-[11px] text-muted-foreground">
+						<div className="font-medium text-foreground/85">Recorded handover</div>
+						{plan.handover.solid.length > 0 && (
+							<div className="mt-0.5">
+								<span className="font-medium">Solid: </span>
+								<span data-lh-i18n="off">{plan.handover.solid.join("; ")}</span>
+							</div>
+						)}
+						{plan.handover.fragileGaps.length > 0 && (
+							<div className="mt-0.5">
+								<span className="font-medium">Fragile: </span>
+								<span data-lh-i18n="off">{plan.handover.fragileGaps.join(", ")}</span>
+							</div>
+						)}
+						{plan.handover.clicks.length > 0 && (
+							<div className="mt-0.5">
+								<span className="font-medium">Clicks: </span>
+								<span data-lh-i18n="off">{plan.handover.clicks.join("; ")}</span>
+							</div>
+						)}
+					</div>
+				)}
+			</div>
+
+			{/* Micro DAG canvas OR calm Seed Blueprint view */}
+			{tree && tree.nodes.length > 0 ? (
+				<div
+					ref={viewportRef}
+					data-testid="atlas-micro-canvas"
+					className={cn(
+						"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border border-border/80 select-none",
+						atFloor ? "cursor-default" : "cursor-grab",
+					)}
+					onPointerDown={startDrag}
+					onPointerMove={moveDrag}
+					onPointerUp={endDrag}
+					onPointerCancel={endDrag}
+				>
+					<div
+						className="absolute top-0 left-0 origin-top-left"
+						style={{
+							transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+							opacity: settled ? 1 : 0,
+							transition: panning || !settled ? "none" : "transform 180ms ease-out, opacity 160ms ease-out",
+						}}
+					>
+						<PlanDiagram
+							layout={layoutHook.layout}
+							nodes={tree.nodes}
+							edges={tree.edges}
+							statusOf={statusOf}
+							glowId={statuses?.current ?? null}
+							markerId={markerId}
+							pad={POPUP_PAD}
+							naturalSize
+						/>
+					</div>
+					<PlanLayoutProbe probe={layoutHook.probe} />
+					<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
+						<span className="text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
+						<div className="flex gap-1">
+							<Hint label="Zoom out" side="bottom">
+								<button
+									type="button"
+									aria-label="Zoom out"
+									onClick={() => stepZoom(1 / 1.25)}
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<MinusIcon className="size-3.5" />
+								</button>
+							</Hint>
+							<Hint label="Fit plan to screen" side="bottom">
+								<button
+									type="button"
+									aria-label="Fit plan to screen"
+									onClick={fitView}
+									data-testid="plan-popup-fit"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<MaximizeIcon className="size-3.5" />
+								</button>
+							</Hint>
+							<Hint label="Zoom in" side="bottom">
+								<button
+									type="button"
+									aria-label="Zoom in"
+									onClick={() => stepZoom(1.25)}
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<PlusIcon className="size-3.5" />
+								</button>
+							</Hint>
+						</div>
+					</div>
+				</div>
+			) : (
+				<div
+					data-testid="atlas-seed-blueprint"
+					className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-card/30 p-6 text-center"
+				>
+					<div className="flex size-10 items-center justify-center rounded-full border border-primary/30 bg-primary/10 text-primary">
+						<LayersIcon className="size-5" aria-hidden="true" />
+					</div>
+					<div className="max-w-md space-y-1">
+						<h4 className="text-sm font-medium text-foreground">Seed blueprint</h4>
+						<p className="text-xs leading-relaxed text-muted-foreground">
+							This plan stays flexible until you reach it. When you start it, the tutor will tailor its dependency map using everything learned in earlier plans.
+						</p>
+					</div>
+					{(plan.prerequisites?.length || plan.closingCriteria) && (
+						<div className="mt-1 max-w-md space-y-1 text-left text-xs text-muted-foreground">
+							{plan.prerequisites && plan.prerequisites.length > 0 && (
+								<div>
+									<span className="font-medium text-foreground/85">Entry boundaries: </span>
+									<span data-lh-i18n="off">{plan.prerequisites.join("; ")}</span>
+								</div>
+							)}
+							{plan.closingCriteria && (
+								<div>
+									<span className="font-medium text-foreground/85">Closing criteria: </span>
+									<span data-lh-i18n="off">{plan.closingCriteria}</span>
+								</div>
+							)}
+						</div>
+					)}
+				</div>
+			)}
+		</div>
+	);
+}

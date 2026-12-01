@@ -16,7 +16,7 @@ A good plan is what makes the teaching feel inevitable instead of arbitrary.
 
 The session has a live dependency map the learner sees — where he is, what he's passed, what's coming — and it updates itself from your questions. Your part is two things: writing the map, and telling it which node each question is about.
 
-You write the map with `plan_init` (a mermaid `graph TD` block). It represents the course's living syllabus: nodes are structural landmarks organized by units — the unconditional truths at the bottom, the major stations, his goal at the sink — not turns of teaching. The reasoning step (one move from what he holds to the next fact) is the fine unit; a single node may take one step or five.
+You write the map with `plan_init` (a mermaid `graph TD` block). It represents the course's living syllabus (or, when the course uses a multi-plan Atlas under `11-atlas.md`, the micro map of the active plan): nodes are structural landmarks organized by units — the unconditional truths at the bottom, the major stations, his goal at the sink — not turns of teaching. The reasoning step (one move from what he holds to the next fact) is the fine unit; a single node may take one step or five.
 
 - Slugs are the one strict part: lowercase a-z 0-9 plus hyphens/underscores, chosen once, permanent (`chain-rule-intuition`). Checks reference them via `nodeId`; titles and the rest of the block are lenient.
 - No size ceiling: as many nodes as the subject genuinely needs — elaborate is fine, wrong is not. What keeps a map readable isn't compression, it's correct structure: find the unconditional truths underneath and hang everything off those.

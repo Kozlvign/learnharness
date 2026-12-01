@@ -40,6 +40,7 @@ import {
 	isSideQuestionMarker,
 	danglingQuestionOf,
 	newAnswerResult,
+	newAtlasFocusMessage,
 	newNextMessage,
 	newProblemDismissedMarker,
 	newThinkingMessage,
@@ -54,6 +55,8 @@ import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
 import { isPluginQuestionJson, type JsonValue, type PluginQuestionOccurrence } from "./plugin-questions.ts";
 import { preparePluginProblemSubmissionImages, type PluginProblemSubmissionImages } from "./plugin-submissions.ts";
 import { MAX_IMAGES_PER_MESSAGE, parseImageList } from "./attachments.ts";
+import type { CourseAtlas } from "./contracts/atlas.ts";
+import { getAtlasPlan, unmetPrerequisitesOf } from "./atlas.ts";
 
 export type PluginQuestionAnswerInput = { type: "plugin-question-answer"; questionId: string; occurrence: PluginQuestionOccurrence; answer: JsonValue; thinking?: string; readingThinking?: string; images?: PluginSubmissionImages };
 export type PluginProblemSubmissionInput = { type: "plugin-problem-submission"; problemId: string; occurrence: PluginSubmissionOccurrence; submission: JsonValue; thinking?: string; images?: PluginProblemSubmissionImages };
@@ -80,7 +83,9 @@ export type ChatInput =
 	 *  explicit go-ahead during the between-problems pause — the Next
 	 *  chip or Enter on an empty composer. Practice sessions only, and
 	 *  only with nothing active (mid-problem input rides the dock). */
-	| { type: "next" };
+	| { type: "next" }
+	/** Fork (docs/atlas.md): learner switched focus to a specific Atlas plan from the UI. */
+	| { type: "atlas-focus"; planId: string; previousPlanId?: string; previousPlanTitle?: string };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -315,6 +320,19 @@ export function parseChatInput(input: unknown): ChatInput {
 		}
 		case "next":
 			return { type: "next" };
+		case "atlas-focus": {
+			if (typeof i.planId !== "string" || i.planId.trim().length === 0) {
+				throw new ChatInputError("atlas-focus input requires a non-empty planId");
+			}
+			const previousPlanId = typeof i.previousPlanId === "string" && i.previousPlanId.trim() ? i.previousPlanId.trim() : undefined;
+			const previousPlanTitle = typeof i.previousPlanTitle === "string" && i.previousPlanTitle.trim() ? i.previousPlanTitle.trim() : undefined;
+			return {
+				type: "atlas-focus",
+				planId: i.planId.trim(),
+				...(previousPlanId ? { previousPlanId } : {}),
+				...(previousPlanTitle ? { previousPlanTitle } : {}),
+			};
+		}
 		default:
 			throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	}
@@ -330,7 +348,7 @@ export function parseChatInput(input: unknown): ChatInput {
  * double-answering.
  */
 export function inputAppends(
-	record: { messages: LhMessage[]; kind?: string },
+	record: { messages: LhMessage[]; kind?: string; atlas?: CourseAtlas },
 	input: ChatInput,
 ): LhMessage[] {
 	assertPluginQuestionInputAllowed(record.messages, input);
@@ -389,6 +407,26 @@ export function inputAppends(
 			}
 			return [...dismissalConclusion(record), newNextMessage()];
 		}
+		case "atlas-focus": {
+			const atlas = record.atlas;
+			if (!atlas) throw new ChatInputError("atlas-focus input requires an Atlas on this session");
+			const plan = getAtlasPlan(atlas, input.planId);
+			if (!plan) throw new ChatInputError(`Unknown Atlas plan: ${input.planId}`);
+			const resume = sessionResumeFor(record, Date.now());
+			return [
+				...dismissalConclusion(record),
+				...(resume ? [resume] : []),
+				newAtlasFocusMessage({
+					planId: plan.id,
+					planTitle: plan.title,
+					previousPlanId: input.previousPlanId,
+					previousPlanTitle: input.previousPlanTitle,
+					isSeed: !(plan.tree && plan.tree.nodes.length > 0),
+					depth: plan.depth,
+					unmetPrerequisites: unmetPrerequisitesOf(atlas, plan.id),
+				}),
+			];
+		}
 	}
 }
 
@@ -443,7 +481,7 @@ export function questionRecoveryAppends(
 export function failedResponseAtEnd(messages: readonly LhMessage[]): Extract<LhMessage, { role: "assistant" }> | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i]!;
-		if (m.role === "custom" && (m.customType === "plan-block" || m.customType === "compaction" || isSideQuestionMarker(m))) continue;
+		if (m.role === "custom" && (m.customType === "plan-block" || m.customType === "atlas-block" || m.customType === "compaction" || isSideQuestionMarker(m))) continue;
 		return m.role === "assistant" && m.stopReason === "error" ? m : undefined;
 	}
 	return undefined;
@@ -487,7 +525,7 @@ function failedTail(messages: readonly LhMessage[]): { ids: Set<string>; before:
 	for (; i >= 0; i--) {
 		const m = messages[i]!;
 		if (m.role === "assistant" && m.stopReason === "error") ids.add(m.id);
-		else if (!(m.role === "custom" && (m.customType === "plan-block" || isSideQuestionMarker(m)))) break;
+		else if (!(m.role === "custom" && (m.customType === "plan-block" || m.customType === "atlas-block" || isSideQuestionMarker(m)))) break;
 	}
 	return { ids, before: messages[i] };
 }

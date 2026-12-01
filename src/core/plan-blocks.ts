@@ -15,10 +15,11 @@
  * machinery stays retired: position derives live from the transcript.
  */
 
-import type { PlanBlockData, PlanTree } from "./contracts.ts";
+import type { AtlasBlockData, CourseAtlas, PlanBlockData, PlanTree } from "./contracts.ts";
 import { derivePlanStatusesLh } from "./contracts.ts";
+import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasBlockSnapshot } from "./atlas.ts";
 import type { LhMessage } from "./native-messages.ts";
-import { newPlanBlockMessage } from "./native-messages.ts";
+import { newAtlasBlockMessage, newPlanBlockMessage } from "./native-messages.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 
 /** The message part the chat renderer consumes (TeacherUIDataParts key
@@ -92,4 +93,50 @@ export function planBlocksFor(
 	}
 	if (!last) return [];
 	return [newPlanBlockMessage(last.toolCallId, snapshot(tree, transcript))];
+}
+
+/** The record's atlas-block markers, keyed by the atlas tool call they present. */
+export function emittedAtlasBlockCalls(messages: readonly LhMessage[]): Set<string> {
+	const out = new Set<string>();
+	for (const m of messages) {
+		if ((m as { role?: string }).role !== "custom") continue;
+		const marker = m as { customType?: string; details?: { atlasCallId?: unknown } };
+		if (marker.customType === "atlas-block" && typeof marker.details?.atlasCallId === "string") {
+			out.add(marker.details.atlasCallId);
+		}
+	}
+	return out;
+}
+
+const ATLAS_BLOCK_MUTATIONS = new Set(["add_plan", "split_plan", "merge_plans"]);
+
+/** Emit ONE frozen atlas-block marker per turn when atlas_init or a structural
+ *  atlas_mutate (add_plan / split_plan / merge_plans) succeeded. */
+export function atlasBlocksFor(
+	record: readonly LhMessage[],
+	newMessages: readonly LhMessage[],
+	atlas: CourseAtlas | null | undefined,
+): LhMessage[] {
+	if (!atlas || atlas.plans.length === 0) return [];
+	const emitted = emittedAtlasBlockCalls(record);
+	let last: { toolCallId: string; kind: "created" | "updated"; changeSummary?: string } | null = null;
+	for (const m of newMessages) {
+		if ((m as { role?: string }).role !== "toolResult") continue;
+		const result = m as ToolResultMessage & { id: string };
+		if (result.toolName !== ATLAS_INIT_TOOL && result.toolName !== ATLAS_MUTATE_TOOL) continue;
+		const details = result.details as { ok?: unknown; action?: unknown; changeSummary?: unknown } | undefined;
+		if (details?.ok !== true) continue;
+		if (result.toolName === ATLAS_MUTATE_TOOL && (typeof details.action !== "string" || !ATLAS_BLOCK_MUTATIONS.has(details.action))) {
+			continue;
+		}
+		if (emitted.has(result.toolCallId)) continue;
+		last = {
+			toolCallId: result.toolCallId,
+			kind: result.toolName === ATLAS_INIT_TOOL ? "created" : "updated",
+			changeSummary: typeof details.changeSummary === "string" ? details.changeSummary : undefined,
+		};
+	}
+	if (!last) return [];
+	const block: AtlasBlockData = atlasBlockSnapshot(atlas, last.kind, last.changeSummary);
+	return [newAtlasBlockMessage(last.toolCallId, block)];
 }

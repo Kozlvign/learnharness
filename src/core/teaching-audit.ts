@@ -22,6 +22,8 @@ import {
 } from "./native-messages.ts";
 import { ASK_PURPOSES, normalizeOptions, normalizeQuizType, resolveCorrect, TEACH_INTENTS } from "./question-core.ts";
 import { CREATE_COURSE_TOOL } from "./course.ts";
+import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasNodeIndex, deriveAtlasProgressLh } from "./atlas.ts";
+import type { CourseAtlas } from "./contracts/atlas.ts";
 import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
@@ -34,6 +36,7 @@ export interface AuditRecord {
 	createdAt?: string;
 	updatedAt?: string;
 	kind?: string;
+	atlas?: CourseAtlas;
 	messages: readonly LhMessage[];
 }
 
@@ -106,6 +109,29 @@ export interface AuditVisual {
 	anchored: "yes" | "no" | "pending";
 }
 
+export interface AuditAtlasPlanRow {
+	id: string;
+	title: string;
+	kind: string;
+	depth: string;
+	status: string;
+	crystallized: boolean;
+	visitedNodes: number;
+	totalNodes: number;
+	highestRung: number | null;
+	openGaps: string[];
+	hasHandover: boolean;
+}
+
+export interface AuditAtlasSummary {
+	title: string;
+	activePlanId: string;
+	plans: AuditAtlasPlanRow[];
+	symbolCount: number;
+	crossPlanReviews: number;
+	mutations: Array<{ index: number; tool: string; action: string; ok: boolean }>;
+}
+
 export interface AuditReport {
 	id: string;
 	title: string;
@@ -121,6 +147,7 @@ export interface AuditReport {
 	ankiCards: Record<string, number>;
 	coursesCreated: { index: number; title: string; ok: boolean }[];
 	visuals: AuditVisual[];
+	atlas?: AuditAtlasSummary;
 	/** Share of teach questions carrying an intent tag (0–1). */
 	tagCoverage: number;
 }
@@ -157,7 +184,7 @@ function turnHasProseOutsideMermaid(
 		const msg = messages[j]!;
 		if (msg.role === "user") break;
 		if (msg.role === "custom") {
-			if (msg.customType === "plan-block" || msg.customType === "question-nudge") continue;
+			if (msg.customType === "plan-block" || msg.customType === "atlas-block" || msg.customType === "question-nudge") continue;
 			break;
 		}
 		if (msg.role === "toolResult") {
@@ -333,6 +360,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 	const nodeTitles: Record<string, string> = {};
 	const ankiCards: Record<string, number> = {};
 	const coursesCreated: AuditReport["coursesCreated"] = [];
+	const atlasMutations: Array<{ index: number; tool: string; action: string; ok: boolean }> = [];
 	const visuals: AuditVisual[] = [];
 	let previousPlan: Set<string> | null = null;
 	let teachStart = Number.POSITIVE_INFINITY;
@@ -403,6 +431,18 @@ export function auditChat(record: AuditRecord): AuditReport {
 			}
 			if (block.name === CREATE_COURSE_TOOL && result) {
 				coursesCreated.push({ index, title: str(rawArgs.title) ?? "?", ok: !result.message.isError });
+			}
+			if ((block.name === ATLAS_INIT_TOOL || block.name === ATLAS_MUTATE_TOOL) && result) {
+				const action = block.name === ATLAS_INIT_TOOL ? "init" : (str(rawArgs.action) ?? "?");
+				const ok = !result.message.isError && (result.message.details as { ok?: unknown } | null)?.ok === true;
+				atlasMutations.push({ index, tool: block.name, action, ok });
+				if (!ok && (action === "init" || action === "add_plan" || action === "split_plan")) {
+					flags.push({
+						rule: "A2",
+						index,
+						message: `Chamada ${block.name} (${action}) recusada — conferir consentimento com purpose="atlas" na transcrição.`,
+					});
+				}
 			}
 			if (!QUESTION_TOOL_NAMES.has(block.name)) continue;
 			// A rejected tool invocation never posed a question to the learner.
@@ -551,7 +591,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 				const spoken = userFacingTextOf(am.content, failedOutputs).join(" ").replace(/\s+/g, " ").trim();
 				if (spoken) turnChunks.unshift(spoken);
 				for (const block of am.content) {
-					if (block.type === "toolCall" && block.name === "plan_init") {
+					if (block.type === "toolCall" && (block.name === "plan_init" || block.name === ATLAS_INIT_TOOL)) {
 						const res = results.get(block.id);
 						if (res && !res.message.isError) calledPlanInit = true;
 					}
@@ -589,6 +629,57 @@ export function auditChat(record: AuditRecord): AuditReport {
 		}
 	}
 
+	// A6 / A7 — multi-plan Atlas summary and boundary handover audit.
+	let atlasSummary: AuditAtlasSummary | undefined;
+	if (record.atlas) {
+		const progress = deriveAtlasProgressLh(record.atlas, messages);
+		const nodeOwner = atlasNodeIndex(record.atlas);
+		const reviewedPlanIds = new Set<string>();
+		let crossPlanReviews = 0;
+		for (const q of questions) {
+			if (q.phase !== "teach" || !q.nodeId) continue;
+			if (q.intent !== "review" && q.intent !== "exam") continue;
+			const owner = nodeOwner.get(q.nodeId);
+			if (owner) {
+				if (reviewedPlanIds.size > 0 && !reviewedPlanIds.has(owner)) crossPlanReviews++;
+				reviewedPlanIds.add(owner);
+			}
+		}
+		const lastIdx = Math.max(0, messages.length - 1);
+		const plans: AuditAtlasPlanRow[] = record.atlas.plans.map((p) => {
+			const pr = progress.get(p.id);
+			const hasHandover = Boolean(p.handover);
+			if (p.status === "consolidated" && !hasHandover) {
+				flags.push({
+					rule: "A6",
+					index: lastIdx,
+					message: `Plano "${p.title}" (${p.id}) marcado como consolidado sem balanço de fronteira (record_handover).`,
+				});
+			}
+			return {
+				id: p.id,
+				title: p.title,
+				kind: p.kind,
+				depth: p.depth,
+				status: p.status,
+				crystallized: pr?.crystallized ?? false,
+				visitedNodes: pr?.visitedNodes ?? 0,
+				totalNodes: pr?.totalNodes ?? 0,
+				highestRung: pr?.highestRung ?? null,
+				openGaps: pr?.openGaps ?? [],
+				hasHandover,
+			};
+		});
+		atlasSummary = {
+			title: record.atlas.title,
+			activePlanId: record.atlas.activePlanId,
+			plans,
+			symbolCount: record.atlas.symbols?.length ?? 0,
+			crossPlanReviews,
+			mutations: atlasMutations,
+		};
+	}
+
 	return {
 		id: record.id,
 		title: record.title,
@@ -604,6 +695,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 		ankiCards,
 		coursesCreated,
 		visuals,
+		...(atlasSummary ? { atlas: atlasSummary } : {}),
 		tagCoverage,
 	};
 }
@@ -929,6 +1021,29 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 	if (report.planChanges.length === 0) L.push("Nenhum plano.");
 	L.push("");
 
+	const atlasProposals = report.questions.filter((q) => q.purpose === "atlas");
+	if (report.atlas || atlasProposals.length > 0) {
+		L.push("## Atlas e múltiplos planos (A1–A7)", "");
+		L.push(`- Propostas de Atlas (\`purpose="atlas"\`): ${atlasProposals.length}${atlasProposals.length ? ` · respostas: ${atlasProposals.map((q) => q.answerValue ?? (q.answered ? "outra" : "sem resposta")).join(", ")}` : ""}`);
+		if (report.atlas) {
+			L.push(`- Atlas: **${report.atlas.title}** · plano ativo: \`${report.atlas.activePlanId}\` · símbolos (E9): ${report.atlas.symbolCount} · revisões/exames cruzando planos (A7): ${report.atlas.crossPlanReviews}`);
+			L.push("", row(["Plano", "Tipo", "Profundidade", "Estado", "Nós", "Degrau máx.", "Lacunas abertas", "Handover"]), row(["---", "---", "---", "---", "---", "---", "---", "---"]));
+			for (const p of report.atlas.plans) {
+				L.push(row([
+					`${p.title} (\`${p.id}\`)`,
+					p.kind,
+					p.depth,
+					p.status,
+					p.crystallized ? `${p.visitedNodes}/${p.totalNodes}` : "semente",
+					p.highestRung ?? "—",
+					p.openGaps.join(", ") || "—",
+					p.hasHandover ? "sim" : "não",
+				]));
+			}
+		}
+		L.push("");
+	}
+
 	if (options.transcript) L.push("## Transcrição", "", renderTranscript(record));
 	return L.join("\n");
 }
@@ -945,7 +1060,7 @@ export function renderTranscript(record: AuditRecord): string {
 			const content = typeof m.content === "string" ? m.content : m.content.map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join(" ");
 			L.push(`### [${i}] Aluno · ${when(m.timestamp)}`, "", content, "");
 		} else if (m.role === "custom") {
-			if (m.customType === "plan-block") return;
+			if (m.customType === "plan-block" || m.customType === "atlas-block") return;
 			L.push(`> [${i}] ${m.customType} · ${when(m.timestamp)}: ${clip(m.content.replace(/\s+/g, " "), 600)}`, "");
 		} else if (m.role === "assistant") {
 			const a = m as Assistant;
@@ -1004,6 +1119,10 @@ export function renderTranscript(record: AuditRecord): string {
 						if (typeof d.readingThinking === "string" && d.readingThinking.trim()) body.push(`  - Lendo: ${d.readingThinking.trim()}`);
 					}
 					body.push("");
+				} else if (block.name === ATLAS_INIT_TOOL || block.name === ATLAS_MUTATE_TOOL) {
+					const args = block.arguments && typeof block.arguments === "object" ? (block.arguments as Record<string, unknown>) : {};
+					const action = block.name === ATLAS_INIT_TOOL ? "init" : String(args.action ?? "mutate");
+					body.push(`*(${block.name}: ${action})*`, "");
 				} else if (block.name !== "plan_init") {
 					const args = (block.arguments ?? {}) as Record<string, unknown>;
 					body.push(`*(${block.name}: ${clip(JSON.stringify(args), 300)})*`, "");

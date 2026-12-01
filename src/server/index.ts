@@ -111,3 +111,5 @@ export {
 	glossarySettingsResponse,
 	glossaryViewResponse,
 } from "./glossary/http.ts";
+// Fork: multi-plan Atlas (docs/atlas.md).
+export { patchChatAtlas, type AtlasPatchResult } from "./atlas.ts";

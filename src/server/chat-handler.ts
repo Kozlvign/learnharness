@@ -79,6 +79,7 @@ import type {CallUsage} from "../core/contracts.ts";
 // Fork: Anki cards (docs/anki.md).
 import { ankiTutorTools } from "./anki/tutor-tools.ts";
 import { courseTutorTools } from "./courses.ts";
+import { atlasContextNote } from "../core/atlas-context.ts";
 // Fork: living glossary (docs/glossary.md).
 import { glossaryLookupUpdates, glossaryTutorTools } from "./glossary/tutor.ts";
 
@@ -365,7 +366,8 @@ export async function handleChatInput(
 	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
 	const contextWindow = catalogContextLimits().get(modelIdForCompaction);
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
-	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" ? "practice" : "teacher").length / 4);
+	const atlasTailChars = record.kind === "practice" ? 0 : (atlasContextNote(record)?.length ?? 0);
+	const systemPromptTokens = Math.ceil((composeInstructions(record.kind === "practice" ? "practice" : "teacher").length + atlasTailChars) / 4);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
 	const fitsSideContext = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
@@ -958,7 +960,10 @@ export async function handleChatInput(
 								fresh.compaction?.thresholdTokens,
 								catalogContextLimits().get(kickModelId),
 							),
-							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length / 4),
+							systemPromptTokens: Math.ceil(
+								(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length +
+									(freshRecord.kind === "practice" ? 0 : (atlasContextNote(freshRecord)?.length ?? 0))) / 4,
+							),
 						};
 					}, chatId);
 			},

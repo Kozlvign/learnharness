@@ -41,6 +41,8 @@
 > And a **reading flow** for when long explanations get skipped: the tutor writes the core first with the details collapsed and examples step by step, at a concise or question-first pace per session; the waiting check shows what it asks; block focus mode (**Ctrl+Shift+O**), read aloud, display math on the left and a Focused reading preset. **Settings → Reading**. See [docs/reading-flow.md](docs/reading-flow.md).
 >
 > And a **living glossary**: key terms (including inline LaTeX) are softly underlined across tutor prose, worked examples, side-chat and study sheets with hover/click intuition cards, spoiler-guarded reveals in Practice/Probing, quiet lookup signals to the tutor, a **Glossary** tab in the side panel, a global glossary beside the graph, and 1-click Anki export. See [docs/glossary.md](docs/glossary.md).
+>
+> And a **multi-plan Atlas**: for a whole book or broad subject, the tutor can propose dividing the course into multiple interconnected, polymorphic plans (`spine`, `bridge`, `lens`, `satellite`, `synthesis`) inside the same chat, with just-in-time seed crystallization, per-plan depth controls, compaction-proof course memory (symbols, open gaps, handovers), and a two-level Atlas ↔ Plan viewer. See [docs/atlas.md](docs/atlas.md).
 
 LearnHarness uses AI agents to plan and teach lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
 

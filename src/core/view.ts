@@ -42,6 +42,7 @@ import { QUESTION_TOOLS } from "./pending.ts";
 import { isAttachedImage } from "./attachments.ts";
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
+import type { AtlasBlockData } from "./contracts/atlas.ts";
 
 /** One projected transcript part consumed by host renderers and phase/input
  * scanners. type selects the part vocabulary; common fields are optional
@@ -132,6 +133,21 @@ function lastSuccessfulPlanInit(parts: LhViewPart[]): number {
 	let idx = -1;
 	parts.forEach((p, i) => {
 		if (p.type !== "tool-plan_init") return;
+		const ok = (p.output as { ok?: unknown } | undefined)?.ok;
+		if (ok === true) idx = i;
+	});
+	return idx;
+}
+
+/** Does this assistant group carry a successful atlas_init / atlas_mutate (splice target)? */
+function lastSuccessfulAtlasCall(parts: LhViewPart[], targetCallId?: string): number {
+	let idx = -1;
+	parts.forEach((p, i) => {
+		if (p.type !== "tool-atlas_init" && p.type !== "tool-atlas_mutate") return;
+		if (targetCallId && p.toolCallId === targetCallId) {
+			idx = i;
+			return;
+		}
 		const ok = (p.output as { ok?: unknown } | undefined)?.ok;
 		if (ok === true) idx = i;
 	});
@@ -557,6 +573,25 @@ function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[]): void {
 			if (idx === -1) return;
 			const { block } = marker.details as { planCallId: string; block: PlanBlockData };
 			group.parts.splice(idx + 1, 0, { type: "data-plan-block", id: marker.id, data: block });
+			return;
+		}
+		case "atlas-block": {
+			// Splice into the preceding assistant group right after the atlas tool call.
+			const group = out[out.length - 1];
+			if (!group || group.role !== "assistant") return;
+			const { atlasCallId, block } = marker.details as { atlasCallId?: string; block: AtlasBlockData };
+			const idx = lastSuccessfulAtlasCall(group.parts, atlasCallId);
+			if (idx === -1) return;
+			group.parts.splice(idx + 1, 0, { type: "data-atlas-block", id: marker.id, data: block });
+			return;
+		}
+		case "atlas-focus": {
+			// Quiet transition divider when the learner switches focus in the Atlas UI.
+			out.push({
+				id: marker.id,
+				role: "user",
+				parts: [{ type: "data-atlas-focus", id: `af_${marker.id}`, data: marker.details }],
+			});
 			return;
 		}
 	}
