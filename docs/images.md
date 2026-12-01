@@ -29,6 +29,12 @@ The tutor gets each answer's images after the answer, under the labels upstream 
 
 These fields take no images while a plugin's question or problem is open: plugin submissions follow their own contract. A plugin such as Drawing Pad keeps adding its inline images as before.
 
+## In side conversations
+
+The side conversation's field takes images too: its image button, or a paste with Ctrl+V into the field. A paste or drop elsewhere on the page still goes to the message box or the open question. A side question can be images alone. The notebook's **Ask for a hint** attaches its sketch this way ([notebook](notebook.md#asking-for-a-hint)).
+
+The side helper sees these images, through the same `withAttachedImages` as every model call; a model that can't see images gets the usual note instead. The learner's bubble shows them, and they stay in the side conversation's record. The tutor is only told that the learner attached an image to the side question; their bytes never reach the tutor's context.
+
 ## Size and cost
 
 Before uploading, each image is scaled down to at most 1568 pixels on its longest side and about 1.15 megapixels. Claude reduces larger images to about that size anyway, so the scaling only saves upload time and tokens: an image at that size costs about 1,500 tokens. Small PNG, JPEG and WebP images are sent unchanged. Larger screenshots stay PNG while that keeps them small, and photos become JPEG.
@@ -66,4 +72,6 @@ The question and practice fields add (small, marked "Fork"):
 - `components/question-dock.tsx`, `components/practice-dock.tsx`, `components/reading-thinking.tsx` and `components/chat.tsx`: the trays, their claim on pastes and drops, the sends, drafts and dismissal. The reading field's tray lives in `DockOverlay`, which knows when the check is still closed, and `ChatView` reads it through a ref.
 - `components/thinking-block.tsx`, `components/submitted-images.tsx`, `components/answered-card.tsx` and `components/practice-cards.tsx`: the cards.
 
-`tests/images.test.tsx` covers the input events, the record and view, the model calls, the routes, the cleanup and the composer. `tests/answer-images.test.tsx` covers the question and practice fields.
+The side conversations add (small, marked "Fork"): `src/core/side-chat.ts` (the ask's `attachments`, the helper's turns, the note for the tutor), `src/core/contracts/chat.ts` (`SideChatMessage.attachments`), `src/server/side-chat.ts` (saving them, and counting each at the compaction estimate's image allowance against the context window), `src/agent/side-chat.ts` (the helper's user turns), and `components/side-thread.tsx` and `components/use-side-thread.ts` (the field, the bubble, the ask). The cleanup already counts them: they live in the chat file.
+
+`tests/images.test.tsx` covers the input events, the record and view, the model calls, the routes, the cleanup and the composer. `tests/answer-images.test.tsx` covers the question and practice fields. `tests/side-chat.test.ts` and `tests/progressive-hints.test.tsx` cover the side conversations' images.

@@ -31,7 +31,7 @@ export function readingPrefsFile(): string {
 }
 
 function copy(prefs: ReadingPrefs): ReadingPrefs {
-	return { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts } };
+	return { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts }, stuckNudge: { ...prefs.stuckNudge } };
 }
 
 /** The current preferences. The file is re-read only when it changes on disk;

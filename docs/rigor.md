@@ -29,10 +29,10 @@ The doctrine lives in the teacher's prompt fragments (`src/agent/prompts/teacher
 | E3 | After a confident success the next question on that idea climbs a rung; never the same template twice in a row. | Six limits of the form (x²−a²)/(x−a) taught one shape, not limits. |
 | E4 | Contrast cases and non-examples (the limit fails to exist, one-sided limits differ, f(a) differs from the limit). | An idea is held when its boundary is. |
 | E5 | Compress what is already held: a rung-4 success skips the small steps it implies. | Seven easy distributivity questions in a row wasted time. |
-| E6 | An idea counts as held only after a rung-3+ success with reasoning. | A confident multiple-choice pick at rung 1–2 is weak evidence. |
+| E6 | An idea counts as held only after a rung-3+ success with reasoning. Checks at rung 2+ carry two progressive `hints` (the rule in words, then the same move on other numbers), never the answer; a success after opened hints is assisted progress, consolidated with one more variant. | A confident multiple-choice pick at rung 1–2 is weak evidence. A learner who stalls needs one push, not fifteen minutes in front of the question. |
 | E7 | A challenge (rung 4–6) before leaving each plan node. | The exam-level problem is the real check. |
 | E8 | Gentle only in repair; then climb again at once with a new, harder variant. | Repair is the one place for small steps. |
-| E9 | One meaning per symbol for the whole course. | "b" meant three things in one hour, and the learner's confusion came straight from it. |
+| E9 | One meaning per symbol and one main name per concept for the whole course; a second name for a concept is tied to the first where it appears ("X, also called Y"). Compaction keeps the term map beside the notation table. | "b" meant three things in one hour, and the learner's confusion came straight from it. "Decimal decomposition" and "polynomial form" in one turn, unexplained, read as two techniques. |
 | E10 | Multiple choice to discriminate, free response to produce; reasoning asked for on high-rung choices. | Producing an answer is stronger evidence than picking one. |
 
 ### L: gaps (`24-gaps.md`)
@@ -82,7 +82,7 @@ Composed by every conversation agent (`teacher`, `prober`, `practice`, and `side
 |---|---|---|
 | V1 | Every visual (`visual`, `demo`, `show_image`, learner-attached image, or inline `mermaid`) is anchored in words before or alongside it: name what each element, axis, color, mark, or control represents and the order to inspect it ("look first at X, then Y"). | An unanchored visual forces unguided visuospatial decoding instead of conceptual reasoning. |
 | V2 | Keep anchoring dry and proportional (`10-voice.md`), with no ceremonial headings: direct prose for simple visuals (1–2 elements), and a short numbered sequence for 3+ elements, controls, or stages. | Clear orientation without padding or robotic templates. |
-| V3 | Decompose abstract or non-verbal problems (spatial, geometric, graphical, or structural) into explicit verbal-conceptual steps (invariants, definitions, causal relations, boundary behavior). | Leverages abstract verbal reasoning rather than relying on raw visual intuition. |
+| V3 | Decompose abstract or non-verbal problems (spatial, geometric, graphical, symbolic, or structural, such as positional notation or algebraic generalization) into explicit verbal-conceptual steps (invariants, definitions, causal relations, boundary behavior). Before moving from a concrete case to a general literal form, state the general rule in words; after a `worked_example`, the prose does it before a check that generalizes the example (`20-teaching.md`). | Leverages abstract verbal reasoning rather than relying on raw visual intuition or silent symbol-shuffling. |
 | V4 | Avoid unguided visual picking ("which figure matches…?" with no explicit criteria); when the subject requires reading a graph or spatial layout, anchor its elements first and translate visual traits into explicit conceptual criteria. | Checks conceptual understanding instead of unguided pattern matching. |
 
 ### P: delivery (`19-delivery.md`, [reading flow](reading-flow.md))
@@ -112,6 +112,10 @@ The other fragments changed little: `10-planning.md` says the minimal tree is th
 | `source` | e.g. `Stewart 2.2 #31, p. 128` | on questions taken from the learner's material |
 
 `intent` is required directly in the teacher's `quiz` and `explain` JSON Schemas (`teachQuizInputObject` / `teachExplainInputObject`), while display schemas and bare test registries keep it optional so old records stay valid. The teach tools' boundary (`teachTagProblems`) enforces the cross-field rules (`rung` on checks, `challenge` as `check` at rung 4–6, `repair` as `check` with a lowercase `gap` slug), and the model retries on any violation. The learner never sees these tags.
+
+### Progressive hints
+
+`quiz` and `explain` also take optional `hints`: up to three short markdown strings, least revealing first (`TEACH_HINTS_MAX`; the prober's tools have none). The learner sees none up front. A quiet **Hint (0/2)** button under the question opens them one at a time, in the question dock and in the notebook's question strip, which share one count per question ([notebook](notebook.md)). The answer records how many were opened (`hintsRevealed` of `hintsTotal`, only when at least one was), the model reads both, the side helper is told, and the answered card shows *1 hint used*. `questionHints` reads a call's hints leniently: old records carry none, and empty entries are dropped. The answer event refuses counts out of range.
 
 ### Purposes on `ask_user_question`
 
@@ -165,7 +169,7 @@ A chat id is looked up in `<data>/chats/<id>.json`, where `<data>` is `--data`, 
 | Alertas por regra | all | every flag, with its message index |
 | Aulas | C3 | each class's start, the gap before it, whether a marker recorded it, its questions, the intents it opened with |
 | Acerto por degrau | E1 | first-try success on multiple-choice checks and predictions, by rung and by class |
-| Formato e raciocínio | E10 | multiple choice vs free response, written reasoning, confident successes |
+| Formato e raciocínio | E10, E6 | multiple choice vs free response, written reasoning, confident successes, questions with hints and the answers given after opening one |
 | Intenções | E2–E8 | count per intent |
 | Lacunas | L1, L3, L4 | per gap slug: the class it appeared in, misses, repairs, questions, and whether it was re-checked in a later class |
 | Partes do plano | E7, L5 | per node: questions, the highest rung answered right, challenge, exercises, exams |
@@ -174,9 +178,9 @@ A chat id is looked up in `<data>/chats/<id>.json`, where `<data>` is `--data`, 
 | Anki | K1 | the tutor's cards by reason |
 | Ancoragem visual | V1–V4 | delivered demos, figures, annotated images, `show_image` calls, and inline Mermaid blocks, plus whether accompanying prose was present |
 | Mudanças do plano | C2 | each `plan_init`, nodes added and removed |
-| Transcrição | — | the tutor's prose, each question with its tags, options and committed answer, and the learner's answers and reasoning |
+| Transcrição | — | the tutor's prose, each question with its tags, options, committed answer and hints, and the learner's answers, reasoning and hints opened |
 
-Flags raised automatically: C3 (a class that did not open with review), C7 (a teaching turn that ended without a question; pre-teaching plan presentation/revision is excluded, and a closing balance after "I'm stopping" is a legitimate exception), E3 (no climb after a confident success within the same class), E7 (a node left without a challenge), E8 (a missed check not followed by repair), L4 (a repaired gap never re-checked in a later class once a later class exists), V1 (a delivered demo, figure, annotated image, `show_image`, or inline Mermaid diagram with no accompanying anchoring prose), P2 (a teaching turn with a numbered list of three or more items, two of them with math, and no `worked_example` card), P3 (a teaching turn whose visible prose, without `[!DETAILS]` blocks, code and diagrams, passes 1800 characters).
+Flags raised automatically: C3 (a class that did not open with review), C7 (a teaching turn that ended without a question; pre-teaching plan presentation/revision is excluded, and a closing balance after "I'm stopping" is a legitimate exception), E3 (no climb after a confident success within the same class), E7 (a node left without a challenge), E8 (a missed check not followed by repair), L4 (a repaired gap never re-checked in a later class once a later class exists), V1 (a delivered demo, figure, annotated image, `show_image`, or inline Mermaid diagram with no accompanying anchoring prose), P1 (a teaching turn that shows a `worked_example` or poses a new step's check (`intent: step`, `type: check`) or a repair, with no `> [!IMPORTANT]` callout; predictions, climbs, reviews, challenges, exams and exercises are exempt), P2 (a teaching turn with a numbered list of three or more items, two of them with math, and no `worked_example` card), P3 (a teaching turn whose visible prose, without `[!DETAILS]` blocks, code and diagrams, passes 1800 characters).
 
 Flags are review leads, not verdicts on teaching quality. C7 needs transcript review to distinguish a stall from an authorized closing balance. E3 compares recorded rungs (except at the ceiling of 6); it cannot determine whether two problems use the same template. V1 checks only whether prose accompanied the visual; whether the orientation actually guided the eye in order and decomposed non-verbal reasoning (V1–V4) is checked in the transcript. The tutor supplies the tags, so their semantic accuracy also needs review. Free-response grading lives in the tutor's prose: an answer alone never counts as a successful delayed gap verification. The transcript preserves the questions' details, committed answers and explanations for that review. Rejected question calls are shown in the transcript but excluded from question metrics.
 
@@ -196,4 +200,5 @@ Chats from before the tags still get everything that does not depend on them. Cl
 | `src/core/anki/*`, `src/agent/tools/anki-card.ts`, `src/server/anki/tutor.ts`, `components/anki/*` | Concept cards |
 | `src/agent/prompts/teacher/19-delivery.md`, `src/core/reading-prefs.ts`, `src/agent/reading-prefs.ts` | Delivery doctrine (`P1–P4`) and the session's pace note ([reading flow](reading-flow.md)) |
 | `src/core/teaching-audit.ts`, `scripts/audit-session.ts` | The audit |
-| `tests/rigor.test.ts`, `tests/reading-flow.test.ts` | Tests for all of the above |
+| `components/question-hints.tsx`, `components/question-dock.tsx`, `components/answered-card.tsx` | Progressive hints on screen |
+| `tests/rigor.test.ts`, `tests/reading-flow.test.ts`, `tests/progressive-hints.test.tsx` | Tests for all of the above |

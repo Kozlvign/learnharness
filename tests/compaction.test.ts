@@ -351,6 +351,8 @@ describe("serializeForSummary + buildCompactionPrompt", () => {
 		assert.ok(prompt.includes("- [done] A (a1)"));
 		assert.match(prompt, /permanent gap slug/i);
 		assert.match(prompt, /notation table/i);
+		// Fork (docs/rigor.md, E9): one main name per concept survives compaction.
+		assert.match(prompt, /term map \(each concept's main name and any synonym a source uses for it\)/i);
 		assert.match(prompt, /reading preference/i);
 		assert.match(prompt, /detours skipped/i);
 		assert.match(prompt, /central concepts already have Anki cards/i);

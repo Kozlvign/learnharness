@@ -28,7 +28,7 @@
  * turn rides one composition.
  */
 
-import type { AnswerAttachments, QuestionAnswerData } from "./question-core.ts";
+import { TEACH_HINTS_MAX, type AnswerAttachments, type QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
@@ -188,6 +188,19 @@ function parsedAnswerAttachments(value: unknown): AnswerAttachments | undefined 
 	return Object.keys(out).length ? out : undefined;
 }
 
+/** Fork: the progressive hints an answer says were opened (docs/rigor.md):
+ *  both counts small non-negative integers, revealed within total. Zero
+ *  opened means the fields are dropped. */
+function parsedHintCounts(answer: { hintsRevealed?: unknown; hintsTotal?: unknown }): { hintsRevealed: number; hintsTotal: number } | undefined {
+	const { hintsRevealed: revealed, hintsTotal: total } = answer;
+	if (revealed === undefined && total === undefined) return undefined;
+	const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= TEACH_HINTS_MAX;
+	if (!count(revealed) || !count(total) || (revealed as number) > (total as number)) {
+		throw new ChatInputError(`answer hint counts must be integers with 0 ≤ hintsRevealed ≤ hintsTotal ≤ ${TEACH_HINTS_MAX}`);
+	}
+	return (revealed as number) > 0 ? { hintsRevealed: revealed as number, hintsTotal: total as number } : undefined;
+}
+
 /** The native appends a dismissal makes (pure — same orphan discipline
  *  as answers: the call must be a DANGLING question call, or — the
  *  practice variant — the ACTIVE problem). */
@@ -293,8 +306,10 @@ export function parseChatInput(input: unknown): ChatInput {
 			const occurrence = parseOptionalOccurrence(i.occurrence, images);
 			// Fork: the learner's attached images, by name (docs/images.md).
 			const attachments = parsedAnswerAttachments(answer.attachments);
-			const { images: _images, attachments: _attachments, ...fields } = answer;
-			return { type: "answer", toolCallId: i.toolCallId, answer: { ...fields, ...(images ? { images } : {}), ...(attachments ? { attachments } : {}) }, ...(occurrence ? { occurrence } : {}) };
+			// Fork: progressive hints opened before answering (docs/rigor.md).
+			const hints = parsedHintCounts(answer);
+			const { images: _images, attachments: _attachments, hintsRevealed: _revealed, hintsTotal: _total, ...fields } = answer;
+			return { type: "answer", toolCallId: i.toolCallId, answer: { ...fields, ...(images ? { images } : {}), ...(attachments ? { attachments } : {}), ...(hints ?? {}) }, ...(occurrence ? { occurrence } : {}) };
 		}
 		case "continue":
 			return { type: "continue" };

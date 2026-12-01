@@ -20,7 +20,7 @@ import {
 	userFacingTextOf,
 	type LhMessage,
 } from "./native-messages.ts";
-import { ASK_PURPOSES, normalizeOptions, normalizeQuizType, resolveCorrect, TEACH_INTENTS } from "./question-core.ts";
+import { ASK_PURPOSES, normalizeOptions, normalizeQuizType, questionHints, resolveCorrect, TEACH_INTENTS } from "./question-core.ts";
 import { CREATE_COURSE_TOOL } from "./course.ts";
 import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasNodeIndex, deriveAtlasProgressLh } from "./atlas.ts";
 import type { CourseAtlas } from "./contracts/atlas.ts";
@@ -67,6 +67,10 @@ export interface AuditQuestion {
 	answerValue?: string;
 	answerText?: string;
 	dismissed?: boolean;
+	/** Progressive hints the call carried (fork, docs/rigor.md); absent when none. */
+	hintsTotal?: number;
+	/** How many of them the learner opened before answering; absent when none. */
+	hintsRevealed?: number;
 }
 
 export interface AuditClass {
@@ -481,6 +485,10 @@ export function auditChat(record: AuditRecord): AuditReport {
 				answerText: text ?? (answers.length ? answers.map((x) => String(x.label ?? "")).join(" | ") : undefined),
 				dismissed: details?.dismissed === true,
 			};
+			const hintsTotal = questionHints(args).length;
+			if (hintsTotal > 0) q.hintsTotal = hintsTotal;
+			const hintsRevealed = num(details?.hintsRevealed);
+			if (hintsRevealed) q.hintsRevealed = hintsRevealed;
 			questions.push(q);
 			const cls = classes[q.classIndex];
 			if (cls) {
@@ -603,11 +611,15 @@ export function auditChat(record: AuditRecord): AuditReport {
 		flags.push({ rule: "C7", index, message: `Turno de ensino terminou sem pergunta: “${clip(text, 140)}”. Conferir na transcrição: um balanço após o aluno pedir para parar é uma exceção legítima.` });
 	});
 
-	// P2/P3 — delivery (fork, docs/reading-flow.md; teacher/19-delivery.md):
-	// a worked solution written as a numbered list in prose instead of a
-	// worked_example card; a teaching turn whose visible prose runs past the
-	// concise budget. Review leads: the transcript decides.
+	// P1/P2/P3 — delivery (fork, docs/reading-flow.md; teacher/19-delivery.md):
+	// a new step's or a repair's teaching without its core in a
+	// `> [!IMPORTANT]` callout; a worked solution written as a numbered list
+	// in prose instead of a worked_example card; a teaching turn whose visible
+	// prose runs past the concise budget. Review leads: the transcript decides.
 	for (const turn of teachingTurns(messages, teachStart, failedOutputs, results)) {
+		if (teachesNewCore(turn) && !hasImportantCallout(turn.text)) {
+			flags.push({ rule: "P1", index: turn.index, message: `Turno que ensina um passo novo ou um reparo sem o núcleo num callout > [!IMPORTANT]: “${clip(turn.text.replace(/\s+/g, " "), 100)}”.` });
+		}
 		if (!turn.workedExample) {
 			const steps = longestMathList(turn.text);
 			if (steps >= 3) flags.push({ rule: "P2", index: turn.index, message: `Lista numerada de ${steps} passos com matemática escrita em prosa, sem worked_example; conferir na transcrição se era um exemplo ou uma prova resolvidos.` });
@@ -700,25 +712,34 @@ export function auditChat(record: AuditRecord): AuditReport {
 	};
 }
 
-// ─── Delivery (P2, P3) ───────────────────────────────────────────────────────
+// ─── Delivery (P1, P2, P3) ───────────────────────────────────────────────────
 
 /** P3: visible prose per teaching turn, in characters, before it reads as a wall. */
 export const DELIVERY_PROSE_BUDGET = 1800;
 
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1[ \t]*(?=\n|$)|(?![\s\S]))/gm;
 
+/** One teaching turn: its prose, whether a worked_example card was shown in
+ *  it, and the role tags of the teach questions it posed. */
+interface TeachingTurn {
+	index: number;
+	text: string;
+	workedExample: boolean;
+	questions: { intent?: string; type: "predict" | "check" }[];
+}
+
 /** The tutor's teaching turns after the probe: the prose between two learner
- *  inputs, and whether a worked_example card was shown in it. */
+ *  inputs, whether a worked_example card was shown in it, and its questions. */
 function teachingTurns(
 	messages: readonly LhMessage[],
 	teachStart: number,
 	failedOutputs: ReadonlySet<string>,
 	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
-): { index: number; text: string; workedExample: boolean }[] {
-	const turns: { index: number; text: string; workedExample: boolean }[] = [];
-	let current: { index: number; chunks: string[]; workedExample: boolean } | null = null;
+): TeachingTurn[] {
+	const turns: TeachingTurn[] = [];
+	let current: { index: number; chunks: string[]; workedExample: boolean; questions: TeachingTurn["questions"] } | null = null;
 	const close = () => {
-		if (current && current.chunks.length) turns.push({ index: current.index, text: current.chunks.join("\n\n"), workedExample: current.workedExample });
+		if (current && current.chunks.length) turns.push({ index: current.index, text: current.chunks.join("\n\n"), workedExample: current.workedExample, questions: current.questions });
 		current = null;
 	};
 	messages.forEach((m, index) => {
@@ -726,15 +747,35 @@ function teachingTurns(
 		if (isLearnerInput(m)) { close(); return; }
 		if (m.role !== "assistant") return;
 		const a = m as Assistant;
-		current ??= { index, chunks: [], workedExample: false };
+		current ??= { index, chunks: [], workedExample: false, questions: [] };
 		const text = userFacingTextOf(a.content, failedOutputs).join("\n");
 		if (text.trim()) current.chunks.push(text);
 		for (const block of a.content) {
-			if (block.type === "toolCall" && block.name === WORKED_EXAMPLE_TOOL && results.get(block.id)?.message.isError === false) current.workedExample = true;
+			if (block.type !== "toolCall") continue;
+			const result = results.get(block.id);
+			if (block.name === WORKED_EXAMPLE_TOOL && result?.message.isError === false) current.workedExample = true;
+			// A rejected call never posed its question (an unanswered one did).
+			if ((block.name === "quiz" || block.name === "explain") && result?.message.isError !== true) {
+				const args = healedQuestionArgs(block.arguments);
+				current.questions.push({ intent: str(args.intent), type: normalizeQuizType(args.type) ?? "check" });
+			}
 		}
 	});
 	close();
 	return turns;
+}
+
+/** P1: the turn teaches a new step's core or repairs one — it shows a
+ *  worked example, or poses a new step's check or a repair. Predictions,
+ *  climbs, reviews, challenges, exams and exercises test what was already
+ *  taught and carry no new core. */
+function teachesNewCore(turn: TeachingTurn): boolean {
+	return turn.workedExample || turn.questions.some((q) => (q.intent === "step" && q.type === "check") || q.intent === "repair");
+}
+
+/** P1: a `> [!IMPORTANT]` callout anywhere in the turn's prose. */
+export function hasImportantCallout(text: string): boolean {
+	return /^\s{0,3}>\s?\[!important\]/im.test(text);
 }
 
 /** P2: the longest numbered list (outside code) with math in at least two of
@@ -930,6 +971,10 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 	L.push(`- …nas de degrau 3 ou mais: ${noTags ? "sem dado" : pct(highMc.filter((q) => q.reasoning).length, highMc.length)}`);
 	const confident = choiceChecks.filter((q) => q.correct && (q.confidence ?? 0) >= CONFIDENT).length;
 	L.push(`- Acertos com confiança ≥ ${CONFIDENT}%: ${pct(confident, choiceChecks.length)}`);
+	// Fork: progressive hints (docs/rigor.md, E6).
+	const hinted = teach.filter((q) => q.hintsTotal);
+	const helped = answeredTeach.filter((q) => q.hintsRevealed);
+	L.push(`- Perguntas com dicas progressivas: ${hinted.length} · respondidas depois de abrir dica: ${helped.length}${helped.length ? ` (${helped.map((q) => `msg ${q.index}: ${q.hintsRevealed}/${q.hintsTotal ?? "?"}${q.correct === true ? ", certa" : q.correct === false ? ", errada" : ""}`).join("; ")})` : ""}`);
 	L.push("");
 
 	L.push("## Intenções (E2–E8)", "");
@@ -1104,6 +1149,8 @@ export function renderTranscript(record: AuditRecord): string {
 					}
 					if (block.name === "explain" || block.name === "recall") body.push(`- Resposta comprometida: ${String(args.correctAnswer ?? "")}`);
 					if (str(args.explanation)) body.push("", `Explicação comprometida: ${String(args.explanation)}`);
+					// Fork: progressive hints (docs/rigor.md).
+					for (const [n, hint] of questionHints(args).entries()) body.push(`- Dica ${n + 1}: ${hint.replace(/\n/g, "\n  ")}`);
 					const r = results.get(block.id);
 					const d = (r?.details ?? null) as Record<string, unknown> | null;
 					if (r?.isError) {
@@ -1113,7 +1160,7 @@ export function renderTranscript(record: AuditRecord): string {
 					} else if (d) {
 						const answers = Array.isArray(d.answers) ? (d.answers as Array<{ label?: unknown }>).map((x) => String(x.label ?? "")).join(" | ") : "";
 						const verdict = d.dontKnow ? "" : typeof d.correct === "boolean" ? (d.correct ? "certo" : "errado") : "";
-						body.push("", `← **Aluno** · ${when(r!.timestamp)}: ${d.dontKnow ? "NÃO SEI" : answers || String(d.text ?? d.other ?? "")}${verdict ? ` · ${verdict}` : ""}${typeof d.confidence === "number" ? ` · confiança ${d.confidence}%` : ""}`);
+						body.push("", `← **Aluno** · ${when(r!.timestamp)}: ${d.dontKnow ? "NÃO SEI" : answers || String(d.text ?? d.other ?? "")}${verdict ? ` · ${verdict}` : ""}${typeof d.confidence === "number" ? ` · confiança ${d.confidence}%` : ""}${typeof d.hintsRevealed === "number" && d.hintsRevealed > 0 ? ` · dicas abertas ${d.hintsRevealed}/${typeof d.hintsTotal === "number" ? d.hintsTotal : "?"}` : ""}`);
 						const thinking = str(d.thinking) ?? str(d.note);
 						if (thinking) body.push(`  - Raciocínio: ${thinking}`);
 						if (typeof d.readingThinking === "string" && d.readingThinking.trim()) body.push(`  - Lendo: ${d.readingThinking.trim()}`);

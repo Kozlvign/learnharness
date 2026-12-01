@@ -89,7 +89,9 @@ function prepareQuestionArguments<T extends object>(args: unknown): T {
  *  quizzing tools. */
 const TEACH_TAGS_SENTENCE =
 	"Also declare the audit tags: `intent` (required), `rung` (required on checks), `gap` (required with intent repair) " +
-	"and `source` (for questions taken from the learner's material); the learner never sees them. ";
+	"and `source` (for questions taken from the learner's material); the learner never sees them. " +
+	// Fork: progressive hints (docs/rigor.md) — mechanics only; the doctrine is E6.
+	"Optional `hints`: short progressive hints the learner opens one at a time on request; the answer reports how many he opened. ";
 
 const optionLetterDescription = "When single-select options are lettered, the result’s `optionOrder` maps each displayed letter to its one-based position in your original `options` array, and each selected answer includes its displayed `letter`.";
 

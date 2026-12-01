@@ -4,7 +4,7 @@
  * Closing detaches a view; messages are already saved, and returning can
  * subscribe to a still-running answer. No close-time commits or tutor notes. */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { serializeCitation, sideSegmentId, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
+import { serializeCitation, sideSegmentId, SIDE_QUESTION_MAX_CHARS, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
 import { useServerEvent, useServerResync } from "./server-events";
 
 export type SideThreadAnchor = { kind: "range"; range: Range } | { kind: "element"; element: HTMLElement } | { kind: "composer" };
@@ -14,6 +14,14 @@ export interface SideThreadOpenArgs {
 	passage?: SidePassage;
 	sourceMessageId?: string;
 	questionCallId?: string;
+}
+/** Fork: what an ask carries besides its text (docs/images.md, docs/notebook.md). */
+export interface SideAskExtra {
+	/** The learner's attached images, by attachment name. */
+	attachments?: readonly string[];
+	/** More unsubmitted working for this ask only (the notebook's notes),
+	 *  after the dock's own working. */
+	working?: string;
 }
 export interface SideThreadState {
 	threadId: string;
@@ -28,7 +36,7 @@ export interface SideThreadState {
 	failedQuestion?: string;
 }
 export type SideThreadAction =
-	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; thread?: SideChatThread }
+	| { type: "open"; segmentId: string; anchor: SideThreadAnchor; passage?: SidePassage; clearPassage?: boolean; thread?: SideChatThread }
 	| { type: "snapshot"; thread: SideChatThread; answering?: boolean; text?: string }
 	| { type: "start"; threadId: string }
 	| { type: "accepted"; threadId: string }
@@ -41,7 +49,12 @@ export function sideThreadReducer(state: SideThreadState | null, action: SideThr
 	if (action.type === "close") return null;
 	if (action.type === "open") {
 		const threadId = action.thread?.id ?? `side_${action.segmentId}`;
-		if (state?.threadId === threadId) return { ...state, ...(action.passage ? { pendingPassage: action.passage } : {}) };
+		if (state?.threadId === threadId) {
+			return {
+				...state,
+				...(action.passage ? { pendingPassage: action.passage } : action.clearPassage ? { pendingPassage: undefined } : {}),
+			};
+		}
 		return { threadId, segmentId: action.segmentId, messages: action.thread?.messages ?? [], answering: false, streamText: "",
 			mode: state?.mode ?? "popover", anchor: action.anchor, pendingPassage: action.passage };
 	}
@@ -74,7 +87,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 	const serial = useRef(0);
 	const revision = useRef(0);
 	const refreshSerial = useRef(0);
-	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; requestId: string } | null>(null);
+	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; images: string; working: string; requestId: string } | null>(null);
 	const drafts = useRef(new Map<string, string>());
 	const [, syncExternalDraft] = useState(0);
 	const draftFor = useCallback((threadId: string) => drafts.current.get(threadId) ?? "", []);
@@ -165,16 +178,20 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		connection.current?.controller.abort(); connection.current = null;
 		dispatch({ type: "close" });
 	}, []);
-	const ask = useCallback(async (text: string, retry = false, expectedThreadId?: string): Promise<boolean> => {
+	const ask = useCallback(async (text: string, retry = false, expectedThreadId?: string, extra: SideAskExtra = {}): Promise<boolean> => {
 		const current = stateRef.current;
-		if (!current || (expectedThreadId && expectedThreadId !== current.threadId) || current.answering || (!text.trim() && !retry)) return false;
+		const attachments = retry ? [] : [...(extra.attachments ?? [])];
+		if (!current || (expectedThreadId && expectedThreadId !== current.threadId) || current.answering || (!text.trim() && !retry && attachments.length === 0)) return false;
 		const passage = current.pendingPassage;
 		const quote = passage ? serializeCitation({ version: 1, chatId, messageId: passage.sourceMessageId, text: passage.text,
 			...(passage.selector ?? { start: 0, end: passage.text.length, prefix: "", suffix: "" }) }) : undefined;
+		const dockWorking = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
+		const working = [dockWorking?.trim(), extra.working?.trim()].filter(Boolean).join("\n\n").slice(0, SIDE_QUESTION_MAX_CHARS);
 		const previous = uncertain.current;
-		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote
+		const images = attachments.join(",");
+		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote && previous.images === images && previous.working === working
 			? previous.requestId : `ask_${crypto.randomUUID().replaceAll("-", "")}`;
-		uncertain.current = { segmentId: current.segmentId, text, quote, requestId };
+		uncertain.current = { segmentId: current.segmentId, text, quote, images, working, requestId };
 		connection.current?.controller.abort();
 		const controller = new AbortController(); const token = ++serial.current;
 		connection.current = { controller, token };
@@ -182,12 +199,11 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		dispatch({ type: "start", threadId: current.threadId });
 		try {
 			const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
-			const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
 			const response = await fetch(`/api/chats/${chatId}/side-chats`, {
 				method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
 				body: JSON.stringify({ ...(existing ? { threadId: current.threadId } : { anchor: {
 					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
-				} }), text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}) }),
+				} }), text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}), ...(attachments.length > 0 ? { attachments } : {}) }),
 			});
 			if (!response.ok) { await consume(response, current.threadId, token); return false; }
 			// Accepted and durable before streaming: the UI can clear its draft.
@@ -203,11 +219,24 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 			return false;
 		}
 	}, [chatId, consume, refresh]);
+	/** Fork: opens a segment's conversation and asks in one step — the
+	 *  notebook's hint request (docs/notebook.md). The new state is applied
+	 *  at once, so the ask reads it before React re-renders. */
+	const openAndAsk = useCallback((args: SideThreadOpenArgs, text: string, extra: SideAskExtra = {}): Promise<boolean> => {
+		const source = args.sourceMessageId ?? args.passage?.sourceMessageId;
+		const segmentId = sideSegmentId(messagesRef.current, source);
+		if (!segmentId) return Promise.resolve(false);
+		const thread = threadsRef.current.find((entry) => entry.anchor.messageId === segmentId);
+		const action: SideThreadAction = { type: "open", segmentId, anchor: args.anchor, passage: args.passage, clearPassage: !args.passage, thread };
+		stateRef.current = sideThreadReducer(stateRef.current, action);
+		dispatch(action);
+		return ask(text, false, undefined, extra);
+	}, [ask]);
 	const stop = useCallback(() => {
 		const current = stateRef.current;
 		if (current) void fetch(`/api/chats/${chatId}/side-chats/${current.threadId}/stop`, { method: "POST" }).catch(() => {});
 	}, [chatId]);
-	return { state, threads, open, close, ask, stop, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
+	return { state, threads, open, close, ask, openAndAsk, stop, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
 		expand: () => dispatch({ type: "mode", mode: "panel" }),
 		float: () => dispatch({ type: "mode", mode: "popover" }),
 		hasHistory: (sourceMessageId: string) => {

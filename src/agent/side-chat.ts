@@ -29,6 +29,7 @@ import { PATHS } from "../../config.ts";
 import type { SideModelTurn } from "../core/side-chat.ts";
 import type { PiEngine } from "./models.ts";
 import { readPromptOverride } from "./prompt-segments.ts";
+import { userContent } from "../core/attachments.ts";
 
 const PROMPTS_DIR = path.join(PATHS.root, "src", "agent", "prompts");
 const SIDE_BASE = path.join(PROMPTS_DIR, "side-chat", "00-base.md");
@@ -96,7 +97,10 @@ export async function streamSideAnswer(opts: {
 	const now = Date.now();
 	const messages: Message[] = opts.turns.map((turn) =>
 		turn.role === "user"
-			? { role: "user", content: turn.text, timestamp: now }
+			// Fork: attached images by name; the engine's streamFn fills in the
+			// bytes (withAttachedImages), or a note for a model that cannot see
+			// (docs/images.md).
+			? { role: "user", content: userContent(turn.text, turn.attachments ?? []), timestamp: now }
 			: ({
 					role: "assistant",
 					content: [{ type: "text", text: turn.text }],

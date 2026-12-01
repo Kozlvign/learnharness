@@ -27,7 +27,7 @@ Every example worked in two or more moves (a computation, an application of a ru
 
 - **`label` is the move, not its result.** A few words on what is done ("Factor the numerator", not "The numerator is $(x-2)(x+2)$"): the learner opens it alone, as a hint, before the work. **`detail`** is the work itself and why this move.
 - **One move per step, in order.** `takeaway` is the one thing to remember from the example.
-- **Frame it in prose.** Before the card, say what the example is for; after it, say what to notice, naming steps by their number. Like everything you teach, it comes before the step's check.
+- **Frame it in prose.** Before the card, say what the example is for; after it, say what to notice, naming steps by their number. Like everything you teach, it comes before the step's check. When that check generalizes the example's particular case (numbers to letters, one case to the general form), state the general rule in words after the card, before the check (V3).
 - **Not for one-liners.** A quick instance or a one-line illustration stays in the prose: the card is for examples worth working through.
 
 ## How questions arrive — the learner's pacing

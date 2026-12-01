@@ -1,13 +1,16 @@
 "use client";
 /**
  * Settings → Reading (fork feature, docs/reading-flow.md): the teaching
- * pace, display math alignment, block focus mode at session start and the
- * read-aloud voice. Self-contained over /api/reading, like Study time.
+ * pace, display math alignment, block focus mode at session start, the stuck
+ * nudge and the read-aloud voice. Self-contained over /api/reading, like
+ * Study time.
  */
 import { useEffect, useRef, useState } from "react";
 import {
 	bindingForAction,
 	formatBinding,
+	STUCK_NUDGE_MAX_MINUTES,
+	STUCK_NUDGE_MIN_MINUTES,
 	TTS_PITCH_MAX,
 	TTS_PITCH_MIN,
 	TTS_RATE_MAX,
@@ -118,6 +121,24 @@ export function ReadingSettingsView({ prefs, error, onPatch, speechAvailable, vo
 				<SettingsRow label="Start sessions in block focus mode" hint={`The latest message reads one block at a time: ↓ / ↑ or J / K, or a click. Toggle it in a session with the focus button or ${formatBinding(bindingForAction("toggle-focus-mode"))}.`}>
 					<Toggle checked={prefs.focusMode} onChange={(on) => onPatch({ focusMode: on })} label="Start sessions in block focus mode" />
 				</SettingsRow>
+				{/* Fork: the stuck nudge (docs/reading-flow.md). */}
+				<SettingsRow label="Gentle hint nudge when stuck" hint="After a while on an open check, a quiet line offers the next hint or a hint on your notebook. No timer is shown; time counts only while the window is visible.">
+					<Toggle checked={prefs.stuckNudge.enabled} onChange={(on) => onPatch({ stuckNudge: { enabled: on } })} label="Gentle hint nudge when stuck" />
+				</SettingsRow>
+				{prefs.stuckNudge.enabled && (
+					<SettingsRow label="Nudge after">
+						<CommitRange
+							label="Nudge after"
+							min={STUCK_NUDGE_MIN_MINUTES}
+							max={STUCK_NUDGE_MAX_MINUTES}
+							step={1}
+							value={prefs.stuckNudge.minutes}
+							format={(value) => `${value} min`}
+							testid="reading-stuck-minutes"
+							onCommit={(minutes) => onPatch({ stuckNudge: { minutes } })}
+						/>
+					</SettingsRow>
+				)}
 			</SettingsGroup>
 
 			<SettingsGroup label="Read aloud">

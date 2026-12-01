@@ -148,6 +148,9 @@ export interface SideChatMessage {
 	 * native source and exact-text selector, independent of segment identity.
 	 * Legacy string-only quotes remain readable without a guessed target. */
 	quoteCitations?: string[];
+	/** Fork: user only — the images the learner attached, by attachment name
+	 *  (docs/images.md). The helper sees them; the teacher is only told. */
+	attachments?: string[];
 	/** ISO time the message was saved. */
 	at: string;
 	/** assistant only: provider-qualified model ("provider:id"). */
