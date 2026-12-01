@@ -13,8 +13,9 @@ import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TitleSource, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, CourseAtlas, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TitleSource, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
+import { activeAtlasPlan, setAtlasPlanTree } from "../core/atlas.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
 import { phaseAt3Lh } from "../core/phases.ts";
@@ -91,7 +92,7 @@ function listChats(): ChatSummary[] {
 			.filter((f) => f.endsWith(".json"))
 			.map((f) => getChat(f.slice(0, -5)))
 			.filter((r): r is ChatRecord => r !== null)
-			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, titleSource: _titleSource, ...summary }) => {
+			.map(({ messages, tree, atlas: _atlas, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, titleSource: _titleSource, ...summary }) => {
 				// Per-record isolation (Wave B): a record whose messages fail the
 				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
 				// zero-back-compat wipe makes these "corrupt") must not blank the
@@ -235,8 +236,23 @@ function saveTree(id: string, tree: PlanTree): void {
 	const record = getChat(id);
 	if (!record) throw new Error(`Chat not found: ${id}`);
 	record.tree = tree;
+	if (record.atlas) {
+		record.atlas = setAtlasPlanTree(record.atlas, record.atlas.activePlanId, tree);
+	}
 	// Deliberately does NOT bump updatedAt: tree mutations piggyback on the
 	// turn's saveMessages, and sidebar ordering shouldn't churn on tree edits.
+	writeChat(record);
+}
+
+/** Persist the session's multi-plan Atlas and mirror the active plan's
+ *  crystallized tree into `record.tree` (backwards-compatible single-plan view). */
+function saveAtlas(id: string, atlas: CourseAtlas): void {
+	const record = getChat(id);
+	if (!record) throw new Error(`Chat not found: ${id}`);
+	record.atlas = atlas;
+	const active = activeAtlasPlan(atlas);
+	if (active?.tree && active.tree.nodes.length > 0) record.tree = active.tree;
+	else delete record.tree;
 	writeChat(record);
 }
 
@@ -262,6 +278,7 @@ export const chatStore: ChatStore = {
 	saveMessages,
 	saveImageSnapshot,
 	saveTree,
+	saveAtlas,
 	saveSettings,
 	renameChat,
 	deleteChat,

@@ -24,12 +24,16 @@ import {
 	imagesLabel,
 	measuredContextTokens,
 	newAnswerResult,
+	newAtlasFocusMessage,
 	newNextMessage,
 	newProblemDismissedMarker,
 	newThinkingMessage,
 	newUserMessage,
 	projectView,
+	getAtlasPlan,
+	unmetPrerequisitesOf,
 	type ChatInput,
+	type CourseAtlas,
 	type LhMarkerMessage,
 	type LhMessage,
 	type LhViewMessage,
@@ -54,6 +58,8 @@ export interface SessionRecordSnapshot {
 	/** Fork (docs/session-titles.md): the saved title, which the tutor may
 	 *  change mid-turn with rename_session. */
 	title?: string;
+	/** Fork (docs/atlas.md): multi-plan living Atlas for this course. */
+	atlas?: CourseAtlas;
 	turnError?: string;
 	pluginQuestionAvailability?: PluginQuestionAvailability;
 	turnInFlight?: boolean;
@@ -232,6 +238,8 @@ export interface SessionState {
 	reconciliation: "ready" | "syncing" | "failed";
 	pluginQuestionAvailability?: PluginQuestionAvailability;
 	error: { message: string } | null;
+	/** Fork (docs/atlas.md): current multi-plan Atlas, kept live across SSE and canonical reads. */
+	atlas?: CourseAtlas;
 	/** Steers sent but not yet drained (composer steering, 2026-10-03):
 	 *  the queued indicator's truth. An entry dies when its id lands in
 	 *  the messages (the drain's verbatim events upsert the real card) —
@@ -260,6 +268,8 @@ export function visibleQueuedSteers(
 export interface SessionModelOptions extends SessionModelDeps {
 	chatId: string;
 	initialMessages: LhMessage[];
+	/** Initial multi-plan Atlas from the server-rendered record. */
+	initialAtlas?: CourseAtlas;
 	/** Retained, memory-only server failure when reopening a session. */
 	initialError?: string;
 	/** Fires on every state change (the hook re-renders). */
@@ -286,6 +296,7 @@ export class SessionModel {
 	// at every full sync; the write-ahead absorbs the optimistic entries.
 	private base: LhMessage[];
 	private tail: LhMessage[] = [];
+	private atlasValue?: CourseAtlas;
 	private questionDrafts = new Map<string, QuestionDraft>();
 	private pluginQuestionDrafts = new Map<string, PluginQuestionDraft>();
 	private pluginProblemDrafts = new Map<string, PluginProblemDraft>();
@@ -341,6 +352,7 @@ export class SessionModel {
 		this.chatId = opts.chatId;
 		this.base = copyImmutableData(opts.initialMessages);
 		this.tail = copyImmutableData(this.tail);
+		this.atlasValue = opts.initialAtlas ? copyImmutableData(opts.initialAtlas) : undefined;
 		if (pluginQuestionCallsOf(this.base).some(call => call.status === "answerable" || call.status === "unreadable")) { this.reconciliationValue = "syncing"; this.readyRef = false; }
 		this.errorValue = opts.initialError === undefined ? null : { message: opts.initialError };
 		this.automaticContinuationBlocked = opts.initialError !== undefined;
@@ -396,8 +408,15 @@ export class SessionModel {
 			pluginQuestionAvailability: this.pluginQuestionAvailability,
 			pluginProblemAvailability: this.pluginProblemAvailability,
 			error: this.errorValue ?? providerError,
+			atlas: this.atlasValue,
 			steerQueue: this.steerQueueValue,
 		};
+	}
+
+	/** Update the local Atlas snapshot (e.g. right after PATCH /api/chats/[id]/atlas). */
+	setAtlas(atlas: CourseAtlas | undefined): void {
+		this.atlasValue = atlas ? copyImmutableData(atlas) : undefined;
+		this.onChange?.();
 	}
 
 	get status(): SessionStatus {
@@ -476,9 +495,11 @@ export class SessionModel {
 		if (mode === "replace" && !options.allowInFlight && (this.statusValue === "submitted" || this.statusValue === "streaming")) return undefined;
 		if (mode === "append") {
 			if (!this.appendMessages(record.messages, record.pluginQuestionAvailability, true, record.pluginProblemAvailability)) return undefined;
+			if (record.atlas) this.atlasValue = copyImmutableData(record.atlas);
 			this.canonicalAcknowledged = Math.max(this.canonicalAcknowledged, ticket);
 		} else if (mode === "replace") {
 			this.canonicalAcknowledged = Math.max(this.canonicalAcknowledged, ticket);
+			if (record.atlas !== undefined) this.atlasValue = copyImmutableData(record.atlas);
 			this.replaceMessages(record.messages, record.turnError, record.pluginQuestionAvailability, record.pluginProblemAvailability);
 		}
 		return record;
@@ -706,6 +727,12 @@ export class SessionModel {
 						errorText: text,
 						...(result ? { result: { content: result.content, details: result.details, isError: agent.isError } } : {}),
 					});
+					const maybeAtlas = !agent.isError && result?.details && typeof result.details === "object"
+						? (result.details as { atlas?: CourseAtlas }).atlas
+						: undefined;
+					if (maybeAtlas && Array.isArray(maybeAtlas.plans) && typeof maybeAtlas.activePlanId === "string") {
+						this.atlasValue = copyImmutableData(maybeAtlas);
+					}
 				});
 				return true; // the execution layer updated the tool part's card
 			}
@@ -954,6 +981,22 @@ export class SessionModel {
 			// The move-on signal (owner round 16): the NEXT PROBLEM line
 			// renders the instant the chip/Enter fires.
 			optimistic.push({ ...newNextMessage(), id: localId() });
+		} else if (input.type === "atlas-focus" && this.atlasValue) {
+			const plan = getAtlasPlan(this.atlasValue, input.planId);
+			if (plan) {
+				optimistic.push({
+					...newAtlasFocusMessage({
+						planId: plan.id,
+						planTitle: plan.title,
+						previousPlanId: input.previousPlanId,
+						previousPlanTitle: input.previousPlanTitle,
+						isSeed: !(plan.tree && plan.tree.nodes.length > 0),
+						depth: plan.depth,
+						unmetPrerequisites: unmetPrerequisitesOf(this.atlasValue, plan.id),
+					}),
+					id: localId(),
+				});
+			}
 		} else if (input.type === "answer") {
 			const tool = pendingCallTool(this.nativeHistory(), input.toolCallId) ?? "quiz";
 			const result = { ...newAnswerResult(input.toolCallId, tool, input.answer), id: localId() };

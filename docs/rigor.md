@@ -122,6 +122,7 @@ The other fragments changed little: `10-planning.md` says the minimal tree is th
 | `detour` | `explore`, `save`, `skip` |
 | `reading` | `read-first`, `direct` |
 | `course` | `create`, `skip` |
+| `atlas` | `accept`, `customize`, `single` |
 
 ### Mixed quizzing (the default)
 

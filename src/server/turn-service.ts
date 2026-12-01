@@ -20,7 +20,7 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { LhMessage } from "../core/native-messages.ts";
 import { newMessageId } from "../core/native-messages.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
-import { planBlocksFor } from "../core/plan-blocks.ts";
+import { atlasBlocksFor, planBlocksFor } from "../core/plan-blocks.ts";
 import { coverageOf } from "../core/coverage.ts";
 import type { ChatStore, GraphStore } from "../core/ports.ts";
 import type { ExtractionPipeline } from "../agent/subagents/extraction.ts";
@@ -80,11 +80,10 @@ export function persistTurn(
 			stamped.push(message.id ? message : ({ ...message, id: newMessageId() } as LhMessage));
 		}
 		const tree = record.tree;
-		const blocks = planBlocksFor(record.messages, stamped, tree, [
-			...record.messages,
-			...stamped,
-		]);
-		chatStore.saveMessages(chatId, [...record.messages, ...stamped, ...blocks]);
+		const fullTranscript = [...record.messages, ...stamped];
+		const planBlocks = planBlocksFor(record.messages, stamped, tree, fullTranscript);
+		const atlasBlocks = atlasBlocksFor(record.messages, stamped, record.atlas);
+		chatStore.saveMessages(chatId, [...record.messages, ...stamped, ...atlasBlocks, ...planBlocks]);
 		return stamped;
 	} catch (err) {
 		console.error(`[chat ${chatId}] persist failed:`, err, { isAborted });

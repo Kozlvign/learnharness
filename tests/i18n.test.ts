@@ -60,6 +60,9 @@ test("pt-BR catalog: keys are normalized, values keep their placeholders", () =>
 	const pt = createTranslator(messages);
 	assert.equal(pt("Settings"), "Configurações");
 	assert.equal(pt("Language"), "Idioma");
+	assert.equal(pt("Open Atlas"), "Abrir Atlas");
+	assert.equal(pt("Course memory"), "Memória do curso");
+	assert.equal(pt("3 plans"), "3 planos");
 });
 
 test("tutor note: none in English, the learner's language otherwise", () => {

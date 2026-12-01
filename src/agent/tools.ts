@@ -20,6 +20,8 @@ import type { JobRecord } from "../core/contracts.ts";
 import type { JobStore } from "../core/ports.ts";
 import { jobTools, type DemoInput, type PdfInput, type ResearchInput, type VisualInput } from "./tools/jobs.ts";
 import { planTools, type PlanToolContext } from "./tools/plan.ts";
+import { atlasTools } from "./tools/atlas.ts";
+import { activeAtlasPlan, atlasNodeIndex } from "../core/atlas.ts";
 import { probeDoneTool, type ProbeDoneContext } from "./tools/probe.ts";
 import { proberGraphTools } from "./tools/graph.ts";
 import { readTool } from "./tools/read.ts";
@@ -277,7 +279,7 @@ export function teachExplainToolFor(
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
 			const problems = [...explainInputProblems(input), ...teachTagProblems(input)];
-			const nodeIdProblemText = nodeIdProblem(ctx, input.nodeId);
+			const nodeIdProblemText = nodeIdProblem(ctx, input.nodeId, input.intent);
 			if (nodeIdProblemText) problems.push(nodeIdProblemText);
 			if (problems.length > 0) return invalidInputResult("explain", problems);
 			return questionResult();
@@ -403,19 +405,32 @@ export function createProberTools(
 // ─── the teacher's question tools (quiz carries the position field) ──────────
 
 /** The nodeId-against-live-tree check the teacher's quiz chains after the
- *  shared authoring contract (the old superRefine, verbatim). */
-function nodeIdProblem(ctx: Pick<PlanToolContext, "chatId" | "chatStore">, nodeId: string): string | null {
+ *  shared authoring contract (the old superRefine, verbatim). In multi-plan
+ *  Atlas sessions, cross-plan review/exam intents may reference any node across
+ *  crystallized plans without moving the active plan's cursor (A7 / C3 / C5). */
+function nodeIdProblem(ctx: Pick<PlanToolContext, "chatId" | "chatStore">, nodeId: string, intent?: string): string | null {
 	const record = ctx.chatStore.getChat(ctx.chatId);
-	const known = record?.tree?.nodes.map((n) => n.id) ?? [];
-	if (!known.includes(nodeId)) {
+	const atlas = record?.atlas;
+	const activePlan = atlas ? activeAtlasPlan(atlas) : undefined;
+	const activeTree = activePlan?.tree ?? record?.tree;
+	const known = activeTree?.nodes.map((n) => n.id) ?? [];
+	if (known.includes(nodeId)) return null;
+	if (atlas && (intent === "review" || intent === "exam")) {
+		const allNodes = atlasNodeIndex(atlas);
+		if (allNodes.has(nodeId)) return null;
+	}
+	if (atlas && activePlan && known.length === 0) {
 		return (
-			`nodeId "${nodeId}" matches no node in this session's plan map. ` +
-			(known.length > 0
-				? `Copy one of your plan_init slugs exactly (${known.slice(0, 5).join(", ")}${known.length > 5 ? ", …" : ""}).`
-				: "No plan map exists yet — call plan_init before posing quizzes.")
+			`Active plan "${activePlan.id}" ("${activePlan.title}") is still a seed with no micro map yet — ` +
+			`call plan_init (planId: "${activePlan.id}") to crystallize it before posing quizzes.`
 		);
 	}
-	return null;
+	return (
+		`nodeId "${nodeId}" matches no node in this session's plan map. ` +
+		(known.length > 0
+			? `Copy one of your plan_init slugs exactly (${known.slice(0, 5).join(", ")}${known.length > 5 ? ", …" : ""}).`
+			: "No plan map exists yet — call plan_init before posing quizzes.")
+	);
 }
 
 /** Build the teach-side quiz tool for one request (exported for tests): the authoring contract
@@ -435,7 +450,7 @@ export function teachQuizToolFor(ctx: Pick<PlanToolContext, "chatId" | "chatStor
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
 			const problems = [...quizInputProblems(input), ...quizOptionExplanationProblems(input.options), ...teachTagProblems(input)];
-			const nodeIdProblemText = nodeIdProblem(ctx, input.nodeId);
+			const nodeIdProblemText = nodeIdProblem(ctx, input.nodeId, input.intent);
 			if (nodeIdProblemText) problems.push(nodeIdProblemText);
 			if (problems.length > 0) return invalidInputResult("quiz", problems);
 			return questionResult();
@@ -521,6 +536,7 @@ export function createTeacherTools(
 			// always on — a problem solved step by step, steps hidden at first.
 			worked_example: workedExampleTool,
 			...planTools(ctx),
+			...atlasTools(ctx),
 			...jobTools({ chatId: ctx.chatId, jobStore: ctx.jobStore, spawn: ctx.spawn, searchAvailable: ctx.searchAvailable }),
 		},
 		withoutMechanics(enabled),

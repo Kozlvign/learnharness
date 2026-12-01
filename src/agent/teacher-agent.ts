@@ -24,6 +24,8 @@ import { createReadTool, readTool } from "./tools/read.ts";
 import { ANKI_CARD_TOOL } from "../core/anki/contract.ts";
 import { GLOSSARY_TOOL } from "../core/glossary/contract.ts";
 import { CREATE_COURSE_TOOL } from "../core/course.ts";
+import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasNodeIndex } from "../core/atlas.ts";
+import { atlasContextNote } from "../core/atlas-context.ts";
 import { RENAME_SESSION_TOOL, sessionTitleContextNote } from "../core/session-title.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { WORKED_EXAMPLE_TOOL } from "../core/worked-example.ts";
@@ -70,7 +72,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
-	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	"plan_init", ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
 	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL,
 	// Fork: living glossary (docs/glossary.md).
 	GLOSSARY_TOOL,
@@ -400,17 +402,27 @@ export function createTeacherAgent(
 	const tools = opts.tools ?? (ctx ? createTeacherTools(ctx, opts.toolToggles) : bareQuestionTools());
 	// Fork: Anki cards (docs/anki.md).
 	return baseAgentOptions("teacher", opts, withExtraTools(tools, opts), ctx
-		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
+		? (nodeId) => {
+			const record = ctx.chatStore.getChat(ctx.chatId);
+			if (record?.tree?.nodes.some((node) => node.id === nodeId)) return true;
+			return record?.atlas ? atlasNodeIndex(record.atlas).has(nodeId) : false;
+		}
 		: undefined, undefined, opts.tools === undefined ? teacherSessionNote(ctx) : undefined);
 }
 
-/** Fork (docs/reading-flow.md): the teacher's tail notes — the session's
- *  `<teaching_pace>`, then the title note (docs/session-titles.md), which
- *  stays last. Only a real session (a context with its chat) gets them. */
+/** Fork (docs/reading-flow.md, docs/atlas.md): the teacher's tail notes —
+ *  `<teaching_pace>`, compaction-proof `<course_atlas>` (when present), then
+ *  the title note (docs/session-titles.md), which stays last. */
 function teacherSessionNote(ctx: TeacherToolContext | undefined): string | undefined {
 	const title = sessionNoteOf(ctx);
 	if (!ctx?.chatId || typeof ctx.chatStore?.getChat !== "function") return title;
-	return [teachingPaceContextNote(ctx.chatId), ...(title ? [title] : [])].join("\n\n---\n\n");
+	const record = ctx.chatStore.getChat(ctx.chatId);
+	const atlasNote = record ? atlasContextNote(record) : undefined;
+	return [
+		teachingPaceContextNote(ctx.chatId),
+		...(atlasNote ? [atlasNote] : []),
+		...(title ? [title] : []),
+	].join("\n\n---\n\n");
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared

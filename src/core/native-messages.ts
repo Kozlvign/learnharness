@@ -97,7 +97,11 @@ export interface LhMarkerMessage {
 		| "question-nudge"
 		// Fork (docs/glossary.md): the learner's glossary lookups, a quiet
 		// signal for the tutor (never shown in the transcript).
-		| "glossary-lookup";
+		| "glossary-lookup"
+		// Fork (docs/atlas.md): frozen Atlas snapshot inline in the transcript
+		// (UI-only, like plan-block) and learner-initiated plan focus transitions.
+		| "atlas-block"
+		| "atlas-focus";
 	/** The model-facing text ("" for plan blocks — UI-only). */
 	content: string;
 	display: boolean;
@@ -410,6 +414,61 @@ export function newPlanBlockMessage(
 		content: "",
 		display: true,
 		details: { planCallId, block },
+		timestamp: Date.now(),
+	};
+}
+
+/** Frozen Atlas presentation block: pure UI history, filtered by toLlmMessages. */
+export function newAtlasBlockMessage(
+	atlasCallId: string,
+	block: unknown,
+): LhMarkerMessage {
+	return {
+		id: `ab_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
+		role: "custom",
+		customType: "atlas-block",
+		content: "",
+		display: true,
+		details: { atlasCallId, block },
+		timestamp: Date.now(),
+	};
+}
+
+/** Learner-initiated plan focus switch from the Atlas UI. */
+export function newAtlasFocusMessage(details: {
+	planId: string;
+	planTitle: string;
+	previousPlanId?: string;
+	previousPlanTitle?: string;
+	isSeed: boolean;
+	depth: string;
+	unmetPrerequisites: Array<{ id: string; title: string; status: string }>;
+}): LhMarkerMessage {
+	const lines = [
+		`[Atlas focus] The learner switched focus to plan "${details.planTitle}" (${details.planId}, depth: ${details.depth}).`,
+	];
+	if (details.previousPlanId && details.previousPlanId !== details.planId) {
+		lines.push(`Previous plan: "${details.previousPlanTitle ?? details.previousPlanId}" (${details.previousPlanId}).`);
+	}
+	if (details.unmetPrerequisites.length > 0) {
+		lines.push(
+			`Non-linear jump: prerequisites not yet consolidated: ${details.unmetPrerequisites.map((p) => `"${p.title}" (${p.id}, ${p.status})`).join(", ")}. Run a brief surgical boundary check on the required premises before assuming them.`,
+		);
+	}
+	if (details.isSeed) {
+		lines.push(
+			`This plan is still a seed: check boundary assumptions if needed, then crystallize its micro DAG with plan_init (planId: "${details.planId}") and begin teaching.`,
+		);
+	} else {
+		lines.push("Resume teaching this plan from where it stands (or check in briefly if returning after time away).");
+	}
+	return {
+		id: `af_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
+		role: "custom",
+		customType: "atlas-focus",
+		content: lines.join("\n"),
+		display: true,
+		details,
 		timestamp: Date.now(),
 	};
 }
@@ -831,7 +890,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			// UI-only markers: plan blocks, and problem dismissals (the
 			// synthesized conclude pair carries the model's face).
 			// Empty side markers carry no model-facing exchange.
-			if (marker.customType === "plan-block" || marker.customType === "problem-dismissed") continue;
+			if (marker.customType === "plan-block" || marker.customType === "atlas-block" || marker.customType === "problem-dismissed") continue;
 			if (marker.customType === "side-question" && !marker.content) continue;
 			// The head supersedes every compaction marker, not only its own
 			// stored position. Without a resolved head, preserve the existing
@@ -1121,8 +1180,8 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "system" || message.role === "assistant") return "neutral";
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
-		if (["practice-thinking", "plugin-problem-submission", "practice-next"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge",
+		if (["practice-thinking", "plugin-problem-submission", "practice-next", "atlas-focus"].includes(message.customType)) return "learner";
+		return ["graph-context", "plan-block", "atlas-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge",
 			// Fork (docs/glossary.md).
 			"glossary-lookup"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
