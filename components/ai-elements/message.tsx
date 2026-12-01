@@ -417,7 +417,15 @@ export const MessageResponse = memo(
     }, [baseRehypePlugins, glossaryMatcher]);
 
     return (
+      // Key by the active glossary matcher fingerprint: Streamdown@2.5 omits
+      // `rehypePlugins` from its outer React.memo comparator AND its inner
+      // Markdown element memos (`MarkdownParagraph`, `MarkdownLi`, etc.) compare
+      // only `className` + `node.position`, ignoring rehype-inserted children.
+      // Remounting when the markable term set changes ensures messages rendered
+      // before `/api/glossary` resolves (or before a term is added/muted/toggled)
+      // pick up the new highlights immediately.
       <Streamdown
+        key={glossaryMatcher?.key ?? "no-glossary"}
         className={cn(
           // Source Sans 3 + emphasis-color tokens on every markdown surface
           // (labels stay JetBrains Mono). Unlayered plain CSS wins over text-sm.

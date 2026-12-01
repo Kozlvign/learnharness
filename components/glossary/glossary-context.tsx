@@ -130,10 +130,16 @@ export function useGlossary(chatId?: string): GlossaryController {
 	}, [entries]);
 
 	const enabled = view?.settings?.enabled ?? true;
-	const matcher = useMemo(() => {
-		if (!enabled) return buildGlossaryMatcher([]);
-		return buildGlossaryMatcher(markableGlossary(entries));
+	const matcherSpec = useMemo(() => {
+		if (!enabled) return "[]";
+		return JSON.stringify(
+			markableGlossary(entries).map((entry) => [entry.id, entry.term, entry.aliases]),
+		);
 	}, [enabled, entries]);
+	const matcher = useMemo(() => {
+		const tuples = JSON.parse(matcherSpec) as Array<[string, string, string[]]>;
+		return buildGlossaryMatcher(tuples.map(([id, term, aliases]) => ({ id, term, aliases })));
+	}, [matcherSpec]);
 
 	const createEntry = useCallback(async (input: GlossaryToolInput) => {
 		const res = await createGlossaryEntryApi(chatIdRef.current ? { ...input, chatId: chatIdRef.current } : input);
