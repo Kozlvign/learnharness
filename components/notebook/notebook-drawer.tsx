@@ -11,12 +11,14 @@
  * - Notes, Sketch, or both side by side (stacked on narrow windows), on
  *   pages, in this session's notebook or the global one.
  * - Private: nothing reaches the tutor unless "Send to …" puts it in the
- *   field below (the selected text or the page, and the sketch as an image).
+ *   field below (the selected text or the page, and the sketch as an image),
+ *   or "Ask for a hint" sends the page to the step's side conversation.
  * - A revealed question or a practice problem can be read in the peek strip;
- *   a check still waiting behind its invitation is never shown.
+ *   a check still waiting behind its invitation is never shown. A question's
+ *   progressive hints open there too, one at a time.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
-import { ChevronDownIcon, Columns2Icon, FileTextIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { ChevronDownIcon, Columns2Icon, FileTextIcon, LightbulbIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { takeDroppedImages } from "@/components/attachments/drop-target";
 import { appendToUnderlyingPrimaryInput } from "@/components/dictation";
@@ -29,9 +31,11 @@ import {
 	notebookHeightBounds,
 	shouldDismissNotebookDrag,
 	toggledNotebookHeight,
+	type NotebookPage,
 	type NotebookScope,
 	type NotebookViewMode,
 } from "@/src/core";
+import { QuestionHints, type QuestionHintsState } from "@/components/question-hints";
 import { NotebookNotes } from "./notebook-notes";
 import { exportNotebookSketch } from "./notebook-paint";
 import { NotebookSketch } from "./notebook-sketch";
@@ -45,6 +49,33 @@ export interface NotebookSendTarget {
 	label: string;
 	/** False where the field takes no images (plugin questions and problems). */
 	images: boolean;
+}
+
+/** Fork: the side question a hint request asks (docs/notebook.md). Shown in
+ *  the learner's bubble, so the interface catalog translates it. */
+export const NOTEBOOK_HINT_REQUEST = "Can I have a hint on my working?";
+
+/** Fork: what a hint request sends from the notebook (docs/notebook.md): the
+ *  sketch as an image and the notes as text, and where the answer anchors. */
+export interface NotebookHintRequest {
+	anchor: HTMLElement;
+	image: File | null;
+	notes: string;
+}
+
+/** Whether a hint request from this page in this view mode has anything to send. */
+export function notebookShowsWork(page: Pick<NotebookPage, "text" | "strokes"> | null, mode: NotebookViewMode): boolean {
+	return !!page && ((mode !== "sketch" && !!page.text.trim()) || (mode !== "notes" && page.strokes.length > 0));
+}
+
+/** What a hint request takes from a page in a view mode — what is on screen:
+ *  the notes (or their selection) outside the sketch view, the sketch outside
+ *  the notes view. Null when that is empty. */
+export async function notebookHintContent(page: Pick<NotebookPage, "text" | "strokes">, mode: NotebookViewMode, selection = ""): Promise<{ image: File | null; notes: string } | null> {
+	const notes = mode !== "sketch" ? (selection || page.text).trim() : "";
+	const sketch = mode !== "notes" && page.strokes.length > 0;
+	if (!notes && !sketch) return null;
+	return { image: sketch ? await exportNotebookSketch(page.strokes) : null, notes };
 }
 
 /** Split shows the panes side by side from this drawer width. */
@@ -81,9 +112,17 @@ export interface NotebookDrawerProps {
 	onClose(): void;
 	peek: NotebookPeek | null;
 	sendTarget: NotebookSendTarget | null;
+	/** Fork: sends the page to the current step's side conversation and asks
+	 *  for a hint; resolves to an error to show, or null. Absent when there is
+	 *  no step to ask about. */
+	onAskHint?: (request: NotebookHintRequest) => Promise<string | null>;
+	/** Fork: the peeked question's progressive hints (docs/rigor.md). */
+	hints?: QuestionHintsState | null;
+	/** Fork: the stuck nudge (docs/reading-flow.md), shown above the pages. */
+	nudge?: ReactNode;
 }
 
-export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: NotebookDrawerProps) {
+export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget, onAskHint, hints, nudge }: NotebookDrawerProps) {
 	const snapshot = useNotebookSnapshot(store);
 	const { prefs, status, doc, page } = snapshot;
 	const controller = useOptionalInteractionLayers();
@@ -95,8 +134,15 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: 
 	const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number; value: number } | null>(null);
 	const [preview, setPreview] = useState(false);
 	const [peekOpen, setPeekOpen] = useState(false);
+	const prevHintsRevealed = useRef(hints?.revealed ?? 0);
+	useEffect(() => {
+		const next = hints?.revealed ?? 0;
+		if (next > prevHintsRevealed.current) setPeekOpen(true);
+		prevHintsRevealed.current = next;
+	}, [hints?.revealed]);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [sending, setSending] = useState(false);
+	const [asking, setAsking] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
 	const [deleted, setDeleted] = useState<DeletedNotebookPage | null>(null);
 
@@ -241,6 +287,24 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: 
 		}
 	};
 
+	// Fork: the hint request (docs/notebook.md). The notebook stays open; the
+	// side conversation opens beside it with the request already sent.
+	const askHint = async (anchor: HTMLElement) => {
+		if (!page || !onAskHint || asking || (!sendsText && !sendsSketch)) return;
+		setAsking(true);
+		setNotice(null);
+		try {
+			const content = await notebookHintContent(page, mode, selectionOf());
+			if (!content) return;
+			const error = await onAskHint({ anchor, ...content });
+			if (error) setNotice(error);
+		} catch (error) {
+			setNotice(failure(error, "The hint request could not be sent."));
+		} finally {
+			setAsking(false);
+		}
+	};
+
 	const deletePage = (id: string) => {
 		const removed = store.deletePage(id);
 		if (removed) setDeleted(removed);
@@ -344,6 +408,20 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: 
 				<span data-testid="notebook-save" role="status" title={snapshot.saveError ?? undefined} className="text-xs text-muted-foreground/70">
 					{snapshot.save === "saving" ? "Saving…" : snapshot.save === "error" ? "Not saved yet, trying again" : snapshot.save === "saved" ? "Saved" : ""}
 				</span>
+				{onAskHint && (
+					<Hint label="Sends this page to the step's side conversation and asks for a hint, never the answer" side="top">
+						<button
+							type="button"
+							data-testid="notebook-ask-hint"
+							disabled={asking || status !== "ready" || (!sendsText && !sendsSketch)}
+							onClick={(event) => { void askHint(event.currentTarget); }}
+							className="flex h-6 items-center gap-1 rounded-md border border-border/60 px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:text-foreground disabled:opacity-40"
+						>
+							<LightbulbIcon className="size-3" />
+							Ask for a hint
+						</button>
+					</Hint>
+				)}
 				{sendTarget && (
 					<Hint label={sendHint} side="top">
 						<button
@@ -488,8 +566,20 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget }: 
 							<ToolContentResponse>{peek.text}</ToolContentResponse>
 						</div>
 					)}
+					{/* Fork: the question's progressive hints (docs/rigor.md). Opening
+					    one unfolds the strip, so the hint shows under its question. */}
+					{peek.kind === "question" && hints && hints.items.length > 0 && (
+						<QuestionHints
+							{...hints}
+							onReveal={() => { setPeekOpen(true); hints.onReveal(); }}
+							className="pb-1 pt-0.5"
+							shown={peekOpen}
+							testId="notebook-hints"
+						/>
+					)}
 				</div>
 			) : null}
+			{nudge && <div className="shrink-0 border-t border-border/60 px-3 py-1">{nudge}</div>}
 			{notice && (
 				<p role="alert" className="shrink-0 border-t border-border/60 px-3 py-1 text-xs text-destructive">{notice}</p>
 			)}

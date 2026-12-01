@@ -29,6 +29,7 @@ import {
 	parseAskInput,
 	parseQuizInput,
 	parseExplainInput,
+	questionHints,
 	toggleOption,
 	toggleOther,
 	type AnswerRequest,
@@ -58,6 +59,7 @@ import { useQuestionLayout, type QuestionLayoutRequest } from "@/components/use-
 import { captureReadingPosition, holdAcrossSwitch, restoreReadingPosition, revealFocused, trackReadingPosition, visibleFocused } from "@/components/dock-switch";
 import { useComposerImages } from "@/components/attachments/use-composer-images";
 import { ComposerImageTray, FieldImagesButton } from "@/components/attachments/composer-images";
+import { QuestionHints } from "@/components/question-hints";
 
 export type { QuestionLayoutRequest } from "@/components/use-question-layout";
 
@@ -224,6 +226,13 @@ export interface QuestionDockProps {
 	layoutRequest?: QuestionLayoutRequest | null;
 	/** Reports the solved layout (null when off or unmounted). */
 	onLayout?: (layout: QuestionLayout | null) => void;
+	/** Fork: how many of the question's progressive hints are open — shared
+	 *  with the notebook's peek strip, sent with the answer (docs/rigor.md). */
+	hintsRevealed?: number;
+	/** Opens the next hint. Without it the question shows no hints. */
+	onRevealHint?: () => void;
+	/** Fork: the stuck nudge (docs/reading-flow.md), above the learner's field. */
+	nudge?: React.ReactNode;
 }
 
 export function QuestionDock({
@@ -247,6 +256,9 @@ export function QuestionDock({
 	workingRef,
 	layoutRequest,
 	onLayout,
+	hintsRevealed,
+	onRevealHint,
+	nudge,
 }: QuestionDockProps) {
 	// The probe-phase names (owner, 2026-10-09) canonicalize onto their
 	// teach twins for every dock concern — parse dispatch, labels, kinds:
@@ -306,6 +318,9 @@ export function QuestionDock({
 					compactionRunning={compactionRunning}
 					layoutRequest={layoutRequest}
 					onLayout={onLayout}
+					hintsRevealed={hintsRevealed}
+					onRevealHint={onRevealHint}
+					nudge={nudge}
 				/>
 			</div>
 		</>
@@ -403,6 +418,9 @@ function QuestionDockForm({
 	workingRef,
 	layoutRequest,
 	onLayout,
+	hintsRevealed = 0,
+	onRevealHint,
+	nudge,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
@@ -462,6 +480,9 @@ function QuestionDockForm({
 			// (owner ruling 2026-09-27).
 			q.committedAnswer = explainInput.correctAnswer;
 		}
+		// Fork: progressive hints (docs/rigor.md).
+		const hints = questionHints(input);
+		if (hints.length > 0) q.hints = hints;
 		return q;
 	}, [toolCallId, kind, input]);
 
@@ -542,6 +563,7 @@ function QuestionDockForm({
 	const mounted = useRef(true);
 	useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 	const formValues = useRef({ sel, other, confIdx }); formValues.current = { sel, other, confIdx };
+	const hintsRevealedRef = useRef(hintsRevealed); hintsRevealedRef.current = hintsRevealed;
 	useLayoutEffect(() => {
 		if (!viewReader) return;
 		const read = (): NativeQuestionViewState => {
@@ -588,6 +610,8 @@ function QuestionDockForm({
 			// "untouched"); buildAnswer drops it on "I don't know".
 			confidence: kind === "quiz" ? CONFIDENCE_STOPS[confIdx] : undefined,
 			attachments: images.names(),
+			// Fork: the hints opened before answering (docs/rigor.md).
+			...(hintsRevealedRef.current > 0 ? { hintsRevealed: hintsRevealedRef.current } : {}),
 		};
 		// Snapshot before optimistic submission unmounts the form. Ref values
 		// include the dictation finals that just landed, unlike stale closures.
@@ -1149,6 +1173,12 @@ function QuestionDockForm({
 					submit();
 				}}
 			>
+				{/* Fork: the stuck nudge (docs/reading-flow.md) and the progressive
+				    hints (docs/rigor.md), above the learner's field. */}
+				{nudge && <div className="px-1.5 pb-1.5 pt-0.5">{nudge}</div>}
+				{onRevealHint && qd.hints && qd.hints.length > 0 && (
+					<QuestionHints items={qd.hints} revealed={hintsRevealed} onReveal={onRevealHint} className="px-1 pb-1.5" />
+				)}
 				<div
 					data-testid={qd.mode === "text" ? "answer-field" : "thinking-field"}
 					className="rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50"

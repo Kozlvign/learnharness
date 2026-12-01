@@ -599,3 +599,58 @@ describe("side chat provider routing", () => {
 		assert.equal(seen, chat.id);
 	});
 });
+
+// ── fork: images and hints (docs/images.md, docs/notebook.md, docs/rigor.md) ──
+
+describe("side questions with attached images", () => {
+	const IMAGE = `${"a".repeat(32)}.png`;
+	const anchor: SideChatAnchor = { messageId: "msg_1", partId: "msg_1-t0", blockIndex: 0, blockText: "A paragraph." };
+
+	it("parses attachments; a question may be images alone; bad lists are refused", () => {
+		assert.deepEqual(parseSideAskInput({ anchor, text: "hint?", attachments: [IMAGE] }).attachments, [IMAGE]);
+		const imageOnly = parseSideAskInput({ threadId: "side_x", text: "", attachments: [IMAGE] });
+		assert.equal(imageOnly.text, "");
+		assert.deepEqual(imageOnly.attachments, [IMAGE]);
+		assert.equal(parseSideAskInput({ anchor, text: "q" }).attachments, undefined);
+		for (const attachments of ["x.png", ["../secret.png"], [IMAGE, IMAGE], Array.from({ length: 9 }, (_, i) => `${String(i).repeat(32)}.png`)]) {
+			assert.throws(() => parseSideAskInput({ anchor, text: "q", attachments }), SideChatInputError, JSON.stringify(attachments).slice(0, 40));
+		}
+		assert.throws(() => parseSideAskInput({ anchor, text: "", attachments: [] }), SideChatInputError);
+	});
+
+	it("the helper's turn carries the images; the teacher is only told they exist", () => {
+		const thread: SideChatThread = {
+			id: "side_img", anchor: { messageId: "m", partId: "m-t0", blockIndex: 0, blockText: "P" }, open: true, createdAt: "",
+			messages: [{ id: "u1", role: "user", text: "", attachments: [IMAGE], at: new Date().toISOString() }],
+		};
+		const turns = sideChatModelTurns(thread, "DOC");
+		assert.deepEqual(turns[0]!.attachments, [IMAGE]);
+		assert.match(turns[0]!.text, /Side question: \(the attached image\)/);
+		const entries = core.sideConversationEntries({ messages: [], sideChats: [thread] });
+		assert.match(String(entries[0]!.content), /The learner attached an image to this side question\./);
+		assert.doesNotMatch(String(entries[0]!.content), /data:|base64/);
+	});
+
+	it("an ask with images saves them on the question and sends them to the helper, by name", async () => {
+		const { service, chatId, anchor: segment, answer, contexts } = setup();
+		answer("Look again at the units digit.");
+		const lines = await readAll(await service.ask(chatId, { anchor: segment, text: "Can I have a hint on my working?", quotes: [], attachments: [IMAGE] }));
+		assert.equal(lines.at(-1)!.type, "done");
+		const thread = chatStore.getChat(chatId)!.sideChats![0]!;
+		assert.deepEqual(thread.messages[0]!.attachments, [IMAGE]);
+		const user = contexts[0]!.messages.find((m) => m.role === "user")!;
+		assert.ok(Array.isArray(user.content) && user.content.some((block) => block.type === "image" && (block as { attachment?: string }).attachment === IMAGE),
+			"the attached image rides the helper's user turn (the engine's streamFn fills in its bytes)");
+		const { referencedAttachments } = await import("../src/server/attachments-http.ts");
+		assert.ok(referencedAttachments().has(IMAGE), "the attachment sweep keeps a side conversation's image");
+	});
+
+	it("an answered check tells the helper how many hints were opened", () => {
+		const doc = sideChatLessonDocument([
+			newUserMessage("teach me"),
+			assistant([text("Teaching."), call("qh", "quiz", QUIZ_ARGS)], "toolUse"),
+			result("qh", "quiz", { ...answeredQuiz(), hintsRevealed: 1, hintsTotal: 2 }),
+		]);
+		assert.match(doc, /The learner opened 1 of 2 hints before answering\./);
+	});
+});

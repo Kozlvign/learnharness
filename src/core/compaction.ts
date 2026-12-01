@@ -138,7 +138,7 @@ export function estimateMessageTokens(message: LhMessage | AgentMessage, model?:
 
 // Pi coding-agent 1.4.0 estimateTokens: fixed image allowance, NOT a
 // measurement of encrypted reasoning or actual provider vision tokens.
-const ESTIMATED_IMAGE_CHARS = 4_800;
+export const ESTIMATED_IMAGE_CHARS = 4_800;
 function textCharsOfContent(content: unknown): number {
 	if (typeof content === "string") return content.length;
 	if (!Array.isArray(content)) return 0;
@@ -426,7 +426,7 @@ export function buildCompactionPrompt(input: {
 		: " Preserve every permanent gap slug verbatim (the `gap` tags, e.g. `cancel-keeps-restriction`) with its status (open, repaired in the same class, or re-checked in a later class), plus any prerequisites the probe left untested that still need checking before later nodes.";
 	const courseArc = input.kind === "practice"
 		? ""
-		: " Preserve the course's notation table (each symbol and its fixed meaning), the learner's books/sources (which is primary vs complementary, verified file paths, and any reading preference such as always going straight on), any detours skipped (never offer again) or saved as optional topics, any courses proposed or created, and which central concepts already have Anki cards.";
+		: " Preserve the course's notation table (each symbol and its fixed meaning) and its term map (each concept's main name and any synonym a source uses for it), the learner's books/sources (which is primary vs complementary, verified file paths, and any reading preference such as always going straight on), any detours skipped (never offer again) or saved as optional topics, any courses proposed or created, and which central concepts already have Anki cards.";
 	return `You are compacting the earlier part of a tutoring session — writing the summary your future self will read INSTEAD of that transcript. Everything before the cut is replaced by what you write; everything after stays verbatim. The learner's transcript below labels the learner as [LEARNER], the tutoring agent as [TUTOR], tool traffic as [RESULT …]/[SYSTEM NOTE].
 
 Write the summary with EXACTLY these sections, in this order:

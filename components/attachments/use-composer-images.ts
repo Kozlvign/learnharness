@@ -59,6 +59,12 @@ async function upload(image: Blob): Promise<string> {
 	return body.name;
 }
 
+/** Fits one image file to the models' size and uploads it: its attachment
+ *  name (the notebook's hint request attaches its sketch this way). */
+export async function uploadImageFile(file: File): Promise<string> {
+	return upload(await preparedImage(file));
+}
+
 function editable(target: EventTarget | null): boolean {
 	return target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !== null;
 }

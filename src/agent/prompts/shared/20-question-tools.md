@@ -19,6 +19,7 @@ His thinking is the most precise transfer of his understanding you get — read 
 
 - With choices, his reasoning may be in `thinking`. Free recall and free-form questions carry it in the answer text instead.
 - Teach-phase check answers may ALSO carry `thinkingWhileReading` — what he was thinking while reading your teaching. Two distinct channels; never conflate them.
+- A teach answer may carry `hintsRevealed` of `hintsTotal`: how many of the question's hints he opened before answering.
 - His thinking fields are often TRANSCRIBED SPEECH (he dictates, thinking out loud). Read them leniently for transcription noise — a garbled word is a slipped recognition, not a slipped concept.
 
 ### `ask_user_question`

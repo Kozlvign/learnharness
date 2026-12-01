@@ -1594,12 +1594,14 @@ describe("prompt composition", () => {
 		// doctrine brought the teacher to ~59.9k; docs/worked-examples.md:
 		// raised from 64k when the worked_example doctrine brought it to ~64.7k;
 		// docs/reading-flow.md: raised from 66k when the delivery doctrine P1–P4
-		// brought it to ~66.6k).
+		// brought it to ~66.6k; raised from 68k to 78k after multi-plan Atlas,
+		// living glossary, and E6/E9/V3 hint & terminology rules brought it to
+		// ~74.3k).
 		for (const f of fs.readdirSync("src/agent/prompts").filter((f) => /^\d+-[\w.-]+\.md$/.test(f))) {
 			const body = fs.readFileSync(`src/agent/prompts/${f}`, "utf-8").trim();
 			assert.ok(body.length <= 8_000, `fragment ${f} is ${body.length} chars — over the 8k guard`);
 		}
-		assert.ok(composeInstructions("teacher").length <= 68_000, "composed system prompt over the 68k guard");
+		assert.ok(composeInstructions("teacher").length <= 78_000, "composed system prompt over the 78k guard");
 	});
 });
 

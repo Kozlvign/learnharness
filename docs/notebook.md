@@ -36,9 +36,15 @@ The tutor never reads the notebook on its own. When you want to show your work, 
 
 A plugin's question takes the text but no images; a plugin's problem takes neither, so the button does not show there.
 
+## Asking for a hint
+
+**Ask for a hint**, beside **Send to …**, asks for a push without submitting anything. It sends what is on screen, as **Send to …** would (the notes or their selection, the sketch as an image, or both in Split), to the current step's side conversation, which opens beside the notebook with the request already sent: *Can I have a hint on my working?*, with the sketch attached. The notes go along as unsubmitted working, after the question's own *Your thinking*. The notebook stays open.
+
+The side helper sees the sketch when the session's model reads images ([images](images.md#in-side-conversations)), says briefly what is already right, finds the first place the work stalls, and gives only the smallest nudge: what to look at, the rule in words, or the same move on other numbers. It never solves the open question; asking again goes one step further. The tutor gets the exchange like any side conversation, told that an image was attached. The button shows whenever the session has a step to ask about.
+
 ## The question while you work
 
-When a question is open or a practice problem is active, a strip at the top of the notebook shows its first line; click it to read it whole. A check still waiting behind *Check your understanding* is never shown there: the strip only says that a check is waiting, with a link back to it.
+When a question is open or a practice problem is active, a strip at the top of the notebook shows its first line; click it to read it whole. A check still waiting behind *Check your understanding* is never shown there: the strip only says that a check is waiting, with a link back to it. When the question carries progressive hints, **Hint (0/2)** under the strip opens them one at a time, sharing the count with the question below ([rigor](rigor.md#progressive-hints)). The stuck nudge shows under the strip while the notebook is open ([reading flow](reading-flow.md#when-a-check-stalls)).
 
 ## Storage
 
@@ -62,7 +68,7 @@ Changes save a moment after you stop typing or drawing, and right away when you 
 
 Upstream files touched (small, marked "Fork"):
 
-- `components/chat.tsx` (`DockOverlay`): the drawer, the hidden dock, the width, the paused fold machine, the peek and the send target.
+- `components/chat.tsx` (`DockOverlay`): the drawer, the hidden dock, the width, the paused fold machine, the peek, the send target, the shared hint count and the nudge; `Chat` wires **Ask for a hint** to the side conversation (`openAndAsk` in `components/use-side-thread.ts`).
 - `components/stats-bar.tsx`: the `notebookSlot` beside dictation.
 - `components/dictation.tsx`: the claims stack and `appendToUnderlyingPrimaryInput`.
 - `src/core/keyboard.ts`, `components/keyboard-shortcuts.tsx`: the `toggle-notebook` action.

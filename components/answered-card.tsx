@@ -190,6 +190,12 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }:
 					) : (
 						<StatusBadge text="incorrect" color="var(--lh-error)" />
 					))}
+				{/* Fork: progressive hints opened before answering (docs/rigor.md). */}
+				{typeof answer.hintsRevealed === "number" && answer.hintsRevealed > 0 && (
+					<span data-testid="answered-hints">
+						<StatusBadge text={answer.hintsRevealed === 1 ? "1 hint used" : `${answer.hintsRevealed} hints used`} />
+					</span>
+				)}
 			</div>
 			<div ref={questionTextRef} className="mb-3 font-medium">
 				<ToolContentResponse>{answer.questionText}</ToolContentResponse>

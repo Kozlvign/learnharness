@@ -37,6 +37,8 @@ import {
 	extractOptionExplanations,
 	optionExplanationFor,
 	quizOptionExplanationProblems,
+	questionHints,
+	TEACH_HINTS_MAX,
 } from "../src/core/question-core.ts";
 import { toolQuestionKind } from "../src/core/pending.ts";
 import { parseQuizInput } from "../src/core/tool-parts.ts";
@@ -72,7 +74,7 @@ describe("the schema's argument order (reasoning before the pick)", () => {
 				`explanation must precede correctAnswer in the emitted schema (got: ${keys.join(", ")})`,
 			);
 			assert.deepEqual(keys, schema === quizInputSchema
-				? ["type", "nodeId", "intent", "rung", "question", "options", "multiSelect", "explanation", "correctAnswer", "details", "gap", "source"]
+				? ["type", "nodeId", "intent", "rung", "question", "options", "multiSelect", "explanation", "correctAnswer", "details", "hints", "gap", "source"]
 				: ["question", "options", "multiSelect", "explanation", "correctAnswer", "details"]);
 		}
 	});
@@ -764,7 +766,7 @@ describe("explainInputBase / explainInputProblems (the commitment contract)", ()
 		// least, and the order doubles as the authoring order (role, target,
 		// then the question). Mirrors the quiz reorder (see above).
 		const keys = Object.keys(explainInputObject.properties);
-		assert.deepEqual(keys, ["type", "nodeId", "intent", "rung", ...Object.keys(explainInputBase.properties), "gap", "source"]);
+		assert.deepEqual(keys, ["type", "nodeId", "intent", "rung", ...Object.keys(explainInputBase.properties), "hints", "gap", "source"]);
 	});
 
 	it("an empty commitment is the one authoring problem", () => {
@@ -918,5 +920,67 @@ describe("the quiz role field (predict | check)", () => {
 	it("the display parse KEEPS the role: quizDisplayInputSchema retains type where the base strips it", () => {
 		const cleaned = Value.Clean(quizDisplayInputSchema, { ...valid }) as Record<string, unknown>;
 		assert.equal(cleaned.type, "check", "role survives the display parse (the dock gates collapse + labels on it)");
+	});
+});
+
+// ─── progressive hints (fork, docs/rigor.md) ─────────────────────────────────
+
+describe("progressive hints", () => {
+	const teachQuiz = {
+		type: "check", nodeId: "n1", intent: "step", rung: 2,
+		question: "Q?", options: [{ label: "A", value: "a", explanation: "yes" }, { label: "B", value: "b", explanation: "no" }],
+		explanation: "Because.", correctAnswer: "a",
+	};
+
+	it("questionHints keeps trimmed, non-empty strings, at most TEACH_HINTS_MAX", () => {
+		assert.deepEqual(questionHints({ hints: [" first ", "", 3, "second", "third", "fourth"] }), ["first", "second", "third"]);
+		assert.deepEqual(questionHints({ hints: "not a list" }), []);
+		assert.deepEqual(questionHints({}), []);
+		assert.deepEqual(questionHints(null), []);
+		assert.equal(TEACH_HINTS_MAX, 3);
+	});
+
+	it("only the teach schemas declare hints, capped at three; the display parse keeps them", () => {
+		assert.ok("hints" in quizInputSchema.properties);
+		assert.ok(!("hints" in probeQuizInputSchema.properties), "the prober's quiz has no hints");
+		assert.ok(Value.Check(quizInputSchema, { ...teachQuiz, hints: ["one", "two"] }));
+		assert.ok(!Value.Check(quizInputSchema, { ...teachQuiz, hints: ["1", "2", "3", "4"] }));
+		assert.deepEqual(parseQuizInput({ ...teachQuiz, hints: ["one", "two"] })?.hints, ["one", "two"]);
+		assert.equal(parseQuizInput(teachQuiz)?.hints, undefined, "calls without hints parse as before");
+	});
+
+	function hintedQuestion(hints?: string[]): QuestionData {
+		return {
+			id: "call_h", kind: "quiz", question: "Q?", mode: "single-select",
+			options: [{ label: "A", value: "a" }, { label: "B", value: "b" }], correctIndices: [1], explanation: "E",
+			...(hints ? { hints } : {}), createdAt: new Date().toISOString(),
+		};
+	}
+
+	it("buildAnswer records the hints opened, clamped to what the question carried", () => {
+		const two = hintedQuestion(["h1", "h2"]);
+		const answer = buildAnswer(two, { values: ["a"], hintsRevealed: 1 });
+		assert.equal(answer.hintsRevealed, 1);
+		assert.equal(answer.hintsTotal, 2);
+		assert.equal(buildAnswer(two, { values: ["a"], hintsRevealed: 9 }).hintsRevealed, 2);
+		const none = buildAnswer(two, { values: ["a"] });
+		assert.equal(none.hintsRevealed, undefined, "nothing opened: no fields");
+		assert.equal(none.hintsTotal, undefined);
+		assert.equal(buildAnswer(hintedQuestion(), { values: ["a"], hintsRevealed: 1 }).hintsRevealed, undefined, "a question without hints records none");
+	});
+
+	it("the model sees the count only when hints were opened", () => {
+		const two = hintedQuestion(["h1", "h2"]);
+		const helped = compactAnswerForModel(buildAnswer(two, { values: ["a"], hintsRevealed: 2 }));
+		assert.equal(helped.hintsRevealed, 2);
+		assert.equal(helped.hintsTotal, 2);
+		const alone = compactAnswerForModel(buildAnswer(two, { values: ["a"] }));
+		assert.ok(!("hintsRevealed" in alone) && !("hintsTotal" in alone));
+	});
+
+	it("the client question carries the hints: learner-visible on request, never a key", () => {
+		const client = toClientQuestion(hintedQuestion(["h1"]));
+		assert.deepEqual(client.hints, ["h1"]);
+		assert.ok(!("hints" in toClientQuestion(hintedQuestion())));
 	});
 });

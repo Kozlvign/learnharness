@@ -369,6 +369,37 @@ const teachSourceField = Type.Optional(
 	}),
 );
 
+// ─── progressive hints (fork, docs/rigor.md) ────────────────────────────────
+//
+// A teach question may carry up to TEACH_HINTS_MAX short hints, revealed to
+// the learner one at a time on request, never before. How many were opened
+// rides the answer (hintsRevealed / hintsTotal), so the tutor can weigh the
+// evidence honestly (E6). Mechanics only — what a hint should say lives in
+// the teacher's demand doctrine.
+
+/** At most this many hints per teach question. */
+export const TEACH_HINTS_MAX = 3;
+
+const teachHintsField = Type.Optional(
+	Type.Array(Type.String(), {
+		maxItems: TEACH_HINTS_MAX,
+		description:
+			`Optional progressive hints (at most ${TEACH_HINTS_MAX}), least revealing first. The learner opens them one at a time, ` +
+			"only on request; none is shown up front. Each is a short markdown string (LaTeX allowed) that never states the " +
+			"answer. The answer tells you how many he opened (hintsRevealed of hintsTotal).",
+	}),
+);
+
+/** The hints a persisted teach call carries, as the learner may see them:
+ *  trimmed, empty entries dropped, at most TEACH_HINTS_MAX. Lenient over
+ *  any input (old records carry none; the display parse keeps the field
+ *  only when it is a list of strings). */
+export function questionHints(input: unknown): string[] {
+	const raw = (input as { hints?: unknown } | null | undefined)?.hints;
+	if (!Array.isArray(raw)) return [];
+	return raw.flatMap((hint) => (typeof hint === "string" && hint.trim() ? [hint.trim()] : [])).slice(0, TEACH_HINTS_MAX);
+}
+
 /** The audit tags' cross-field rules, run at the teach tools' call
  *  boundary (execute) — the schema carries the shapes. Empty = clean. */
 export function teachTagProblems(input: { type?: unknown; intent?: unknown; rung?: unknown; gap?: unknown }): string[] {
@@ -451,6 +482,7 @@ export const quizInputObject = Type.Object({
 	intent: teachIntentField,
 	rung: teachRungField,
 	...quizInputBase.properties,
+	hints: teachHintsField,
 	gap: teachGapField,
 	source: teachSourceField,
 });
@@ -464,6 +496,7 @@ export const teachQuizInputObject = Type.Object({
 	intent: teachIntentRequiredField,
 	rung: teachRungField,
 	...quizInputBase.properties,
+	hints: teachHintsField,
 	gap: teachGapField,
 	source: teachSourceField,
 });
@@ -489,6 +522,8 @@ export const quizDisplayInputSchema = Type.Object({
 	...quizInputBase.properties,
 	options: Type.Array(Type.Object(quizDisplayOptionProps), { minItems: 2 }),
 	type: Type.Optional(Type.String()),
+	// Fork: progressive hints (questionHints sanitizes for display).
+	hints: Type.Optional(Type.Array(Type.String())),
 });
 
 // ─── the explain tool (free-recall quizzing, owner 2026-09-27) ─────────────
@@ -540,6 +575,7 @@ export const explainInputObject = Type.Object({
 	intent: teachIntentField,
 	rung: teachRungField,
 	...explainInputBase.properties,
+	hints: teachHintsField,
 	gap: teachGapField,
 	source: teachSourceField,
 });
@@ -552,6 +588,7 @@ export const teachExplainInputObject = Type.Object({
 	intent: teachIntentRequiredField,
 	rung: teachRungField,
 	...explainInputBase.properties,
+	hints: teachHintsField,
 	gap: teachGapField,
 	source: teachSourceField,
 });
@@ -564,6 +601,8 @@ export const teachExplainInputObject = Type.Object({
 export const explainDisplayInputSchema = Type.Object({
 	...explainInputBase.properties,
 	type: Type.Optional(Type.String()),
+	// Fork: progressive hints (questionHints sanitizes for display).
+	hints: Type.Optional(Type.Array(Type.String())),
 });
 
 /** The explain authoring contract: the commitment must exist. Empty
@@ -668,6 +707,9 @@ export interface QuestionData {
 	// quiz only: each option's own "why", keyed by option value
 	// (extractOptionExplanations). NEVER send to the client before answering:
 	optionExplanations?: Record<string, string>;
+	/** Fork: the teach call's progressive hints (questionHints), revealed
+	 *  one at a time on request. Absent when the call carries none. */
+	hints?: string[];
 	createdAt: string;
 }
 
@@ -716,6 +758,10 @@ export interface QuestionAnswerData {
 	correctIndices?: number[]; // quiz only (rendering)
 	committed?: string; // explain only (rendering): the model's committed answer
 	explanation?: string; // quiz only (rendering)
+	/** Fork: how many of the question's progressive hints the learner opened
+	 *  before answering, of how many it carried. Absent when none was opened. */
+	hintsRevealed?: number;
+	hintsTotal?: number;
 	dismissed?: boolean;
 	answeredAt: string;
 }
@@ -728,6 +774,8 @@ export interface ClientQuestion {
 	context?: string;
 	mode: QuestionMode;
 	options: QuizOption[];
+	/** Fork: progressive hints — learner-visible on request, never a key. */
+	hints?: string[];
 }
 
 /** What the server passes to the bridge when the learner answers. */
@@ -743,6 +791,8 @@ export interface AnswerRequest {
 	 *  answer's in text mode, the thinking's in select modes. buildAnswer
 	 *  ignores them; the caller files them under `attachments`. */
 	attachments?: readonly string[];
+	/** Fork: how many progressive hints the learner opened before answering. */
+	hintsRevealed?: number;
 }
 
 /** The confidence slider's snap stops (owner, 2026-10-01): raw probability
@@ -1001,6 +1051,7 @@ export function toClientQuestion(qd: QuestionData): ClientQuestion {
 		context: qd.context,
 		mode: qd.mode,
 		options: qd.options,
+		...(qd.hints?.length ? { hints: qd.hints } : {}),
 	};
 }
 
@@ -1059,6 +1110,14 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		// commitment. The commitment snapshots for the reveal + rendering.
 		base.committed = qd.committedAnswer;
 	}
+	// Fork: progressive hints — recorded only when the learner opened some,
+	// clamped to what the question carried.
+	const hintsTotal = qd.hints?.length ?? 0;
+	const hintsRevealed = Math.min(hintsTotal, Math.max(0, Math.floor(req.hintsRevealed ?? 0)));
+	if (hintsRevealed > 0) {
+		base.hintsRevealed = hintsRevealed;
+		base.hintsTotal = hintsTotal;
+	}
 	return base;
 }
 
@@ -1114,5 +1173,10 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 	const thinking = ad.thinking ?? ad.note;
 	if (thinking) out.thinking = expandCitationsForModel(thinking);
 	if (ad.readingThinking) out.thinkingWhileReading = expandCitationsForModel(ad.readingThinking);
+	// Fork: the hints he opened before answering — assisted evidence (E6).
+	if (typeof ad.hintsRevealed === "number" && ad.hintsRevealed > 0) {
+		out.hintsRevealed = ad.hintsRevealed;
+		if (typeof ad.hintsTotal === "number") out.hintsTotal = ad.hintsTotal;
+	}
 	return out;
 }

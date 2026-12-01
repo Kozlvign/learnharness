@@ -44,7 +44,7 @@ import { messageMarkdown } from "./session-markdown.ts";
 import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
 import { answeredOptionLetters } from "./answer-presentation.ts";
 import { displayedOptionLetter, questionDisplayOptions, type AnswerAttachments, type QuestionAnswerData } from "./question-core.ts";
-import { isAttachmentName } from "./attachments.ts";
+import { isAttachmentName, MAX_IMAGES_PER_MESSAGE, parseImageList } from "./attachments.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation } from "./plugin-questions.ts";
@@ -190,13 +190,17 @@ export function sideConversationEntries(record: Pick<ChatRecord, "messages" | "s
 		const label = message.role === "user" ? "Learner" : "Helper";
 		const kind = !previous ? "" : previous.text === message.text ? " (reply status update)" : extendsPrevious ? " (continued reply)" : " (updated wording of the earlier reply)";
 		const quoted = !previous ? (message.quotes ?? []).map((quote) => `Quoted tutor passage:\n${quote}`).join("\n\n") : "";
+		// Fork: the images ride only the helper's own call; the teacher is told
+		// they exist, never sent their bytes (docs/images.md).
+		const images = !previous ? sideImageCount(message) : 0;
+		const imageNote = images > 0 ? `\n(The learner attached ${images === 1 ? "an image" : `${images} images`} to this side question.)` : "";
 		const status = message.pending ? "\n[This helper reply is still generating; later text will arrive in a subsequent update.]" :
 			message.stopped ? "\n[The learner stopped this helper reply; it is incomplete.]" :
 			message.error !== undefined ? "\n[This helper reply failed or was interrupted; any recorded text is incomplete.]" :
 			previous?.pending ? "\n[This helper reply is now complete.]" : "";
 		return {
 			id, role: "custom", customType: "side-question",
-			content: `Recorded learner–helper conversation update\nConversation: ${threadId}\n\n${quoted ? `${quoted}\n\n` : ""}${label}${kind}:\n${text}${status}\n\nEnd of recorded learner–helper conversation update.`,
+			content: `Recorded learner–helper conversation update\nConversation: ${threadId}\n\n${quoted ? `${quoted}\n\n` : ""}${label}${kind}:\n${text}${imageNote}${status}\n\nEnd of recorded learner–helper conversation update.`,
 			// Store only the new suffix in the ledger too, not a growing full
 			// reply copy on every request. Old snapshot entries still decode.
 			details: { threadId, updates: [{ ...message, text, append: extendsPrevious === true }] }, display: false, timestamp: Date.parse(message.at) || 0,
@@ -212,6 +216,11 @@ export const SIDE_QUESTION_MAX_CHARS = 8_000;
 export const SIDE_QUOTES_MAX = 5;
 /** Each attached quote / anchor block is clipped to this many characters. */
 export const SIDE_QUOTE_MAX_CHARS = 4_000;
+
+/** Fork: how many valid attached images a side message carries (docs/images.md). */
+export function sideImageCount(message: Pick<SideChatMessage, "attachments">): number {
+	return Array.isArray(message.attachments) ? message.attachments.filter(isAttachmentName).length : 0;
+}
 
 // ─── input ───────────────────────────────────────────────────────────────────
 
@@ -231,6 +240,8 @@ export interface SideAskInput {
 	requestId?: string;
 	/** Current unsubmitted working; reference context, not a submitted answer. */
 	working?: string;
+	/** Fork: the learner's attached images, by name (docs/images.md). */
+	attachments?: string[];
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -270,7 +281,10 @@ export function parseSideAskInput(raw: unknown): SideAskInput {
 		return { threadId: body.threadId, text: "", quotes: [], retry: true, ...extra };
 	}
 	const text = typeof body.text === "string" ? body.text.trim() : "";
-	if (!text) throw new SideChatInputError("text must be a non-empty string");
+	// Fork: attached images (docs/images.md); a question may be images alone.
+	const attachments = parseImageList(body.attachments);
+	if (attachments === null) throw new SideChatInputError(`attachments must be distinct attachment names, at most ${MAX_IMAGES_PER_MESSAGE}`);
+	if (!text && attachments.length === 0) throw new SideChatInputError("text must be a non-empty string");
 	if (text.length > SIDE_QUESTION_MAX_CHARS) throw new SideChatInputError(`text exceeds ${SIDE_QUESTION_MAX_CHARS} characters`);
 	const quotesRaw = body.quotes ?? [];
 	if (!Array.isArray(quotesRaw) || quotesRaw.some((q) => typeof q !== "string")) {
@@ -286,7 +300,7 @@ export function parseSideAskInput(raw: unknown): SideAskInput {
 			if (citation.length !== 1 || citation[0]!.source !== value || citation[0]!.citation.text.trim() !== clip(quotes[index]!, SIDE_QUOTE_MAX_CHARS)) throw new SideChatInputError("quote citation is invalid or does not match its passage");
 		}
 	}
-	const references = quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] };
+	const references = { ...(quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] }), ...(attachments.length > 0 ? { attachments } : {}) };
 	const threadId = body.threadId;
 	if (threadId !== undefined) {
 		if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw new SideChatInputError("threadId is invalid");
@@ -313,8 +327,8 @@ export function newSideThread(anchor: SideChatAnchor, at = new Date().toISOStrin
 	return { id: `side_${anchor.messageId}`, anchor, open: true, createdAt: at, messages: [] };
 }
 
-export function newSideQuestion(text: string, quotes: readonly string[], at = new Date().toISOString()): SideChatMessage {
-	return { id: newMessageId(), role: "user", text, ...(quotes.length > 0 ? { quotes: [...quotes] } : {}), at };
+export function newSideQuestion(text: string, quotes: readonly string[], at = new Date().toISOString(), attachments: readonly string[] = []): SideChatMessage {
+	return { id: newMessageId(), role: "user", text, ...(quotes.length > 0 ? { quotes: [...quotes] } : {}), ...(attachments.length > 0 ? { attachments: [...attachments] } : {}), at };
 }
 
 /** Is `partId` real, settled teacher prose in this record? The anchor's
@@ -411,6 +425,11 @@ function answeredQuestionMarkdown(result: ToolResultMessage, input: Record<strin
 	if (typeof thinking === "string" && thinking.trim()) lines.push(`*The learner's thinking:* ${thinking.trim()}`);
 	const attached = attachedImagesNote(answer.attachments);
 	if (attached) lines.push(attached);
+	// Fork: progressive hints opened before answering (docs/rigor.md).
+	if (typeof answer.hintsRevealed === "number" && answer.hintsRevealed > 0) {
+		const total = typeof answer.hintsTotal === "number" ? answer.hintsTotal : undefined;
+		lines.push(`The learner opened ${answer.hintsRevealed}${total !== undefined ? ` of ${total}` : ""} hint${(total ?? answer.hintsRevealed) === 1 ? "" : "s"} before answering.`);
+	}
 	if (answer.explanation) lines.push(`**Explanation shown to the learner:** ${answer.explanation}`);
 	if (answer.committed) lines.push(`**The teacher's committed answer, shown to the learner:** ${answer.committed}`);
 	return lines.join("\n\n");
@@ -604,6 +623,8 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 export interface SideModelTurn {
 	role: "user" | "assistant";
 	text: string;
+	/** Fork: user turns only — the learner's attached images, by name (docs/images.md). */
+	attachments?: string[];
 }
 
 function quoteBlocks(quotes: readonly string[] | undefined): string {
@@ -629,8 +650,9 @@ export function sideChatModelTurns(thread: SideChatThread, lessonDocument: strin
 			}
 			const quotes = quoteBlocks(message.quotes);
 			if (quotes) parts.push(`The learner highlighted:\n\n${quotes}`);
-			parts.push(`Side question: ${message.text}`);
-			turns.push({ role: "user", text: parts.join("\n\n") });
+			const images = sideImageCount(message);
+			parts.push(`Side question: ${message.text || (images === 1 ? "(the attached image)" : "(the attached images)")}`);
+			turns.push({ role: "user", text: parts.join("\n\n"), ...(images > 0 ? { attachments: message.attachments!.filter(isAttachmentName) } : {}) });
 		} else {
 			const notes: string[] = [];
 			if (message.stopped) notes.push("(The learner stopped this answer here.)");

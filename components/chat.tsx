@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
@@ -144,9 +144,14 @@ import { MessageReadAloud } from "@/components/reading/message-read-aloud";
 import { messageSpeechMarkdown, SessionReading } from "@/components/reading/session-reading";
 import { SidePanelContext, type SidePanelControls } from "@/components/side-panel-context";
 // Fork: notebook (docs/notebook.md).
-import { NotebookDrawer, type NotebookPeek, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
+import { NOTEBOOK_HINT_REQUEST, NotebookDrawer, notebookHintContent, notebookShowsWork, type NotebookHintRequest, type NotebookPeek, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
 import { NotebookDockButton } from "@/components/notebook/notebook-button";
 import { useNotebookDock } from "@/components/notebook/use-notebook";
+import { uploadImageFile } from "@/components/attachments/use-composer-images";
+// Fork: progressive hints and the stuck nudge (docs/rigor.md, docs/reading-flow.md).
+import { questionHints } from "@/src/core";
+import { useReadingPrefs } from "@/components/reading/reading-prefs";
+import { StuckNudgeBanner, useStuckNudge } from "@/components/reading/stuck-nudge";
 import { findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, workedExampleMaterialId, type SessionMaterial } from "@/components/session-materials";
 // Fork: worked examples (docs/worked-examples.md).
 import { WorkedExampleRevealProvider } from "@/components/worked-example";
@@ -783,9 +788,12 @@ export function Chat({
 		if (requiresReveal && readingImagesRef.current?.isUploading()) return;
 		// Fork: the attached images by channel, captured with the rest (docs/images.md).
 		let fieldImages: readonly string[] = [], readingImages: readonly string[] = [];
+		// Fork: the hints opened before answering (docs/rigor.md): host-owned, like the images.
+		let hintsRevealed = 0;
 		void runSubmission(target, () => {
 			const raw = capture();
 			fieldImages = raw.attachments ?? [];
+			hintsRevealed = raw.hintsRevealed ?? 0;
 			readingImages = requiresReveal ? readingImagesRef.current?.names() ?? [] : [];
 			saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current, readingAttachments: readingImages });
 			return { type: "answer", answer: {
@@ -799,7 +807,7 @@ export function Chat({
 		}, async (prepared, attempt) => {
 			if (prepared.type !== "answer") return false;
 			const raw = validatePluginBuiltinSubmissionAnswer(question, prepared.answer, question.mode === "text" && fieldImages.length > 0);
-			const answer = buildAnswer(question, { ...raw, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}) }, original.tool);
+			const answer = buildAnswer(question, { ...raw, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}), ...(hintsRevealed > 0 ? { hintsRevealed } : {}) }, original.tool);
 			const images = submissionImages(prepared, target.channels);
 			const attachments = answerAttachments({ [question.mode === "text" ? "answer" : "thinking"]: fieldImages, readingThinking: readingImages });
 			// Save newer native edits without changing the prepared payload.
@@ -1104,6 +1112,24 @@ export function Chat({
 			});
 		} else sideThread.open(args);
 	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
+	// Fork: hint requests from the notebook and the stuck nudge (docs/notebook.md,
+	// docs/reading-flow.md): the current step's side conversation opens with the
+	// request already sent, the page's sketch attached and its notes as working.
+	const sideHintSegment = sideThread.currentSegmentId;
+	const sideHintAnswering = sideThread.state?.segmentId === sideHintSegment && sideThread.state?.answering === true;
+	const sideHint = useMemo(() => sideHintSegment ? {
+		ask: async ({ anchor, image, notes }: NotebookHintRequest): Promise<string | null> => {
+			if (sideHintAnswering) return "The side conversation is still answering. Ask again when it finishes.";
+			// A dictation into another side conversation lands there first.
+			if (recording.active && recording.destinationId?.startsWith("side:")) await recording.finishFor(recording.destinationId);
+			const attachments = image ? [await uploadImageFile(image)] : [];
+			await sideThread.openAndAsk({ sourceMessageId: sideHintSegment, anchor: { kind: "element", element: anchor } }, NOTEBOOK_HINT_REQUEST,
+				{ attachments, ...(notes ? { working: `Notebook notes:\n${notes}` } : {}) });
+			// A failed request shows its error in the side conversation itself.
+			return null;
+		},
+		open: (anchor: HTMLElement) => openSideThread({ sourceMessageId: sideHintSegment, anchor: { kind: "element", element: anchor } }),
+	} : null, [sideHintSegment, sideHintAnswering, recording.active, recording.destinationId, recording.finishFor, sideThread.openAndAsk, openSideThread]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
@@ -2448,6 +2474,7 @@ export function Chat({
 					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
 					dictationCancel={dictation.cancel}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
+					sideHint={sideHint}
 					setupCta={
 						zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
@@ -2544,7 +2571,7 @@ export function Chat({
 								readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
 								dictation={sideDictationFor(sideThread.state.threadId)}
 								onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
-								onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
+								onAsk={(text, retry, attachments) => sideThread.ask(text, retry, sideThread.state!.threadId, { attachments })}
 								onStop={sideThread.stop}
 								onExpand={sideThread.expand}
 								onFloat={sideThread.float}
@@ -2564,7 +2591,7 @@ export function Chat({
 						dictation={sideDictationFor(sideThread.state.threadId)}
 						onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}
 						composer={() => composerInputRef.current}
-						onAsk={(text, retry) => sideThread.ask(text, retry, sideThread.state!.threadId)}
+						onAsk={(text, retry, attachments) => sideThread.ask(text, retry, sideThread.state!.threadId, { attachments })}
 						onStop={sideThread.stop}
 						onExpand={sideThread.expand}
 						onFloat={sideThread.float}
@@ -2814,6 +2841,7 @@ export function DockOverlay({
 	dictationCancel,
 	setupCta,
 	queuedSteers,
+	sideHint,
 }: {
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
@@ -2892,6 +2920,9 @@ export function DockOverlay({
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
+	/** Fork: the current step's side conversation, for hint requests from the
+	 *  notebook and the stuck nudge (docs/notebook.md); null without a step. */
+	sideHint?: { ask(request: NotebookHintRequest): Promise<string | null>; open(anchor: HTMLElement): void } | null;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
@@ -2997,6 +3028,30 @@ export function DockOverlay({
 	const notebookOpen = notebook.open;
 	const notebookOpenRef = useRef(notebookOpen);
 	notebookOpenRef.current = notebookOpen;
+	// Only whether the page has work to send: typing and drawing re-render the
+	// drawer, never this overlay (the page itself is read when the nudge is used).
+	const notebookHasWork = useSyncExternalStore(notebook.store.subscribe,
+		() => { const snapshot = notebook.store.getSnapshot(); return notebookShowsWork(snapshot.page, snapshot.prefs.mode); }, () => false);
+	// Fork: progressive hints (docs/rigor.md): one count per question, shared by
+	// the question dock and the notebook's peek strip, sent with the answer.
+	const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
+	const nativeQuestionId = pending && !pluginQuestion ? pending.toolCallId : null;
+	const pendingHints = useMemo(() => (pending && !pluginQuestion ? questionHints(pending.input) : []), [pending, pluginQuestion]);
+	const hintsOpen = nativeQuestionId ? Math.min(revealedHints[nativeQuestionId] ?? 0, pendingHints.length) : 0;
+	// Fork: the stuck nudge (docs/reading-flow.md): only on an opened teach check.
+	const { prefs: readingPrefs } = useReadingPrefs();
+	const stuck = useStuckNudge({
+		key: nativeQuestionId,
+		active: !!nativeQuestionId && requiresReveal && !revealPending,
+		enabled: readingPrefs.stuckNudge.enabled,
+		minutes: readingPrefs.stuckNudge.minutes,
+	});
+	const revealHint = useCallback(() => {
+		if (!nativeQuestionId) return;
+		const total = pendingHints.length;
+		setRevealedHints((current) => ({ ...current, [nativeQuestionId]: Math.min(total, (current[nativeQuestionId] ?? 0) + 1) }));
+		if (stuck.due) stuck.dismiss();
+	}, [nativeQuestionId, pendingHints.length, stuck.due, stuck.dismiss]);
 	const mode = pluginQuestion ? `plugin-question:${pendingId}` : unreadablePlugin ? "unreadable-plugin-question" : pending
 		? `question:${pending.key}`
 		: practice
@@ -3363,6 +3418,25 @@ export function DockOverlay({
 				: practice
 					? { label: "Send to thinking", images: true }
 					: { label: "Send to message", images: true };
+	// Fork: progressive hints and the stuck nudge (docs/rigor.md, docs/reading-flow.md).
+	const hintsState = nativeQuestionId && pendingHints.length > 0 ? { items: pendingHints, revealed: hintsOpen, onReveal: revealHint } : null;
+	// The banner's own button leaves with it; the dock is the conversation's anchor.
+	const askNudgeHint = sideHint ? (anchor: HTMLElement) => {
+		const at = dockRef.current ?? anchor;
+		const { page, prefs } = notebook.store.getSnapshot();
+		if (!page || !notebookShowsWork(page, prefs.mode)) { sideHint.open(at); return; }
+		void notebookHintContent(page, prefs.mode)
+			.then((content) => (content ? sideHint.ask({ anchor: at, ...content }) : (sideHint.open(at), null)))
+			.catch(() => sideHint.open(at));
+	} : undefined;
+	const nudgeBanner = stuck.due ? (
+		<StuckNudgeBanner
+			onNextHint={hintsState && hintsOpen < pendingHints.length ? revealHint : undefined}
+			onAskHint={askNudgeHint}
+			askLabel={notebookHasWork ? "Ask for a hint on my notebook" : "Ask a side question"}
+			onDismiss={stuck.dismiss}
+		/>
+	) : null;
 
 	return (
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
@@ -3448,6 +3522,9 @@ export function DockOverlay({
 									compactionRunning={compactionRunning}
 									layoutRequest={layoutRequest}
 									onLayout={setQuestionLayout}
+									hintsRevealed={hintsOpen}
+									onRevealHint={hintsState ? revealHint : undefined}
+									nudge={notebookOpen ? null : nudgeBanner}
 								/>
 							) : pluginPractice ? (
 								<PluginProblemDock {...pluginPractice} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
@@ -3483,6 +3560,9 @@ export function DockOverlay({
 							onClose={() => notebook.setOpen(false)}
 							peek={notebookPeek}
 							sendTarget={notebookSend}
+							onAskHint={sideHint ? (request) => { if (stuck.due) stuck.dismiss(); return sideHint.ask(request); } : undefined}
+							hints={notebookPeek?.kind === "question" ? hintsState : null}
+							nudge={nudgeBanner}
 						/>
 					)}
 					{/* The stats row: beneath the composer/question shell, not

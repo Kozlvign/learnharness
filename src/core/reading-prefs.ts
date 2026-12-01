@@ -30,7 +30,21 @@ export interface ReadingPrefs {
 	/** Sessions open in block focus mode. */
 	focusMode: boolean;
 	tts: ReadAloudPrefs;
+	/** A quiet hint invitation after a while on an open check (no visible timer). */
+	stuckNudge: StuckNudgePrefs;
 }
+
+/** The stuck nudge (fork, docs/reading-flow.md): after `minutes` of the tab
+ *  visible with a teach check open and unanswered, the check offers its
+ *  next hint or a hint on the notebook's working. */
+export interface StuckNudgePrefs {
+	enabled: boolean;
+	minutes: number;
+}
+
+export const STUCK_NUDGE_MIN_MINUTES = 1;
+export const STUCK_NUDGE_MAX_MINUTES = 30;
+export const DEFAULT_STUCK_NUDGE: Readonly<StuckNudgePrefs> = Object.freeze({ enabled: true, minutes: 4 });
 
 export const TTS_RATE_MIN = 0.8;
 export const TTS_RATE_MAX = 1.75;
@@ -45,6 +59,7 @@ export const DEFAULT_READING_PREFS: Readonly<ReadingPrefs> = Object.freeze({
 	leftAlignMath: true,
 	focusMode: false,
 	tts: DEFAULT_READ_ALOUD,
+	stuckNudge: DEFAULT_STUCK_NUDGE,
 });
 
 /** Writes need this header and a same-origin request, like the other fork controls. */
@@ -80,6 +95,15 @@ function sanitizeTts(raw: unknown, base: ReadAloudPrefs): ReadAloudPrefs {
 	};
 }
 
+/** Whole minutes within the bounds; anything else keeps `base`. */
+function sanitizeStuckNudge(raw: unknown, base: StuckNudgePrefs): StuckNudgePrefs {
+	const r = isObject(raw) ? raw : {};
+	const minutes = typeof r.minutes === "number" && Number.isFinite(r.minutes)
+		? Math.round(Math.min(STUCK_NUDGE_MAX_MINUTES, Math.max(STUCK_NUDGE_MIN_MINUTES, r.minutes)))
+		: base.minutes;
+	return { enabled: typeof r.enabled === "boolean" ? r.enabled : base.enabled, minutes };
+}
+
 /** Keeps only valid entries, the newest last, at most READING_MAX_SESSION_PACES. */
 function sanitizeSessionPaces(raw: unknown): Record<string, TeachingPace> {
 	if (!isObject(raw)) return {};
@@ -96,6 +120,7 @@ export function sanitizeReadingPrefs(raw: unknown): ReadingPrefs {
 		leftAlignMath: typeof r.leftAlignMath === "boolean" ? r.leftAlignMath : DEFAULT_READING_PREFS.leftAlignMath,
 		focusMode: typeof r.focusMode === "boolean" ? r.focusMode : DEFAULT_READING_PREFS.focusMode,
 		tts: sanitizeTts(r.tts, DEFAULT_READ_ALOUD),
+		stuckNudge: sanitizeStuckNudge(r.stuckNudge, DEFAULT_STUCK_NUDGE),
 	};
 }
 
@@ -106,13 +131,14 @@ export interface ReadingPrefsPatch {
 	leftAlignMath?: boolean;
 	focusMode?: boolean;
 	tts?: Partial<ReadAloudPrefs>;
+	stuckNudge?: Partial<StuckNudgePrefs>;
 	session?: { chatId: string; pace: TeachingPace | null };
 }
 
 /** Applies a patch, or answers null when any field it carries is invalid. */
 export function applyReadingPrefsPatch(prefs: ReadingPrefs, raw: unknown): ReadingPrefs | null {
 	if (!isObject(raw)) return null;
-	const next: ReadingPrefs = { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts } };
+	const next: ReadingPrefs = { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts }, stuckNudge: { ...prefs.stuckNudge } };
 	if (raw.defaultPace !== undefined) {
 		if (!isTeachingPace(raw.defaultPace)) return null;
 		next.defaultPace = raw.defaultPace;
@@ -128,6 +154,13 @@ export function applyReadingPrefsPatch(prefs: ReadingPrefs, raw: unknown): Readi
 	if (raw.tts !== undefined) {
 		if (!isObject(raw.tts)) return null;
 		next.tts = sanitizeTts({ ...next.tts, ...raw.tts }, next.tts);
+	}
+	if (raw.stuckNudge !== undefined) {
+		const nudge = raw.stuckNudge;
+		if (!isObject(nudge)) return null;
+		if (nudge.enabled !== undefined && typeof nudge.enabled !== "boolean") return null;
+		if (nudge.minutes !== undefined && (typeof nudge.minutes !== "number" || !Number.isFinite(nudge.minutes))) return null;
+		next.stuckNudge = sanitizeStuckNudge({ ...next.stuckNudge, ...nudge }, next.stuckNudge);
 	}
 	if (raw.session !== undefined) {
 		const session = raw.session;

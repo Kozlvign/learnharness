@@ -35,9 +35,25 @@ function req(opts: { method?: string; body?: unknown; header?: boolean; origin?:
 // ─── the record ───────────────────────────────────────────────────────────────
 
 describe("reading preferences record", () => {
-	it("defaults: concise, math left, focus off, a calm voice", () => {
+	it("defaults: concise, math left, focus off, a calm voice, the stuck nudge on at 4 minutes", () => {
 		const prefs = core.sanitizeReadingPrefs(undefined);
-		assert.deepEqual(prefs, { defaultPace: "concise", sessionPaces: {}, leftAlignMath: true, focusMode: false, tts: { voiceURI: "", rate: 1.2, pitch: 0.92 } });
+		assert.deepEqual(prefs, { defaultPace: "concise", sessionPaces: {}, leftAlignMath: true, focusMode: false, tts: { voiceURI: "", rate: 1.2, pitch: 0.92 }, stuckNudge: { enabled: true, minutes: 4 } });
+	});
+
+	// Fork: the stuck nudge (docs/reading-flow.md).
+	it("the stuck nudge: whole minutes clamped to 1–30, patches validated, the rest kept", () => {
+		assert.deepEqual(core.sanitizeReadingPrefs({ stuckNudge: { enabled: false, minutes: 90.4 } }).stuckNudge, { enabled: false, minutes: core.STUCK_NUDGE_MAX_MINUTES });
+		assert.deepEqual(core.sanitizeReadingPrefs({ stuckNudge: { enabled: "no", minutes: 0 } }).stuckNudge, { enabled: true, minutes: core.STUCK_NUDGE_MIN_MINUTES });
+		assert.deepEqual(core.sanitizeReadingPrefs({ stuckNudge: "x" }).stuckNudge, { enabled: true, minutes: 4 });
+		const base = core.sanitizeReadingPrefs(undefined);
+		const off = core.applyReadingPrefsPatch(base, { stuckNudge: { enabled: false } })!;
+		assert.deepEqual(off.stuckNudge, { enabled: false, minutes: 4 }, "a partial patch keeps the minutes");
+		const slower = core.applyReadingPrefsPatch(off, { stuckNudge: { minutes: 6.6 } })!;
+		assert.deepEqual(slower.stuckNudge, { enabled: false, minutes: 7 });
+		assert.equal(core.applyReadingPrefsPatch(base, { stuckNudge: { enabled: 1 } }), null);
+		assert.equal(core.applyReadingPrefsPatch(base, { stuckNudge: { minutes: "4" } }), null);
+		assert.equal(core.applyReadingPrefsPatch(base, { stuckNudge: [] }), null);
+		assert.deepEqual(base.stuckNudge, { enabled: true, minutes: 4 }, "the input record is never mutated");
 	});
 
 	it("sanitizes what it reads: invalid fields fall back, numbers clamp", () => {
@@ -269,6 +285,44 @@ describe("delivery audit (P2, P3)", () => {
 		const flags = auditChat(record(proof, [call])).flags;
 		assert.ok(!flags.some((flag) => flag.rule === "P2"));
 		assert.ok(!flags.some((flag) => flag.rule === "P3"));
+	});
+
+	// P1: a new step's check, a repair or a worked example without its core callout.
+	function checkTurn(teaching: string, args: Record<string, unknown>, result: "answered" | "rejected" | "open" = "answered") {
+		let t = 0;
+		const at = () => ++t;
+		const call = { type: "toolCall", id: "q1", name: "quiz", arguments: { nodeId: "n1", question: "Q?", options: [{ label: "a" }, { label: "b" }], explanation: "E", correctAnswer: "a", ...args } };
+		return {
+			id: "chat_p1", title: "P1", messages: [
+				{ role: "user", content: [{ type: "text", text: "Quero aprender." }], timestamp: at() },
+				{ role: "custom", customType: "probe-handoff", content: "", display: false, details: null, timestamp: at() },
+				{ role: "assistant", content: [{ type: "text", text: teaching }, call], stopReason: "toolUse", timestamp: at(), api: "x", provider: "x", model: "m", usage: {} },
+				...(result === "open" ? [] : [{ role: "toolResult", toolCallId: "q1", toolName: "quiz", content: [{ type: "text", text: "{}" }], details: result === "answered" ? { kind: "quiz", correct: true, answers: [], dontKnow: false, questionText: "Q?" } : {}, isError: result === "rejected", timestamp: at() }]),
+			],
+		} as never;
+	}
+	const p1 = (rec: never) => auditChat(rec).flags.filter((flag) => flag.rule === "P1");
+
+	it("flags P1 on a new step's check or a repair taught without a [!IMPORTANT] core", () => {
+		assert.equal(p1(checkTurn("Texto do passo.", { type: "check", intent: "step", rung: 2 })).length, 1);
+		assert.equal(p1(checkTurn("Texto do reparo.", { type: "check", intent: "repair", rung: 1, gap: "g" })).length, 1);
+		assert.equal(p1(checkTurn("Ainda sem resposta.", { type: "check", intent: "step", rung: 2 }, "open")).length, 1, "an open check was posed too");
+		assert.match(p1(checkTurn("Texto do passo.", { type: "check", intent: "step", rung: 2 }))[0]!.message, /\[!IMPORTANT\]/);
+	});
+
+	it("no P1 with the callout, on predictions, climbs and reviews, or on a rejected call", () => {
+		const core = "> [!IMPORTANT]\n> A regra central.\n\nDesenvolvimento.";
+		assert.equal(p1(checkTurn(core, { type: "check", intent: "step", rung: 2 })).length, 0);
+		assert.equal(p1(checkTurn("Pense antes.", { type: "predict", intent: "step" })).length, 0);
+		assert.equal(p1(checkTurn("Mais difícil.", { type: "check", intent: "climb", rung: 3 })).length, 0);
+		assert.equal(p1(checkTurn("Lembra?", { type: "check", intent: "review", rung: 2 })).length, 0);
+		assert.equal(p1(checkTurn("Texto.", { type: "check", intent: "step", rung: 2 }, "rejected")).length, 0);
+	});
+
+	it("flags P1 on a worked example taught without the callout", () => {
+		const call = { type: "toolCall", id: "we1", name: "worked_example", arguments: { problem: "P", steps: [{ label: "L", detail: "D" }] } };
+		assert.ok(auditChat(record("Veja o exemplo.", [call])).flags.some((flag) => flag.rule === "P1"));
+		assert.ok(!auditChat(record("> [!important]\n> O núcleo.", [call])).flags.some((flag) => flag.rule === "P1"));
 	});
 });
 

@@ -37,6 +37,12 @@ The pace chip in the session's top bar (teaching sessions only) switches the ses
 
 *Thinking while reading*, the field under the lesson while a check waits, now asks for the core idea in one sentence, in the learner's own words, and has its own **Dictate** button (the same dictation as **Ctrl+D**, landing in this field). It stays optional: the check opens and answers as before.
 
+### When a check stalls
+
+A teach check can carry progressive hints, opened one at a time under the question ([rigor](rigor.md#progressive-hints)). After a while on an opened check (4 minutes by default), a quiet line appears above the answer field, or in the notebook while it is open: *Stuck? A hint can show the next step.* It offers **Show the next hint** when the check has one left, and **Ask for a hint on my notebook** when the notebook's page has notes or a sketch ([notebook](notebook.md#asking-for-a-hint)), otherwise **Ask a side question**. Its close button, or any of its actions, puts it away for that check.
+
+No timer is ever shown. Time counts per check, only while the window is visible, and a long pause such as a sleeping computer does not count. Predictions, probe questions and checks still behind their invitation don't count. **Settings → Reading → Gentle hint nudge when stuck** turns it off; **Nudge after** sets the minutes (1–30).
+
 ## Storage
 
 The preferences live in `<data>/reading.json`, beside upstream's settings record, so upstream's settings schema is untouched:
@@ -47,7 +53,8 @@ The preferences live in `<data>/reading.json`, beside upstream's settings record
 	"sessionPaces": { "<chat id>": "question-first" },
 	"leftAlignMath": true,
 	"focusMode": false,
-	"tts": { "voiceURI": "", "rate": 1.2, "pitch": 0.92 }
+	"tts": { "voiceURI": "", "rate": 1.2, "pitch": 0.92 },
+	"stuckNudge": { "enabled": true, "minutes": 4 }
 }
 ```
 
@@ -55,8 +62,9 @@ A session whose pace equals the default has no entry; at most 500 sessions keep 
 
 ## The audit
 
-`npm run audit:session` flags two delivery rules (review leads, the transcript decides):
+`npm run audit:session` flags three delivery rules (review leads, the transcript decides):
 
+- **P1**: a teaching turn that shows a `worked_example` or poses a new step's check (`intent: step`, `type: check`) or a repair, with no `> [!IMPORTANT]` callout. Predictions, climbs, reviews, challenges, exams and exercises carry no new core and are exempt.
 - **P2**: a teaching turn with a numbered list of three or more items, two of them with math, and no `worked_example` card.
 - **P3**: a teaching turn whose visible prose, without collapsed blocks, code and diagrams, is longer than 1800 characters.
 
@@ -64,8 +72,8 @@ A session whose pace equals the default has no entry; at most 500 sessions keep 
 
 - `src/core/reading-prefs.ts`: the record, its sanitizer and patches, the effective pace and the `<teaching_pace>` note. `src/core/tts-text.ts`: Markdown and LaTeX as speech, in Portuguese and English, and the short pieces a voice reads.
 - `src/agent/reading-prefs.ts`: the file (read again only when it changes on disk) and the note for a session; `src/server/reading-http.ts` and `app/api/reading/route.ts`: the route.
-- `components/reading/`: the client store and runtime (`reading-prefs.tsx`), the session controls (`session-reading-controls.tsx`), block focus mode (`focus-mode.tsx`), read aloud (`read-aloud.ts`, `message-read-aloud.tsx`), the settings section (`reading-settings.tsx`), the Focused reading preset (`focused-reading.tsx`) and the reading field's extras (`reading-thinking-extras.tsx`).
-- `src/core/teaching-audit.ts`: the P2 and P3 flags.
+- `components/reading/`: the client store and runtime (`reading-prefs.tsx`), the session controls (`session-reading-controls.tsx`), block focus mode (`focus-mode.tsx`), read aloud (`read-aloud.ts`, `message-read-aloud.tsx`), the settings section (`reading-settings.tsx`), the Focused reading preset (`focused-reading.tsx`), the reading field's extras (`reading-thinking-extras.tsx`) and the stuck nudge's timer and line (`stuck-nudge.tsx`, placed by `DockOverlay` in `components/chat.tsx`).
+- `src/core/teaching-audit.ts`: the P1, P2 and P3 flags.
 
 Upstream files touched (small, marked "Fork"):
 
@@ -80,4 +88,4 @@ Upstream files touched (small, marked "Fork"):
 - `src/agent/teacher-agent.ts`: the pace note; `src/agent/prompts/teacher/20-teaching.md`, `src/agent/prompts/shared/40-formatting.md`: the doctrine's hooks.
 - `src/core/index.ts`, `src/server/index.ts`: exports.
 
-The composed teacher prompt guard in `tests/jobs.test.ts` goes from 66k to 68k characters (the teacher is now about 66.6k). The texts are in the pt-BR catalog ([language](language.md)). `tests/reading-flow.test.ts` and `tests/reading-flow-ui.test.tsx` cover the record, the file and route, the doctrine and the note, speech text, the audit flags, the collapsed block, the invitation, the reading field, the preset, the settings, the voice picker, read aloud, the pace chip and focus mode.
+The composed teacher prompt guard in `tests/jobs.test.ts` goes from 66k to 68k characters (the teacher is now about 66.6k). The texts are in the pt-BR catalog ([language](language.md)). `tests/reading-flow.test.ts` and `tests/reading-flow-ui.test.tsx` cover the record, the file and route, the doctrine and the note, speech text, the audit flags, the collapsed block, the invitation, the reading field, the preset, the settings, the voice picker, read aloud, the pace chip and focus mode; `tests/progressive-hints.test.tsx` covers the stuck nudge's timing, its line and its settings row.
