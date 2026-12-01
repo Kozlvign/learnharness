@@ -71,6 +71,18 @@ describe("notebook record sanitizer", () => {
 		assert.equal(dense.pages[0]!.strokes[0]!.points.length, NOTEBOOK_LIMITS.pointsPerStroke);
 	});
 
+	it("keeps where a page's sketch was moved, inside the coordinate cap", () => {
+		assert.deepEqual(emptyNotebookDocument().pages[0]!.pan, { x: 0, y: 0 });
+		const pan = (value: unknown) => sanitizeNotebookDocument({ pages: [{ id: "p", pan: value }] })!.pages[0]!.pan;
+		assert.deepEqual(pan({ x: -880.26, y: 40 }), { x: -880.3, y: 40 });
+		assert.deepEqual(pan({ x: 5e9, y: -5e9 }), { x: NOTEBOOK_LIMITS.coordinate, y: -NOTEBOOK_LIMITS.coordinate });
+		assert.deepEqual(pan({ x: -0.04, y: 0 }), { x: 0, y: 0 }, "never a negative zero");
+		assert.deepEqual(pan(undefined), { x: 0, y: 0 }, "a page saved before positions were kept opens at the origin");
+		assert.deepEqual(pan({ x: "1", y: 2 }), { x: 0, y: 0 });
+		assert.deepEqual(pan({ x: Infinity, y: 2 }), { x: 0, y: 0 });
+		assert.deepEqual(pan([1, 2]), { x: 0, y: 0 });
+	});
+
 	it("tells whether a notebook holds anything", () => {
 		assert.equal(notebookHasContent(null), false);
 		assert.equal(notebookHasContent(emptyNotebookDocument()), false);
@@ -208,6 +220,31 @@ describe("notebook store", () => {
 		store.undo();
 		assert.equal(store.getSnapshot().page!.strokes.length, 2, "clearing is one undoable step");
 		await store.flush();
+	});
+
+	it("saves where each page's sketch was moved, with no undo step", async () => {
+		const { transport, saved } = fakeTransport();
+		const store = new NotebookStore("chat_a", transport);
+		await store.ensureLoaded();
+		const first = store.getSnapshot().page!;
+		store.setPan({ x: -880, y: 40 });
+		assert.deepEqual(store.getSnapshot().page!.pan, { x: -880, y: 40 });
+		assert.equal(store.getSnapshot().canUndo, false, "moving the page is not an undo step");
+		assert.equal(store.getSnapshot().page!.updatedAt, first.updatedAt, "a position is not content");
+		assert.equal(store.getSnapshot().hasSessionContent, false);
+		await store.flush();
+		assert.equal(saved.length, 1);
+		assert.deepEqual(saved[0]!.document.pages[0]!.pan, { x: -880, y: 40 });
+		store.setPan({ x: -880, y: 40 });
+		await store.flush();
+		assert.equal(saved.length, 1, "the same position saves nothing");
+		store.addPage();
+		assert.deepEqual(store.getSnapshot().page!.pan, { x: 0, y: 0 }, "a new page starts at its origin");
+		store.selectPage(first.id);
+		assert.deepEqual(store.getSnapshot().page!.pan, { x: -880, y: 40 });
+		store.setPan({ x: 0, y: 0 });
+		await store.flush();
+		assert.deepEqual(saved.at(-1)!.document.pages[0]!.pan, { x: 0, y: 0 }, "Back to start saves the origin");
 	});
 
 	it("adds, renames, deletes and restores pages, never the last one", async () => {

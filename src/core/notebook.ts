@@ -46,8 +46,13 @@ export interface NotebookPage {
 	title: string;
 	text: string;
 	strokes: NotebookStroke[];
+	/** Where the sketch was moved to: the page origin's offset on screen, in
+	 *  CSS pixels. A page opens there again (docs/notebook.md). */
+	pan: NotebookPan;
 	updatedAt: string;
 }
+
+export interface NotebookPan { x: number; y: number }
 
 export interface NotebookDocument {
 	version: typeof NOTEBOOK_VERSION;
@@ -120,7 +125,7 @@ function isoOr(value: unknown, fallback: string): string {
 }
 
 export function emptyNotebookPage(now: Date = new Date()): NotebookPage {
-	return { id: newNotebookId("page"), title: "", text: "", strokes: [], updatedAt: now.toISOString() };
+	return { id: newNotebookId("page"), title: "", text: "", strokes: [], pan: { x: 0, y: 0 }, updatedAt: now.toISOString() };
 }
 
 export function emptyNotebookDocument(now: Date = new Date()): NotebookDocument {
@@ -130,17 +135,28 @@ export function emptyNotebookDocument(now: Date = new Date()): NotebookDocument 
 
 const round = (value: number, step: number) => Math.round(value / step) * step;
 
+/** A coordinate inside the cap, to a tenth of a pixel. */
+function notebookCoordinate(value: number): number {
+	const limit = NOTEBOOK_LIMITS.coordinate;
+	return Number(round(Math.min(limit, Math.max(-limit, value)), 0.1).toFixed(1));
+}
+
 function sanitizePoint(value: unknown): NotebookPoint | null {
 	if (!Array.isArray(value) || value.length < 2) return null;
 	const [x, y, p] = value as unknown[];
 	if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-	const limit = NOTEBOOK_LIMITS.coordinate;
 	const pressure = typeof p === "number" && Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0.5;
-	return [
-		Number(round(Math.min(limit, Math.max(-limit, x)), 0.1).toFixed(1)),
-		Number(round(Math.min(limit, Math.max(-limit, y)), 0.1).toFixed(1)),
-		Number(pressure.toFixed(2)),
-	];
+	return [notebookCoordinate(x), notebookCoordinate(y), Number(pressure.toFixed(2))];
+}
+
+/** A page's sketch position; anything unreadable (or a file from before
+ *  positions were kept) opens at the origin. */
+export function sanitizeNotebookPan(value: unknown): NotebookPan {
+	if (!isObject(value)) return { x: 0, y: 0 };
+	const { x, y } = value;
+	if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return { x: 0, y: 0 };
+	// `+ 0` turns a rounded -0 into 0.
+	return { x: notebookCoordinate(x) + 0, y: notebookCoordinate(y) + 0 };
 }
 
 function sanitizeStroke(value: unknown, budget: { points: number }, ids: Set<string>): NotebookStroke | null {
@@ -185,6 +201,7 @@ function sanitizePage(value: unknown, budget: { points: number }, ids: Set<strin
 		title: typeof value.title === "string" ? value.title.replace(/\s+/g, " ").trim().slice(0, NOTEBOOK_LIMITS.title) : "",
 		text: typeof value.text === "string" ? value.text.slice(0, NOTEBOOK_LIMITS.text) : "",
 		strokes,
+		pan: sanitizeNotebookPan(value.pan),
 		updatedAt: isoOr(value.updatedAt, now),
 	};
 }
