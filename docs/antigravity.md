@@ -41,14 +41,14 @@ At most six sessions are live at once. A session waiting for the learner closes 
 
 Starting agy is never part of a fast path. The last check is cached (`state.json`), so the model list is ready when the app starts. agy runs to check again only on **Check again**, when the dialog opens, after sign-in and after an install.
 
-### Why the MCP server is in the profile's config
+### Why each process has its own MCP config
 
-agy only honors `timeoutSeconds` for servers in its config files. A server passed over ACP is cut off after 3 minutes, which would break a question the learner takes longer to answer. Workspace configs load only after the first prompt starts, too late for the first turn. So the bridge writes the session's server into the profile's own `config/mcp_config.json` (with `timeoutSeconds: -1`), which agy reads once when `authenticate` signs it in. Processes start one at a time: each waits until the previous one has signed in and connected to its endpoint before the file is rewritten.
+agy only honors `timeoutSeconds` for servers in its config files. A server passed over ACP is cut off after 3 minutes, which would break a question the learner takes longer to answer. Workspace configs load only after the first prompt starts, too late for the first turn. Moreover, agy watches `config/mcp_config.json` and hot-reloads MCP servers whenever it changes. So each `agy` process gets its own temporary `--gemini-dir` (`<data>/antigravity/tmp/run-*/gemini/`) with its own `config/mcp_config.json` (with `timeoutSeconds: -1`) and `config/agents/learnharness/agent.md`, plus a directory link (`antigravity-acp`) to the shared `<data>/antigravity/profile/antigravity-acp` folder. That keeps Google sign-in and saved conversations shared across processes while preventing concurrent helpers, probes, or other sessions from overwriting a live session's tools.
 
 ### What agy gets
 
 - **Environment:** LearnHarness removes its own provider API keys, every `LH_*` and `AGY_*` variable (including the desktop API secret), and Google keys or projects (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_*`, …), so agy uses its own sign-in. It sets:
-  - `GEMINI_HOME` and `--gemini-dir` to the LearnHarness profile, and `--app-data-dir antigravity-acp`;
+  - `GEMINI_HOME` and `--gemini-dir` to the process's isolated run profile (linking `antigravity-acp` to the shared LearnHarness profile), and `--app-data-dir antigravity-acp`;
   - `AGY_ACP_FORCE_FILE_STORAGE=1` and `SSH_CONNECTION`, so agy 1.5 keeps this profile's sign-in in the profile rather than the system keyring entry it shares with your own agy, and signs in with a pasted code;
   - `AGY_CLI_DISABLE_AUTO_UPDATE=true` (LearnHarness updates the runtime it downloaded);
   - `TEMP`/`TMP` (`TMPDIR` elsewhere) to a folder per process, removed when it exits.
@@ -65,9 +65,8 @@ agy only honors `timeoutSeconds` for servers in its config files. A server passe
 
 | Path | Contents |
 | --- | --- |
-| `<data>/antigravity/profile/` | agy's profile (`GEMINI_HOME`): its sign-in, settings, logs and conversations |
-| `<data>/antigravity/profile/config/agents/learnharness/agent.md` | The agent LearnHarness runs (no built-in tools) |
-| `<data>/antigravity/profile/config/mcp_config.json` | The MCP server of the process that started last |
+| `<data>/antigravity/profile/antigravity-acp/` | agy's shared app data: its sign-in, logs and conversations |
+| `<data>/antigravity/tmp/run-*/gemini/` | Per-process `--gemini-dir` with its own `config/agents/learnharness/agent.md`, `config/mcp_config.json`, and a link to `profile/antigravity-acp/` (removed when the process exits) |
 | `<data>/antigravity/runtime/` | The runtime LearnHarness downloaded (`current.json` names the active version) |
 | `<data>/antigravity/workspace/` | agy's working folder for these sessions (empty) |
 | `<data>/antigravity/settings.json` | Background-use consent |

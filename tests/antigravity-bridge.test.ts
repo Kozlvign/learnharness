@@ -134,7 +134,11 @@ test("a run with a tool call stays in one agy process, gated to LearnHarness's t
 	await a.prompt("Teach me 7 × 8.");
 	assert.equal(launches().length, 1);
 	const launch = launches()[0];
-	assert.deepEqual(launch.args.slice(0, 7), ["acp", "--gemini-dir", profile, "--app-data-dir", "antigravity-acp", "--agent", "learnharness"]);
+	assert.equal(launch.args[0], "acp");
+	assert.equal(launch.args[1], "--gemini-dir");
+	assert.equal(launch.args[2], launch.env.GEMINI_HOME);
+	assert.notEqual(launch.args[2], profile, "each process gets its own isolated --gemini-dir");
+	assert.deepEqual(launch.args.slice(3, 7), ["--app-data-dir", "antigravity-acp", "--agent", "learnharness"]);
 	assert.equal(launch.env.SSH_CONNECTION, "127.0.0.1 0 127.0.0.1 0");
 	assert.equal(launch.env.AGY_ACP_FORCE_FILE_STORAGE, "1");
 	assert.equal(launch.env.secret, false);
@@ -385,6 +389,59 @@ test("the PDF reader runs on the session's Antigravity model: rendered pages rea
 	assert(delivered.some((block: { type: string; text?: string }) => block.type === "text" && block.text?.includes('name="pdf_render"')), "delivered as the pdf_render call's result");
 	assert.ok(images(delivered).some((block: { mimeType?: string }) => block.mimeType === "image/png"), "the rendered page reached the model as an image");
 	await until(() => sessions.liveSessionCount() === 0);
+});
+
+test("concurrent tool-less and tool-bearing helpers do not clobber a live lesson's MCP tools", async () => {
+	const extractTool = {
+		name: "submit_findings", label: "Submit findings", description: "Submit extracted concepts.", parameters: Type.Object({ count: Type.Number() }),
+		execute: async () => ({ content: [{ type: "text" as const, text: "Saved." }], details: null }),
+	};
+	script([
+		// 1. Lesson opens a question and waits for the learner.
+		{ calls: [{ name: "quiz", args: { question: "Decompose 3x." } }] },
+		// 2. Notebook hint helper runs with NO tools (mcp: null).
+		{ text: "Isolate x on one side." },
+		// 3. Background extractor runs with its own tool and then releases its endpoint.
+		{ calls: [{ name: "submit_findings", args: { count: 2 } }] },
+		{ text: "Extraction complete." },
+		// 4. Learner answers the lesson question with a sketch; lesson still has `quiz`.
+		{ text: "Correct! Next question:", calls: [{ name: "quiz", args: { question: "Metric prefixes?" } }] },
+	]);
+
+	let lesson = agent([], [lookupTool, quizTool], "You are a tutor.", "lesson-1");
+	await lesson.prompt("Start lesson.");
+	assert.equal(assistants(lesson)[0].stopReason, "toolUse");
+
+	// Tool-less helper (like the notebook hint side-chat) runs concurrently and exits.
+	const hintHelper = agent([], [], "You are a hint helper.", "hint-1");
+	await hintHelper.prompt("Can I have a hint?");
+	assert.deepEqual(text(hintHelper), ["Isolate x on one side."]);
+	await sessions.releaseTaggedSessions("hint-1");
+
+	// Tool-bearing background helper (like extraction) runs concurrently and closes its endpoint.
+	const extractor = agent([], [extractTool], "You are an extractor.", "extract-1");
+	await extractor.prompt("Extract findings.");
+	assert.deepEqual(text(extractor), ["Extraction complete."]);
+	await sessions.releaseTaggedSessions("extract-1");
+
+	// All three processes used distinct --gemini-dir folders; the shared sign-in marker survived helper cleanup.
+	const launched = launches();
+	assert.equal(launched.length, 3);
+	const geminiDirs = launched.map((entry) => entry.env.GEMINI_HOME);
+	assert.equal(new Set(geminiDirs).size, 3, "every process has its own isolated --gemini-dir");
+	assert(fs.existsSync(marker), "cleaning up exited helper run dirs never touches shared antigravity-acp");
+
+	// Learner submits their answer with an image: the live lesson stays in its original process and still has `quiz`.
+	const answered = transcript(lesson).map((m: any) => m.role === "toolResult"
+		? { ...m, content: [{ type: "text", text: "x = 75" }, { type: "image", data: "U0tFVENI", mimeType: "image/png" }] }
+		: m);
+	lesson = agent(answered, [lookupTool, quizTool], "You are a tutor.", "lesson-1");
+	await lesson.continue();
+	assert.equal(launches().length, 3, "the lesson stays in its original live agy process");
+	assert.equal(events("call-unavailable").length, 0, "the lesson never lost its MCP tools");
+	const last = assistants(lesson).at(-1);
+	assert.equal(last.stopReason, "toolUse");
+	assert.deepEqual(last.content.find((b: any) => b.type === "toolCall")?.arguments, { question: "Metric prefixes?" });
 });
 
 test("agy's environment drops app secrets and keys, and isolates its profile", () => {

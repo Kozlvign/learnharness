@@ -9,16 +9,18 @@
 // With `cancel: "ignore"` in the script, `session/cancel` is logged but the
 // turn keeps running. Everything it sees is appended to <GEMINI_HOME>/fake-log.jsonl.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const home = process.env.GEMINI_HOME;
+const appDataLink = path.join(home, "antigravity-acp");
+const sharedProfile = existsSync(appDataLink) ? path.dirname(realpathSync(appDataLink)) : home;
 const args = process.argv.slice(2);
-const log = (entry) => appendFileSync(path.join(home, "fake-log.jsonl"), `${JSON.stringify(entry)}\n`);
+const log = (entry) => appendFileSync(path.join(sharedProfile, "fake-log.jsonl"), `${JSON.stringify(entry)}\n`);
 const marker = path.join(home, "antigravity-acp", "fake-signed-in");
-const scriptFile = path.join(home, "fake-script.json");
+const scriptFile = path.join(sharedProfile, "fake-script.json");
 const readScript = () => { try { return JSON.parse(readFileSync(scriptFile, "utf8")); } catch { return {}; } };
 const nextStep = () => { const script = readScript(); const step = (script.steps ?? []).shift(); writeFileSync(scriptFile, JSON.stringify(script)); return step ?? { text: "(unscripted)" }; };
 
@@ -68,12 +70,22 @@ function runAcp() {
 			...(model.levels.length ? [{ id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: session.level ?? model.levels.at(-1), options: model.levels.map((value) => ({ value, name: value })) }] : []),
 		];
 	};
-	const sessionFile = (sessionId) => path.join(home, "fake-sessions", `${sessionId}.json`);
+	const sessionFile = (sessionId) => path.join(sharedProfile, "fake-sessions", `${sessionId}.json`);
 	const save = (session) => { mkdirSync(path.dirname(sessionFile(session.id)), { recursive: true }); writeFileSync(sessionFile(session.id), JSON.stringify({ id: session.id, history: session.history })); };
+	let mcpConfigRaw;
+	let mcpTools = new Set();
 
-	async function connectMcp() {
+	/** Mirrors real agy watching `<GEMINI_HOME>/config/mcp_config.json` and
+	 * hot-reloading its MCP server whenever the file changes. */
+	async function syncMcp() {
+		let raw;
+		try { raw = readFileSync(path.join(home, "config", "mcp_config.json"), "utf8"); } catch { raw = null; }
+		if (raw === mcpConfigRaw) return;
+		mcpConfigRaw = raw;
+		if (mcp) { try { await mcp.close(); } catch {} mcp = undefined; mcpTools = new Set(); }
+		if (!raw) return;
 		let config;
-		try { config = JSON.parse(readFileSync(path.join(home, "config", "mcp_config.json"), "utf8")); } catch { return; }
+		try { config = JSON.parse(raw); } catch { return; }
 		const server = config.mcpServers?.lh;
 		log({ kind: "mcp-config", server: server ? { url: server.serverUrl, timeoutSeconds: server.timeoutSeconds, eager: Object.keys(server.tools ?? {}) } : null });
 		if (!server) return;
@@ -81,17 +93,20 @@ function runAcp() {
 		const client = new Client({ name: "fake-agy", version: "1.0.0" });
 		await client.connect(transport);
 		const listed = await client.listTools();
+		mcpTools = new Set(listed.tools.map((tool) => tool.name));
 		log({ kind: "mcp-tools", tools: listed.tools.map((tool) => tool.name) });
 		mcp = client;
 	}
 
 	async function prompt(session, content) {
+		await syncMcp();
 		session.history.push({ role: "user", content });
 		save(session);
 		log({ kind: "prompt", sessionId: session.id, systemPrompt: session.systemPrompt, model: session.model, level: session.level, prompt: content });
 		let used = 0, calls = 0;
 		for (;;) {
 			if (session.cancelled) return { stopReason: "cancelled" };
+			await syncMcp();
 			const step = nextStep();
 			used += 1000;
 			if (step.thought) notify(session.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: step.thought } });
@@ -108,6 +123,10 @@ function runAcp() {
 				return { stopReason: "end_turn", usage: { inputTokens: used + 200, outputTokens: 10 + calls, cachedReadTokens: 500, cachedWriteTokens: 0, thoughtTokens: 4, totalTokens: used + 714 + calls } };
 			}
 			const results = await Promise.all(step.calls.map(async (call) => {
+				if (!mcp || !mcpTools.has(call.name)) {
+					log({ kind: "call-unavailable", name: call.name, available: [...mcpTools] });
+					throw new Error(`Tool ${call.name} is not registered in this agy process.`);
+				}
 				calls++;
 				const toolCallId = `call_${randomUUID().slice(0, 8)}`;
 				const rawInput = { toolSummary: "Doing it", ...call.args };
@@ -137,7 +156,7 @@ function runAcp() {
 		initialize: () => ({ protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: readScript().version ?? "1.5.18" }, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { resume: {} }, auth: { logout: {} }, _meta: { antigravity: { systemPrompt: { append: true } } } } }),
 		authenticate: async () => {
 			if (!existsSync(marker)) throw { code: -32603, message: "No browser is available here (this is a remote (SSH) session). Run `agy acp --login` in a terminal on this machine, then retry." };
-			await connectMcp();
+			await syncMcp();
 			return { _meta: { antigravity: { tier: { name: "Google AI Pro" } } } };
 		},
 		logout: () => { rmSync(marker, { force: true }); log({ kind: "logout" }); return {}; },
