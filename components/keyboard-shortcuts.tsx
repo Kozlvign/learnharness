@@ -142,6 +142,15 @@ export function KeyboardShortcuts() {
 				case "jump-graph":
 					handlersRef.current.router.push("/");
 					break;
+				// Fork: question bank & mastery (docs/questions-and-mastery.md — M5).
+				case "jump-questions":
+					e.preventDefault();
+					handlersRef.current.router.push("/questions");
+					break;
+				case "jump-mastery":
+					e.preventDefault();
+					handlersRef.current.router.push("/mastery");
+					break;
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);
 					break;

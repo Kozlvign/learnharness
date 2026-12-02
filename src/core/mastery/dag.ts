@@ -1,0 +1,235 @@
+/**
+ * The prerequisite DAG over mastery entities (fork feature,
+ * docs/questions-and-mastery.md): plan trees and the Atlas's `requires`
+ * edges for plan nodes, reasoning chains for graph propositions.
+ *
+ * Two uses, both pure:
+ *  - implicit refresh: an independent success on an advanced entity
+ *    extends the freshness of its direct prerequisites that are already
+ *    proficient or mastered (it never changes a stage or hides a miss);
+ *  - root-cause radar: repeated or conceptual misses on an entity point at
+ *    its weak, stale or unverified prerequisites.
+ *
+ * Browser-safe. Cycles in the input (chains can loop) are tolerated.
+ */
+
+import type { CourseAtlas } from "../contracts/atlas.ts";
+import type { GraphChain } from "../contracts/graph.ts";
+import type { PlanTree } from "../contracts/plan.ts";
+import {
+	graphEntityKey,
+	planEntityKey,
+	stageRank,
+	type MasteryEntityState,
+	type MasteryStage,
+} from "./contract.ts";
+import { computeFreshness, DAY_MS } from "./freshness.ts";
+
+/** `from` is a prerequisite of `to`. */
+export interface MasteryDagEdge {
+	from: string;
+	to: string;
+}
+
+export interface MasteryDag {
+	/** Direct prerequisites of each entity. */
+	prerequisites: ReadonlyMap<string, readonly string[]>;
+	/** Direct dependents of each entity. */
+	dependents: ReadonlyMap<string, readonly string[]>;
+}
+
+export const EMPTY_MASTERY_DAG: MasteryDag = { prerequisites: new Map(), dependents: new Map() };
+
+export function buildMasteryDag(edges: Iterable<MasteryDagEdge>): MasteryDag {
+	const prerequisites = new Map<string, string[]>();
+	const dependents = new Map<string, string[]>();
+	const seen = new Set<string>();
+	for (const edge of edges) {
+		if (!edge.from || !edge.to || edge.from === edge.to) continue;
+		const id = `${edge.from}\u0000${edge.to}`;
+		if (seen.has(id)) continue;
+		seen.add(id);
+		(prerequisites.get(edge.to) ?? prerequisites.set(edge.to, []).get(edge.to)!).push(edge.from);
+		(dependents.get(edge.from) ?? dependents.set(edge.from, []).get(edge.from)!).push(edge.to);
+	}
+	return { prerequisites, dependents };
+}
+
+function treeEdges(chatId: string, tree: PlanTree | undefined): MasteryDagEdge[] {
+	if (!tree) return [];
+	const ids = new Set(tree.nodes.map((node) => node.id));
+	return tree.edges
+		.filter((edge) => ids.has(edge.from) && ids.has(edge.to))
+		.map((edge) => ({ from: planEntityKey(chatId, edge.from), to: planEntityKey(chatId, edge.to) }));
+}
+
+/** Nodes with no prerequisite inside the tree, and nodes nothing inside it
+ *  depends on. */
+function treeEnds(tree: PlanTree): { sources: string[]; sinks: string[] } {
+	const ids = tree.nodes.map((node) => node.id);
+	const hasIncoming = new Set(tree.edges.map((edge) => edge.to));
+	const hasOutgoing = new Set(tree.edges.map((edge) => edge.from));
+	return { sources: ids.filter((id) => !hasIncoming.has(id)), sinks: ids.filter((id) => !hasOutgoing.has(id)) };
+}
+
+/**
+ * A session's edges: its plan tree's, or, with an Atlas, every plan's tree
+ * plus each `requires` macro edge mapped from the prerequisite plan's last
+ * nodes to the dependent plan's first nodes.
+ */
+export function planDagEdges(chatId: string, record: { tree?: PlanTree; atlas?: CourseAtlas }): MasteryDagEdge[] {
+	if (!record.atlas) return treeEdges(chatId, record.tree);
+	const edges: MasteryDagEdge[] = [];
+	const owner = new Map<string, string>();
+	for (const plan of record.atlas.plans) {
+		if (!plan.tree) continue;
+		for (const node of plan.tree.nodes) if (!owner.has(node.id)) owner.set(node.id, plan.id);
+		edges.push(...treeEdges(chatId, plan.tree));
+	}
+	const byId = new Map(record.atlas.plans.map((plan) => [plan.id, plan]));
+	for (const macro of record.atlas.edges) {
+		if (macro.relation !== "requires") continue;
+		const from = byId.get(macro.from)?.tree;
+		const to = byId.get(macro.to)?.tree;
+		if (!from || !to) continue;
+		const { sinks } = treeEnds(from);
+		const { sources } = treeEnds(to);
+		for (const sink of sinks) {
+			if (owner.get(sink) !== macro.from) continue;
+			for (const source of sources) {
+				if (owner.get(source) !== macro.to) continue;
+				edges.push({ from: planEntityKey(chatId, sink), to: planEntityKey(chatId, source) });
+			}
+		}
+	}
+	return edges;
+}
+
+/** Each chain's premises are prerequisites of its conclusion. */
+export function graphDagEdges(chains: ReadonlyArray<Pick<GraphChain, "premises" | "conclusion">>): MasteryDagEdge[] {
+	const edges: MasteryDagEdge[] = [];
+	for (const chain of chains) {
+		for (const premise of chain.premises) {
+			if (premise !== chain.conclusion) edges.push({ from: graphEntityKey(premise), to: graphEntityKey(chain.conclusion) });
+		}
+	}
+	return edges;
+}
+
+/** Ancestors breadth-first, nearest first, up to `maxDepth` steps. */
+export function ancestorsOf(dag: MasteryDag, key: string, maxDepth = 3): Array<{ key: string; distance: number }> {
+	const out: Array<{ key: string; distance: number }> = [];
+	const seen = new Set<string>([key]);
+	let frontier = [key];
+	for (let distance = 1; distance <= maxDepth && frontier.length > 0; distance++) {
+		const next: string[] = [];
+		for (const current of frontier) {
+			for (const parent of dag.prerequisites.get(current) ?? []) {
+				if (seen.has(parent)) continue;
+				seen.add(parent);
+				out.push({ key: parent, distance });
+				next.push(parent);
+			}
+		}
+		frontier = next;
+	}
+	return out;
+}
+
+// ─── implicit refresh ───────────────────────────────────────────────────────
+
+/** A dependent's success extends a prerequisite's freshness by this share
+ *  of its half-life. */
+export const IMPLICIT_REFRESH_SHARE = 0.35;
+/** The rung from which an independent success counts as advanced work. */
+export const IMPLICIT_REFRESH_MIN_RUNG = 4;
+
+/**
+ * The prerequisite's state after a dependent's independent success at
+ * `atIso`, or null when nothing changes: only proficient or mastered
+ * entities are refreshed, and the anchor never moves past the success.
+ */
+export function applyImplicitRefresh(state: MasteryEntityState, atIso: string): MasteryEntityState | null {
+	if (stageRank(state.stage) < stageRank("proficient")) return null;
+	if (!state.freshnessAnchorAt || !state.halfLifeDays) return null;
+	const anchor = Date.parse(state.freshnessAnchorAt);
+	const at = Date.parse(atIso);
+	if (!Number.isFinite(anchor) || !Number.isFinite(at) || at <= anchor) return null;
+	const extended = Math.min(at, anchor + IMPLICIT_REFRESH_SHARE * state.halfLifeDays * DAY_MS);
+	if (extended <= anchor) return null;
+	return { ...state, freshnessAnchorAt: new Date(extended).toISOString(), implicitRefreshAt: atIso };
+}
+
+// ─── root-cause radar ───────────────────────────────────────────────────────
+
+export type RootCauseReason = "fragile" | "familiar-only" | "due" | "open-gap" | "unverified";
+
+export interface RootCauseSuspect {
+	key: string;
+	distance: number;
+	stage: MasteryStage;
+	reasons: RootCauseReason[];
+}
+
+export interface RootCauseReport {
+	/** The entity that keeps failing. */
+	entityKey: string;
+	/** Misses inside the window. */
+	misses: number;
+	/** A cue or structural miss inside the window. */
+	conceptualMiss: boolean;
+	lastMissAt: string;
+	suspects: RootCauseSuspect[];
+}
+
+export interface RootCauseOptions {
+	/** Misses older than this do not count. */
+	windowDays?: number;
+	maxDepth?: number;
+	/** Per report. */
+	maxSuspects?: number;
+}
+
+/**
+ * Entities with at least two recent misses, or one recent cue or
+ * structural miss, and the prerequisites that may explain them: fragile,
+ * only familiar, due for a recheck, with an open gap, or never verified.
+ * Reports without suspects are left out. Newest miss first.
+ */
+export function findRootCauseSuspects(
+	states: ReadonlyMap<string, MasteryEntityState>,
+	dag: MasteryDag,
+	nowMs: number,
+	options: RootCauseOptions = {},
+): RootCauseReport[] {
+	const windowStart = nowMs - (options.windowDays ?? 30) * DAY_MS;
+	const reports: RootCauseReport[] = [];
+	for (const state of states.values()) {
+		const misses = state.recentGraded.filter((item) => item.outcome === "incorrect" && Date.parse(item.at) >= windowStart);
+		if (misses.length === 0) continue;
+		const conceptualMiss = misses.some((item) => item.missClass === "cue" || item.missClass === "structural");
+		if (misses.length < 2 && !conceptualMiss) continue;
+		const suspects: RootCauseSuspect[] = [];
+		for (const ancestor of ancestorsOf(dag, state.key, options.maxDepth ?? 3)) {
+			const pre = states.get(ancestor.key);
+			const stage: MasteryStage = pre?.stage ?? "not_started";
+			const reasons: RootCauseReason[] = [];
+			if (stage === "not_started") reasons.push("unverified");
+			if (stage === "attempted") reasons.push("fragile");
+			if (stage === "familiar") reasons.push("familiar-only");
+			if (pre && computeFreshness(pre, nowMs)?.state === "due") reasons.push("due");
+			if (pre && pre.openGaps.length > 0) reasons.push("open-gap");
+			if (reasons.length > 0) suspects.push({ key: ancestor.key, distance: ancestor.distance, stage, reasons });
+		}
+		if (suspects.length === 0) continue;
+		suspects.sort((a, b) => a.distance - b.distance || b.reasons.length - a.reasons.length || a.key.localeCompare(b.key));
+		reports.push({
+			entityKey: state.key,
+			misses: misses.length,
+			conceptualMiss,
+			lastMissAt: misses.reduce((latest, item) => (item.at > latest ? item.at : latest), misses[0]!.at),
+			suspects: suspects.slice(0, options.maxSuspects ?? 8),
+		});
+	}
+	return reports.sort((a, b) => b.lastMissAt.localeCompare(a.lastMissAt) || a.entityKey.localeCompare(b.entityKey));
+}

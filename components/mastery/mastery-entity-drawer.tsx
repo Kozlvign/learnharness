@@ -1,0 +1,368 @@
+"use client";
+/**
+ * Detail drawer for one mastery entity (fork feature,
+ * docs/questions-and-mastery.md — M4): stage, freshness, open gaps,
+ * DAG prerequisites & dependents, root-cause suspects, direct actions
+ * (Practice in bank, Check prerequisites, Generate questions, Open session),
+ * and full chronological evidence/transition log.
+ */
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import {
+	ArrowDownRightIcon,
+	ArrowUpRightIcon,
+	CheckCircle2Icon,
+	ExternalLinkIcon,
+	GitForkIcon,
+	ListChecksIcon,
+	Loader2Icon,
+	RefreshCwIcon,
+	SparklesIcon,
+	TriangleAlertIcon,
+	XIcon,
+} from "lucide-react";
+import { messageAnchorId, type MasteryEntityDetail } from "@/src/core";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { fetchMasteryEntity } from "./api";
+import {
+	DIRECTION_LABEL,
+	FRESHNESS_LABEL,
+	KIND_LABEL,
+	MISS_CLASS_LABEL,
+	REASON_LABEL,
+	ROOT_CAUSE_REASON_LABEL,
+	SOURCE_LABEL,
+	STAGE_LABEL,
+	formatShortDate,
+} from "./helpers";
+import { MasteryStageGlyph } from "./mastery-strip";
+
+export function MasteryEntityDrawer({
+	entityKey,
+	onClose,
+	onSelectEntity,
+	onPracticeEntity,
+	onCheckPrerequisites,
+	onGenerateForEntity,
+	busyAction,
+}: {
+	entityKey: string;
+	onClose(): void;
+	onSelectEntity(key: string): void;
+	onPracticeEntity(entityKey: string): void;
+	onCheckPrerequisites(entityKey: string): void;
+	onGenerateForEntity(entityKey: string, title: string): void;
+	busyAction?: boolean;
+}) {
+	const [detail, setDetail] = useState<MasteryEntityDetail | null>(null);
+	const [loading, setLoading] = useState(true);
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		let cancelled = false;
+		setLoading(true);
+		setError(null);
+		fetchMasteryEntity(entityKey)
+			.then((data) => { if (!cancelled) setDetail(data); })
+			.catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : "Could not load details."); })
+			.finally(() => { if (!cancelled) setLoading(false); });
+		return () => { cancelled = true; };
+	}, [entityKey]);
+
+	const entity = detail?.entity;
+
+	return (
+		<aside
+			data-testid="mastery-entity-drawer"
+			className="flex h-full w-full max-w-md shrink-0 flex-col border-l border-border bg-card lg:w-[27rem]"
+		>
+			<div className="flex items-start gap-2.5 border-b border-border px-4 py-3.5">
+				{entity && (
+					<MasteryStageGlyph
+						stage={entity.stage}
+						size="md"
+						freshnessState={entity.freshness?.state ?? null}
+						regressed={Boolean(entity.regressedAt)}
+						overconfident={Boolean(entity.overconfidentMissAt)}
+					/>
+				)}
+				<div className="min-w-0 flex-1">
+					<p className="text-[11px] uppercase tracking-wider text-muted-foreground">
+						{entity ? KIND_LABEL[entity.kind] : "Topic details"}
+						{entity?.courseTitle || entity?.chatTitle ? ` · ${entity.courseTitle ?? entity.chatTitle}` : ""}
+					</p>
+					<h2 data-lh-i18n="off" className="truncate text-base font-semibold text-foreground">
+						{entity?.title ?? entityKey}
+					</h2>
+				</div>
+				<Button size="icon-sm" variant="ghost" aria-label="Close" onClick={onClose}>
+					<XIcon className="size-4" />
+				</Button>
+			</div>
+
+			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 text-sm">
+				{loading && (
+					<p className="flex items-center gap-2 text-xs text-muted-foreground">
+						<Loader2Icon className="size-3.5 animate-spin" /> Loading history…
+					</p>
+				)}
+				{error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+
+				{detail && entity && (
+					<>
+						{/* Status summary */}
+						<section className="flex flex-col gap-2">
+							<div className="flex flex-wrap items-center gap-1.5 text-xs">
+								<span className="rounded-full border border-border bg-muted/40 px-2.5 py-0.5 font-medium text-foreground">
+									{STAGE_LABEL[entity.stage]}
+								</span>
+								{entity.peakStage !== entity.stage && (
+									<span className="rounded-full border border-border px-2 py-0.5 text-muted-foreground">
+										Peak: {STAGE_LABEL[entity.peakStage]}
+									</span>
+								)}
+								{entity.highestRung && (
+									<span className="rounded-full border border-border px-2 py-0.5 text-muted-foreground">
+										Max rung {entity.highestRung}
+									</span>
+								)}
+								{entity.freshness && (
+									<span
+										className={cn(
+											"rounded-full border px-2 py-0.5",
+											entity.freshness.state === "due"
+												? "border-[color:var(--lh-warning)] text-[color:var(--lh-warning)]"
+												: entity.freshness.state === "aging"
+													? "border-border text-foreground"
+													: "border-border text-muted-foreground",
+										)}
+									>
+										{FRESHNESS_LABEL[entity.freshness.state]} · {Math.round(entity.freshness.elapsedDays)}d / {Math.round(entity.freshness.halfLifeDays)}d
+									</span>
+								)}
+								{entity.missing && (
+									<span className="rounded-full border border-dashed border-border px-2 py-0.5 text-muted-foreground">
+										History kept (source deleted)
+									</span>
+								)}
+							</div>
+
+							{entity.overconfidentMissAt && (
+								<p className="flex items-center gap-1.5 text-xs text-[color:var(--lh-warning)]">
+									<TriangleAlertIcon className="size-3.5 shrink-0" />
+									Sure and wrong on {formatShortDate(entity.overconfidentMissAt)} — priority for review.
+								</p>
+							)}
+							{entity.openGaps.length > 0 && (
+								<p className="text-xs text-destructive">
+									Open gaps: <span data-lh-i18n="off" className="font-mono">{entity.openGaps.join(", ")}</span>
+								</p>
+							)}
+
+							<div className="grid grid-cols-4 gap-2 rounded-md border border-border bg-muted/20 p-2 text-center text-xs">
+								<div>
+									<div className="font-semibold tabular-nums text-foreground">{entity.counts.correct}</div>
+									<div className="text-[11px] text-muted-foreground">Right</div>
+								</div>
+								<div>
+									<div className="font-semibold tabular-nums text-foreground">{entity.counts.partial}</div>
+									<div className="text-[11px] text-muted-foreground">Partial</div>
+								</div>
+								<div>
+									<div className="font-semibold tabular-nums text-foreground">{entity.counts.incorrect}</div>
+									<div className="text-[11px] text-muted-foreground">Missed</div>
+								</div>
+								<div>
+									<div className="font-semibold tabular-nums text-foreground">{entity.counts.events}</div>
+									<div className="text-[11px] text-muted-foreground">Total</div>
+								</div>
+							</div>
+
+							{/* Direct actions */}
+							<div className="flex flex-wrap gap-2 pt-1">
+								<Button size="sm" variant="default" disabled={busyAction} onClick={() => onPracticeEntity(entity.key)}>
+									<ListChecksIcon className="size-3.5" /> Practice in bank
+								</Button>
+								<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onGenerateForEntity(entity.key, entity.title)}>
+									<SparklesIcon className="size-3.5" /> Generate questions
+								</Button>
+								{detail.rootCause && (
+									<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onCheckPrerequisites(entity.key)}>
+										<GitForkIcon className="size-3.5" /> Check prerequisites
+									</Button>
+								)}
+								{entity.kind === "plan" && entity.chatId && !entity.missing && (
+									<Button size="sm" variant="ghost" asChild>
+										<Link href={`/chat/${encodeURIComponent(entity.chatId)}`}>
+											<ExternalLinkIcon className="size-3.5" /> Open course
+										</Link>
+									</Button>
+								)}
+							</div>
+						</section>
+
+						{/* Root-cause suspects for this entity */}
+						{detail.rootCause && detail.rootCause.suspects.length > 0 && (
+							<section className="flex flex-col gap-2 rounded-md border border-[color:var(--lh-warning)]/40 bg-[color:var(--lh-warning)]/5 p-3">
+								<h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[color:var(--lh-warning)]">
+									<GitForkIcon className="size-3.5" /> Suspected root causes
+								</h3>
+								<ul className="flex flex-col gap-1.5 text-xs">
+									{detail.rootCause.suspects.map((s) => {
+										const linked = detail.prerequisites.find((p) => p.key === s.key);
+										return (
+											<li key={s.key} className="flex items-center justify-between gap-2">
+												<button
+													type="button"
+													onClick={() => onSelectEntity(s.key)}
+													className="truncate text-left font-medium text-foreground underline-offset-2 hover:underline"
+												>
+													<span data-lh-i18n="off">{linked?.title ?? s.key}</span>
+												</button>
+												<span className="shrink-0 text-[11px] text-muted-foreground">
+													{s.reasons.map((r) => ROOT_CAUSE_REASON_LABEL[r]).join(" · ")}
+												</span>
+											</li>
+										);
+									})}
+								</ul>
+							</section>
+						)}
+
+						{/* DAG links */}
+						{(detail.prerequisites.length > 0 || detail.dependents.length > 0) && (
+							<section className="flex flex-col gap-2.5">
+								{detail.prerequisites.length > 0 && (
+									<div>
+										<h3 className="mb-1.5 text-xs uppercase tracking-wider text-muted-foreground">Prerequisites</h3>
+										<div className="flex flex-wrap gap-1.5">
+											{detail.prerequisites.map((p) => (
+												<button
+													key={p.key}
+													type="button"
+													onClick={() => onSelectEntity(p.key)}
+													className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-xs hover:border-foreground/40"
+												>
+													<MasteryStageGlyph stage={p.stage} size="sm" freshnessState={p.freshness} />
+													<span data-lh-i18n="off" className="max-w-44 truncate">{p.title}</span>
+												</button>
+											))}
+										</div>
+									</div>
+								)}
+								{detail.dependents.length > 0 && (
+									<div>
+										<h3 className="mb-1.5 text-xs uppercase tracking-wider text-muted-foreground">Unlocks / feeds</h3>
+										<div className="flex flex-wrap gap-1.5">
+											{detail.dependents.map((d) => (
+												<button
+													key={d.key}
+													type="button"
+													onClick={() => onSelectEntity(d.key)}
+													className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-xs hover:border-foreground/40"
+												>
+													<MasteryStageGlyph stage={d.stage} size="sm" freshnessState={d.freshness} />
+													<span data-lh-i18n="off" className="max-w-44 truncate">{d.title}</span>
+												</button>
+											))}
+										</div>
+									</div>
+								)}
+							</section>
+						)}
+
+						{/* Transitions */}
+						{detail.transitions.length > 0 && (
+							<section className="flex flex-col gap-2">
+								<h3 className="text-xs uppercase tracking-wider text-muted-foreground">Stage changes</h3>
+								<ul className="flex flex-col gap-1.5 text-xs">
+									{detail.transitions.slice(0, 15).map((t) => (
+										<li key={t.id} className="flex items-start gap-2 rounded-md border border-border/60 px-2.5 py-1.5">
+											{t.direction === "down" ? (
+												<ArrowDownRightIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+											) : t.direction === "recovered" ? (
+												<CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-[color:var(--lh-success)]" />
+											) : t.direction === "reaffirmed" ? (
+												<RefreshCwIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+											) : (
+												<ArrowUpRightIcon className="mt-0.5 size-3.5 shrink-0 text-[color:var(--lh-success)]" />
+											)}
+											<div className="min-w-0 flex-1">
+												<div className="font-medium text-foreground">
+													{DIRECTION_LABEL[t.direction]}: {STAGE_LABEL[t.from]} → {STAGE_LABEL[t.to]}
+												</div>
+												<div className="text-[11px] text-muted-foreground">
+													{formatShortDate(t.at)} · {REASON_LABEL[t.reason]} · {SOURCE_LABEL[t.source]}
+													{t.missClass ? ` · ${MISS_CLASS_LABEL[t.missClass]}` : ""}
+												</div>
+											</div>
+										</li>
+									))}
+								</ul>
+							</section>
+						)}
+
+						{/* Evidence events */}
+						<section className="flex flex-col gap-2">
+							<h3 className="text-xs uppercase tracking-wider text-muted-foreground">
+								Recent evidence ({detail.events.length})
+							</h3>
+							{detail.events.length === 0 ? (
+								<p className="text-xs text-muted-foreground">No graded attempts recorded yet.</p>
+							) : (
+								<ul className="flex flex-col gap-1.5 text-xs">
+									{detail.events.slice(0, 30).map((ev) => {
+										const chatHref = ev.ref?.chatId
+											? `/chat/${encodeURIComponent(ev.ref.chatId)}${ev.ref.callId ? `#${messageAnchorId(ev.ref.callId)}` : ""}`
+											: null;
+										const runHref = ev.ref?.runId
+											? `/questions?run=${encodeURIComponent(ev.ref.runId)}${ev.ref.questionId ? `&q=${encodeURIComponent(ev.ref.questionId)}` : ""}`
+											: null;
+										return (
+											<li key={ev.id} className="flex flex-col gap-0.5 rounded-md border border-border/50 px-2.5 py-1.5">
+												<div className="flex items-center justify-between gap-2">
+													<span className="font-medium text-foreground">
+														{formatShortDate(ev.at)} · {SOURCE_LABEL[ev.source]} ·{" "}
+														<span
+															className={cn(
+																ev.outcome === "correct" && "text-[color:var(--lh-success)]",
+																ev.outcome === "partial" && "text-[color:var(--lh-warning)]",
+																ev.outcome === "incorrect" && "text-destructive",
+															)}
+														>
+															{ev.outcome}
+														</span>
+													</span>
+													{(chatHref || runHref) && (
+														<Link href={(runHref ?? chatHref)!} className="text-[11px] text-primary hover:underline">
+															Open
+														</Link>
+													)}
+												</div>
+												<div className="text-[11px] text-muted-foreground">
+													{[
+														ev.rung ? `Rung ${ev.rung}` : null,
+														ev.mixedContext ? "Mixed context" : null,
+														ev.hintsRevealed ? `${ev.hintsRevealed} hint(s)` : null,
+														ev.missClass ? MISS_CLASS_LABEL[ev.missClass] : null,
+														ev.dontKnow ? "Didn't know" : null,
+													].filter(Boolean).join(" · ")}
+												</div>
+												{ev.label && (
+													<p data-lh-i18n="off" className="truncate text-[11px] text-muted-foreground/80">
+														{ev.label}
+													</p>
+												)}
+											</li>
+										);
+									})}
+								</ul>
+							)}
+						</section>
+					</>
+				)}
+			</div>
+		</aside>
+	);
+}

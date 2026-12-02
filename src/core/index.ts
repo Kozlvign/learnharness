@@ -155,3 +155,20 @@ export * from "./glossary/contract.ts";
 export * from "./glossary/normalize.ts";
 export * from "./glossary/match.ts";
 export * from "./glossary/resolve.ts";
+// Fork: mastery ledger (docs/questions-and-mastery.md). The session folds
+// (mastery/backfill.ts) stay server-side.
+export * from "./mastery/contract.ts";
+export * from "./mastery/freshness.ts";
+export * from "./mastery/engine.ts";
+export * from "./mastery/dag.ts";
+export * from "./mastery/analytics.ts";
+export * from "./mastery/views.ts";
+export * from "./mastery/context.ts";
+// Fork: question bank (docs/questions-and-mastery.md).
+export * from "./questions/contract.ts";
+export * from "./questions/grading.ts";
+export * from "./questions/filter.ts";
+export * from "./questions/challenge.ts";
+export * from "./questions/report.ts";
+export * from "./questions/jobs.ts";
+export { isCapturedFromCall } from "./questions/capture.ts";

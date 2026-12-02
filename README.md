@@ -43,6 +43,8 @@
 > And a **living glossary**: key terms (including inline LaTeX) are softly underlined across tutor prose, worked examples, side-chat and study sheets with hover/click intuition cards, spoiler-guarded reveals in Practice/Probing, quiet lookup signals to the tutor, a **Glossary** tab in the side panel, a global glossary beside the graph, and 1-click Anki export. See [docs/glossary.md](docs/glossary.md).
 >
 > And a **multi-plan Atlas**: for a whole book or broad subject, the tutor can propose dividing the course into multiple interconnected, polymorphic plans (`spine`, `bridge`, `lens`, `satellite`, `synthesis`) inside the same chat, with just-in-time seed crystallization, per-plan depth controls, compaction-proof course memory (symbols, open gaps, handovers), and a two-level Atlas ↔ Plan viewer. See [docs/atlas.md](docs/atlas.md).
+>
+> And a **Question Bank & Mastery system** (`/questions`, `/mastery`, **Ctrl+Shift+Q** / **Ctrl+Shift+M**): fast practice drills, timed exams, spaced Mastery Challenges, and root-cause diagnostic batteries with PDF/book extraction, Commit & Check AI generation, optional AI grading for open-ended answers (with handwritten photos), a question side-chat, 1-click capture from lessons, Khan-style Mastery Strips with orthogonal freshness across courses, knowledge-graph propositions and bank topics, silent structured grading for free-response checks, and a compaction-proof `<learner_mastery>` digest for the tutor. See [docs/questions-and-mastery.md](docs/questions-and-mastery.md).
 
 LearnHarness uses AI agents to plan and teach lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
 

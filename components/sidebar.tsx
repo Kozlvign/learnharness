@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { AwardIcon, DumbbellIcon, FolderPlusIcon, ListChecksIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -903,6 +903,30 @@ function SessionsSidebar() {
 						<DumbbellIcon className="size-3 shrink-0" />
 						<span className="min-w-0 truncate">Practice</span>
 						<span className="sr-only">create a new practice session</span>
+					</button>
+					{/* Fork: question bank (docs/questions-and-mastery.md). */}
+					<button
+						type="button"
+						data-testid="open-question-bank"
+						title="Questions"
+						onClick={() => router.push("/questions")}
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<ListChecksIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Questions</span>
+						<span className="sr-only">open the question bank</span>
+					</button>
+					{/* Fork: mastery & evolution (docs/questions-and-mastery.md). */}
+					<button
+						type="button"
+						data-testid="open-mastery"
+						title="Mastery"
+						onClick={() => router.push("/mastery")}
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<AwardIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Mastery</span>
+						<span className="sr-only">open mastery and evolution</span>
 					</button>
 				</PluginSidebarActions>
 

@@ -1,0 +1,275 @@
+/**
+ * Mastery views (fork feature, docs/questions-and-mastery.md): what the API
+ * returns, built from a replayed ledger. Entity snapshots joined with their
+ * states, freshness at read time, the root-cause radar, the history of one
+ * entity, and the evolution analytics. Pure; browser-safe.
+ */
+
+import {
+	FRESHNESS_STATES,
+	parseEntityKey,
+	type FreshnessState,
+	type MasteryCounts,
+	type MasteryEntity,
+	type MasteryEntityKind,
+	type MasteryEntityState,
+	type MasteryEvent,
+	type MasteryFreshness,
+	type MasteryRetest,
+	type MasteryStage,
+	type MasteryTransition,
+} from "./contract.ts";
+import {
+	calibrationOf,
+	masteryTimeline,
+	missProfileOf,
+	retentionOf,
+	stageCountsByKind,
+	stageDistributionSeries,
+	type CalibrationReport,
+	type MissProfile,
+	type RetentionReport,
+	type StageCounts,
+	type StageSeriesPoint,
+} from "./analytics.ts";
+import { findRootCauseSuspects, type MasteryDag, type RootCauseReport } from "./dag.ts";
+import { emptyMasteryState } from "./engine.ts";
+import { computeFreshness, DAY_MS } from "./freshness.ts";
+
+/** The replayed ledger a view is built from. */
+export interface MasteryLedgerView {
+	events: readonly MasteryEvent[];
+	entities: Readonly<Record<string, MasteryEntity>>;
+	states: ReadonlyMap<string, MasteryEntityState>;
+	transitions: readonly MasteryTransition[];
+	retests: readonly MasteryRetest[];
+	dag: MasteryDag;
+}
+
+export interface MasteryEntityView extends MasteryEntity {
+	stage: MasteryStage;
+	stageSince: string | null;
+	peakStage: MasteryStage;
+	highestRung: number | null;
+	lastEventAt: string | null;
+	lastGradedAt: string | null;
+	freshness: MasteryFreshness | null;
+	openGaps: string[];
+	counts: MasteryCounts;
+	missClasses: MasteryEntityState["missClasses"];
+	luckyGuessAt: string | null;
+	overconfidentMissAt: string | null;
+	regressedAt: string | null;
+}
+
+/** An entity with no snapshot (its key alone). */
+function fallbackEntity(key: string, state: MasteryEntityState | undefined): MasteryEntity {
+	const parsed = parseEntityKey(key);
+	const kind: MasteryEntityKind = parsed?.kind ?? "plan";
+	const title = parsed?.kind === "plan" ? parsed.nodeId : parsed?.kind === "graph" ? parsed.propositionId : parsed?.kind === "topic" ? parsed.topicId : key;
+	const at = state?.firstEventAt ?? new Date(0).toISOString();
+	return {
+		key,
+		kind,
+		title,
+		...(parsed?.kind === "plan" ? { chatId: parsed.chatId, nodeId: parsed.nodeId } : {}),
+		...(parsed?.kind === "graph" ? { propositionId: parsed.propositionId } : {}),
+		...(parsed?.kind === "topic" ? { topicId: parsed.topicId } : {}),
+		firstSeenAt: at,
+		updatedAt: at,
+	};
+}
+
+export function masteryEntityView(entity: MasteryEntity, state: MasteryEntityState | undefined, nowMs: number): MasteryEntityView {
+	const s = state ?? emptyMasteryState(entity.key);
+	return {
+		...entity,
+		stage: s.stage,
+		stageSince: s.stageSince,
+		peakStage: s.peakStage,
+		highestRung: s.highestRung,
+		lastEventAt: s.lastEventAt,
+		lastGradedAt: s.lastGradedAt,
+		freshness: computeFreshness(s, nowMs),
+		openGaps: [...s.openGaps],
+		counts: { ...s.counts },
+		missClasses: { ...s.missClasses },
+		luckyGuessAt: s.luckyGuessAt,
+		overconfidentMissAt: s.overconfidentMissAt,
+		regressedAt: s.regressedAt,
+	};
+}
+
+function compareViews(a: MasteryEntityView, b: MasteryEntityView): number {
+	const kinds: MasteryEntityKind[] = ["plan", "graph", "topic"];
+	return (
+		kinds.indexOf(a.kind) - kinds.indexOf(b.kind) ||
+		(a.courseTitle ?? a.chatTitle ?? "").localeCompare(b.courseTitle ?? b.chatTitle ?? "") ||
+		(a.chatId ?? "").localeCompare(b.chatId ?? "") ||
+		(a.planOrder ?? -1) - (b.planOrder ?? -1) ||
+		(a.nodeOrder ?? Number.MAX_SAFE_INTEGER) - (b.nodeOrder ?? Number.MAX_SAFE_INTEGER) ||
+		a.title.localeCompare(b.title) ||
+		a.key.localeCompare(b.key)
+	);
+}
+
+/** Every entity: the snapshots and any key evidence names without one. */
+function allEntities(ledger: MasteryLedgerView): MasteryEntity[] {
+	const out = new Map<string, MasteryEntity>(Object.entries(ledger.entities));
+	for (const [key, state] of ledger.states) if (!out.has(key)) out.set(key, fallbackEntity(key, state));
+	return [...out.values()];
+}
+
+export interface MasteryOverviewFilter {
+	kind?: MasteryEntityKind;
+	chatId?: string;
+}
+
+export interface MasteryOverview {
+	generatedAt: string;
+	eventCount: number;
+	counts: Record<MasteryEntityKind, StageCounts>;
+	freshness: Record<FreshnessState, number>;
+	entities: MasteryEntityView[];
+	rootCauses: RootCauseReport[];
+}
+
+export function buildMasteryOverview(ledger: MasteryLedgerView, nowMs: number, filter: MasteryOverviewFilter = {}): MasteryOverview {
+	const views = allEntities(ledger)
+		.filter((entity) => (!filter.kind || entity.kind === filter.kind) && (!filter.chatId || entity.chatId === filter.chatId))
+		.map((entity) => masteryEntityView(entity, ledger.states.get(entity.key), nowMs))
+		.sort(compareViews);
+	const keys = new Set(views.map((view) => view.key));
+	const freshness = Object.fromEntries(FRESHNESS_STATES.map((state) => [state, 0])) as Record<FreshnessState, number>;
+	for (const view of views) if (view.freshness) freshness[view.freshness.state] += 1;
+	return {
+		generatedAt: new Date(nowMs).toISOString(),
+		eventCount: ledger.events.length,
+		counts: stageCountsByKind(views),
+		freshness,
+		entities: views,
+		rootCauses: findRootCauseSuspects(ledger.states, ledger.dag, nowMs).filter((report) => keys.has(report.entityKey)),
+	};
+}
+
+export interface MasteryEntityLink {
+	key: string;
+	kind: MasteryEntityKind;
+	title: string;
+	stage: MasteryStage;
+	freshness: FreshnessState | null;
+	missing?: MasteryEntity["missing"];
+}
+
+export interface MasteryEntityDetail {
+	entity: MasteryEntityView;
+	/** Newest first. */
+	events: MasteryEvent[];
+	/** Newest first. */
+	transitions: MasteryTransition[];
+	prerequisites: MasteryEntityLink[];
+	dependents: MasteryEntityLink[];
+	rootCause: RootCauseReport | null;
+}
+
+/** One entity's history; null when the ledger knows nothing about it. */
+export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string, nowMs: number, options: { limit?: number } = {}): MasteryEntityDetail | null {
+	const state = ledger.states.get(key);
+	const snapshot = ledger.entities[key];
+	if (!state && !snapshot) return null;
+	const entity = snapshot ?? fallbackEntity(key, state);
+	const link = (other: string): MasteryEntityLink => {
+		const otherState = ledger.states.get(other);
+		const otherEntity = ledger.entities[other] ?? fallbackEntity(other, otherState);
+		return {
+			key: other,
+			kind: otherEntity.kind,
+			title: otherEntity.title,
+			stage: otherState?.stage ?? "not_started",
+			freshness: otherState ? (computeFreshness(otherState, nowMs)?.state ?? null) : null,
+			...(otherEntity.missing ? { missing: otherEntity.missing } : {}),
+		};
+	};
+	const limit = Math.max(1, Math.min(1000, options.limit ?? 200));
+	return {
+		entity: masteryEntityView(entity, state, nowMs),
+		events: ledger.events
+			.filter((event) => event.entityKeys.includes(key))
+			.sort((a, b) => b.at.localeCompare(a.at) || b.recordedAt.localeCompare(a.recordedAt))
+			.slice(0, limit),
+		transitions: masteryTimeline(ledger.transitions, { entityKeys: new Set([key]), limit }),
+		prerequisites: (ledger.dag.prerequisites.get(key) ?? []).map(link),
+		dependents: (ledger.dag.dependents.get(key) ?? []).map(link),
+		rootCause: state ? (findRootCauseSuspects(ledger.states, ledger.dag, nowMs).find((report) => report.entityKey === key) ?? null) : null,
+	};
+}
+
+export interface MasteryTimelineTransition extends MasteryTransition {
+	title: string;
+	kind: MasteryEntityKind;
+	chatTitle?: string;
+	courseTitle?: string;
+	label?: string;
+}
+
+export interface MasteryTimelineQuery extends MasteryOverviewFilter {
+	/** How far back, in days (default 90). */
+	days?: number;
+	directions?: MasteryTransition["direction"][];
+	overconfidentOnly?: boolean;
+	limit?: number;
+	/** Weekly points in the stage series (default 12). */
+	weeks?: number;
+}
+
+export interface MasteryTimelineView {
+	generatedAt: string;
+	from: string;
+	transitions: MasteryTimelineTransition[];
+	series: StageSeriesPoint[];
+	calibration: CalibrationReport;
+	misses: MissProfile;
+	retention: RetentionReport;
+}
+
+export function buildMasteryTimeline(ledger: MasteryLedgerView, nowMs: number, query: MasteryTimelineQuery = {}): MasteryTimelineView {
+	const from = new Date(nowMs - Math.max(1, query.days ?? 90) * DAY_MS).toISOString();
+	const entities = allEntities(ledger).filter(
+		(entity) => (!query.kind || entity.kind === query.kind) && (!query.chatId || entity.chatId === query.chatId),
+	);
+	const keys = new Set(entities.map((entity) => entity.key));
+	const byKey = new Map(entities.map((entity) => [entity.key, entity]));
+	const eventsById = new Map(ledger.events.map((event) => [event.id, event]));
+	const scopedEvents = ledger.events.filter((event) => event.entityKeys.some((key) => keys.has(key)));
+	const transitions = masteryTimeline(ledger.transitions, {
+		from,
+		...(query.directions ? { directions: query.directions } : {}),
+		...(query.overconfidentOnly ? { overconfidentOnly: true } : {}),
+		entityKeys: keys,
+		limit: Math.max(1, Math.min(1000, query.limit ?? 200)),
+	}).map((transition): MasteryTimelineTransition => {
+		const entity = byKey.get(transition.entityKey)!;
+		const label = eventsById.get(transition.eventId)?.label;
+		return {
+			...transition,
+			title: entity.title,
+			kind: entity.kind,
+			...(entity.chatTitle ? { chatTitle: entity.chatTitle } : {}),
+			...(entity.courseTitle ? { courseTitle: entity.courseTitle } : {}),
+			...(label ? { label } : {}),
+		};
+	});
+	return {
+		generatedAt: new Date(nowMs).toISOString(),
+		from,
+		transitions,
+		series: stageDistributionSeries(
+			ledger.transitions.filter((transition) => keys.has(transition.entityKey)),
+			entities,
+			{ nowMs, buckets: query.weeks ?? 12, periodDays: 7 },
+		),
+		calibration: calibrationOf(scopedEvents.filter((event) => event.at >= from)),
+		misses: missProfileOf(scopedEvents, { from }),
+		retention: retentionOf(ledger.retests.filter((retest) => keys.has(retest.entityKey)), { from }),
+	};
+}

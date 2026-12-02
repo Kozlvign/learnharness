@@ -7,10 +7,13 @@ import { curveBasis, line } from "d3-shape";
 import {
 	AlertTriangleIcon,
 	ArrowLeftIcon,
+	AwardIcon,
 	BookOpenIcon,
 	ChevronRightIcon,
 	CompassIcon,
+	GitBranchIcon,
 	LayersIcon,
+	ListChecksIcon,
 	MaximizeIcon,
 	MinusIcon,
 	PlayIcon,
@@ -30,6 +33,7 @@ import {
 	type AtlasPlan,
 	type CourseAtlas,
 	type DerivedAtlasPlanProgress,
+	type MasteryEntityView,
 	type PlanDepth,
 	type PlanNodeStatus,
 } from "@/src/core";
@@ -38,9 +42,14 @@ import { PlanDiagram, PlanLayoutProbe, usePlanLayout, type PopupMessage } from "
 import { Hint } from "@/components/ui/hint";
 import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
 import { PLAN_DEPTH_LABEL, PLAN_KIND_LABEL, PLAN_KIND_TONE, PLAN_STATUS_LABEL } from "./atlas-block";
+// Fork (docs/questions-and-mastery.md — M5): Mastery Strips on Macro Atlas cards + Micro Plan switcher.
+import { fetchMasteryOverview } from "@/components/mastery/api";
+import { MasteryStrip } from "@/components/mastery/mastery-strip";
+import { MicroPlanMasteryPanel, MicroPlanQuestionsPanel, planMasteryEntitiesOf } from "./atlas-mastery-tabs";
+import { useServerEvent } from "./server-events";
 
-const CARD_W = 248;
-const CARD_H = 128;
+const CARD_W = 256;
+const CARD_H = 152;
 const MACRO_PAD = 32;
 
 const RELATION_LABEL: Record<AtlasEdgeRelation, string> = {
@@ -137,6 +146,23 @@ export function AtlasPopupView({
 	const [savingDepth, setSavingDepth] = useState(false);
 	const [focusing, setFocusing] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
+	const [masteryEntities, setMasteryEntities] = useState<MasteryEntityView[]>([]);
+	const [masteryTick, setMasteryTick] = useState(0);
+
+	useEffect(() => {
+		let cancelled = false;
+		fetchMasteryOverview({ kind: "plan", chatId })
+			.then((res) => { if (!cancelled) setMasteryEntities(res.entities); })
+			.catch(() => {});
+		return () => { cancelled = true; };
+	}, [chatId, masteryTick]);
+
+	useServerEvent("mastery-changed", () => setMasteryTick((t) => t + 1));
+
+	const masteryByKey = useMemo(
+		() => new Map(masteryEntities.map((e) => [e.key, e])),
+		[masteryEntities],
+	);
 
 	const progressMap = useMemo(() => deriveAtlasProgress(atlas, messages), [atlas, messages]);
 	const selectedPlan = useMemo(
@@ -308,9 +334,11 @@ export function AtlasPopupView({
 					<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 						{selectedPlan ? (
 							<MicroPlanView
+								chatId={chatId}
 								atlas={atlas}
 								plan={selectedPlan}
 								progress={progressMap.get(selectedPlan.id)}
+								masteryByKey={masteryByKey}
 								messages={messages}
 								busy={busy || focusing}
 								savingDepth={savingDepth}
@@ -320,8 +348,10 @@ export function AtlasPopupView({
 							/>
 						) : (
 							<MacroAtlasCanvas
+								chatId={chatId}
 								atlas={atlas}
 								progressMap={progressMap}
+								masteryByKey={masteryByKey}
 								onInspectPlan={(id) => setSelectedPlanId(id)}
 							/>
 						)}
@@ -389,12 +419,16 @@ export function AtlasPopupView({
 // ─── Level 1: Macro Atlas DAG Canvas ─────────────────────────────────────────
 
 function MacroAtlasCanvas({
+	chatId,
 	atlas,
 	progressMap,
+	masteryByKey,
 	onInspectPlan,
 }: {
+	chatId: string;
 	atlas: CourseAtlas;
 	progressMap: ReadonlyMap<string, DerivedAtlasPlanProgress>;
+	masteryByKey: ReadonlyMap<string, MasteryEntityView>;
 	onInspectPlan: (planId: string) => void;
 }) {
 	const layout = useMemo(() => computeMacroLayout(atlas.plans, atlas.edges), [atlas.plans, atlas.edges]);
@@ -550,6 +584,10 @@ function MacroAtlasCanvas({
 						if (!pos) return null;
 						const progress = progressMap.get(plan.id);
 						const isActive = plan.id === atlas.activePlanId;
+						const stripEntities = plan.tree?.nodes.length ? planMasteryEntitiesOf(chatId, plan, masteryByKey) : [];
+						const attentionCount = stripEntities.filter(
+							(e) => e.stage === "attempted" || e.regressedAt !== null || e.freshness?.state === "due",
+						).length;
 						return (
 							<button
 								key={plan.id}
@@ -592,6 +630,12 @@ function MacroAtlasCanvas({
 									</p>
 								</div>
 
+								{stripEntities.length > 0 && (
+									<div className="pt-0.5">
+										<MasteryStrip entities={stripEntities} size="sm" interactive={false} maxItems={9} />
+									</div>
+								)}
+
 								<div className="flex items-center gap-2 text-[10px] text-muted-foreground">
 									{progress?.crystallized ? (
 										<span>
@@ -604,8 +648,13 @@ function MacroAtlasCanvas({
 											<span>Seed blueprint</span>
 										</span>
 									)}
+									{attentionCount > 0 && (
+										<span className="ml-auto rounded bg-[color:var(--lh-warning)]/15 px-1.5 py-0.5 text-[color:var(--lh-warning)]">
+											{attentionCount} to review
+										</span>
+									)}
 									{progress && progress.openGaps.length > 0 && (
-										<span className="ml-auto rounded bg-warning/15 px-1.5 py-0.5 text-warning">
+										<span className={cn(attentionCount === 0 && "ml-auto", "rounded bg-warning/15 px-1.5 py-0.5 text-warning")}>
 											{progress.openGaps.length} gap{progress.openGaps.length > 1 ? "s" : ""}
 										</span>
 									)}
@@ -664,10 +713,14 @@ function MacroAtlasCanvas({
 
 // ─── Level 2: Micro Plan Manifesto + Interactive Diagram / Seed Blueprint ───
 
+type MicroPlanTab = "graph" | "mastery" | "questions";
+
 function MicroPlanView({
+	chatId,
 	atlas,
 	plan,
 	progress,
+	masteryByKey,
 	messages,
 	busy,
 	savingDepth,
@@ -675,9 +728,11 @@ function MicroPlanView({
 	onDepthChange,
 	onFocusPlan,
 }: {
+	chatId: string;
 	atlas: CourseAtlas;
 	plan: AtlasPlan;
 	progress?: DerivedAtlasPlanProgress;
+	masteryByKey: ReadonlyMap<string, MasteryEntityView>;
 	messages: readonly PopupMessage[];
 	busy: boolean;
 	savingDepth: boolean;
@@ -685,6 +740,8 @@ function MicroPlanView({
 	onDepthChange: (depth: PlanDepth) => void;
 	onFocusPlan: () => void;
 }) {
+	const [tab, setTab] = useState<MicroPlanTab>("graph");
+	const planEntities = useMemo(() => planMasteryEntitiesOf(chatId, plan, masteryByKey), [chatId, plan, masteryByKey]);
 	const isActive = plan.id === atlas.activePlanId;
 	const isSeed = !(plan.tree && plan.tree.nodes.length > 0);
 	const unmet = useMemo(() => unmetPrerequisitesOf(atlas, plan.id), [atlas, plan.id]);
@@ -730,6 +787,7 @@ function MicroPlanView({
 	useEffect(() => {
 		userAdjustedRef.current = false;
 		setSettled(false);
+		setTab("graph");
 	}, [plan.id]);
 	useEffect(() => {
 		if (atFloor) userAdjustedRef.current = false;
@@ -922,8 +980,45 @@ function MicroPlanView({
 				)}
 			</div>
 
-			{/* Micro DAG canvas OR calm Seed Blueprint view */}
-			{tree && tree.nodes.length > 0 ? (
+			{/* View switcher: Graph | Mastery | Questions */}
+			<div className="flex items-center justify-between gap-2">
+				<div className="inline-flex items-center gap-1 rounded-lg border border-border/70 bg-card/70 p-0.5 text-xs">
+					{(
+						[
+							{ id: "graph", label: "Graph", icon: GitBranchIcon },
+							{ id: "mastery", label: "Mastery", icon: AwardIcon },
+							{ id: "questions", label: "Questions", icon: ListChecksIcon },
+						] as const
+					).map(({ id, label, icon: Icon }) => (
+						<button
+							key={id}
+							type="button"
+							data-testid={`atlas-micro-tab-${id}`}
+							aria-pressed={tab === id}
+							onClick={() => setTab(id)}
+							className={cn(
+								"inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors",
+								tab === id ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+							)}
+						>
+							<Icon className="size-3.5" aria-hidden />
+							<span>{label}</span>
+						</button>
+					))}
+				</div>
+				{planEntities.length > 0 && tab === "graph" && (
+					<div className="hidden sm:block">
+						<MasteryStrip entities={planEntities} size="sm" interactive={false} maxItems={12} />
+					</div>
+				)}
+			</div>
+
+			{/* Micro DAG canvas OR Mastery / Questions panels */}
+			{tab === "mastery" ? (
+				<MicroPlanMasteryPanel entities={planEntities} />
+			) : tab === "questions" ? (
+				<MicroPlanQuestionsPanel chatId={chatId} plan={plan} />
+			) : tree && tree.nodes.length > 0 ? (
 				<div
 					ref={viewportRef}
 					data-testid="atlas-micro-canvas"

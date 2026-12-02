@@ -6,7 +6,8 @@
 
 export const STUDY_TIME_HEADER = "x-lh-study-time";
 
-export const STUDY_KINDS = ["teach", "practice", "flashcards", "general"] as const;
+// Fork: "questions" is the question bank (docs/questions-and-mastery.md).
+export const STUDY_KINDS = ["teach", "practice", "flashcards", "questions", "general"] as const;
 export type StudyKind = (typeof STUDY_KINDS)[number];
 
 export const STUDY_DISPLAY_MODES = ["minutes", "seconds", "hidden"] as const;

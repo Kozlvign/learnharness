@@ -1,0 +1,441 @@
+/**
+ * Mastery ledger contract (fork feature, docs/questions-and-mastery.md).
+ *
+ * One vocabulary for the learner's evidence across teaching, practice, the
+ * question bank and flashcards: the events the ledger stores, the entities
+ * they are about, and the derived per-entity state (stage, freshness,
+ * gaps) the engine replays from them. Pure types, constants and parsers;
+ * browser-safe.
+ */
+
+import { HINT_RUNGS, MISS_CLASSES, type HintRung, type MissClass } from "../evidence.ts";
+
+/** The writes' guard header (the fork controls' same-origin pattern). */
+export const MASTERY_HEADER = "x-learnharness-mastery";
+
+/** Silent teacher tool that records the honest verdict of a free-response
+ *  teach check (`explain`), so the Atlas and mastery ledger see real grades. */
+export const CHECK_VERDICT_TOOL = "record_check_verdict";
+export const CHECK_VERDICTS = ["correct", "partial", "incorrect"] as const;
+export type CheckVerdict = (typeof CHECK_VERDICTS)[number];
+
+export interface CheckVerdictRecord {
+	toolCallId: string;
+	verdict: CheckVerdict;
+	missClass?: MissClass;
+	note?: string;
+}
+
+/** Parse a `record_check_verdict` tool result's details/output; null if invalid. */
+export function parseCheckVerdictDetails(raw: unknown): CheckVerdictRecord | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Record<string, unknown>;
+	if (r.ok !== true) return null;
+	const toolCallId = typeof r.toolCallId === "string" && r.toolCallId.trim().length > 0 && r.toolCallId.length <= 200 ? r.toolCallId.trim() : null;
+	const verdict = typeof r.verdict === "string" && (CHECK_VERDICTS as readonly string[]).includes(r.verdict) ? (r.verdict as CheckVerdict) : null;
+	if (!toolCallId || !verdict) return null;
+	const missClass =
+		verdict !== "correct" && typeof r.missClass === "string" && (MISS_CLASSES as readonly string[]).includes(r.missClass)
+			? (r.missClass as MissClass)
+			: undefined;
+	const note = typeof r.note === "string" && r.note.trim().length > 0 ? r.note.trim().slice(0, 300) : undefined;
+	return { toolCallId, verdict, ...(missClass ? { missClass } : {}), ...(note ? { note } : {}) };
+}
+
+/** The ledger's on-disk format versions. */
+export const MASTERY_EVENTS_VERSION = 1;
+export const MASTERY_ENTITIES_VERSION = 1;
+export const MASTERY_SYNC_VERSION = 1;
+export const MASTERY_SNAPSHOT_VERSION = 1;
+
+// ─── stages ─────────────────────────────────────────────────────────────────
+
+/** The five stages, lowest first. The order is the ladder: comparisons use
+ *  `stageRank`. */
+export const MASTERY_STAGES = ["not_started", "attempted", "familiar", "proficient", "mastered"] as const;
+export type MasteryStage = (typeof MASTERY_STAGES)[number];
+
+export function stageRank(stage: MasteryStage): number {
+	return MASTERY_STAGES.indexOf(stage);
+}
+
+export function stageAt(rank: number): MasteryStage {
+	return MASTERY_STAGES[Math.max(0, Math.min(MASTERY_STAGES.length - 1, rank))]!;
+}
+
+export function isMasteryStage(value: unknown): value is MasteryStage {
+	return typeof value === "string" && (MASTERY_STAGES as readonly string[]).includes(value);
+}
+
+// ─── entities ───────────────────────────────────────────────────────────────
+
+/**
+ * What a piece of evidence is about:
+ *  - `plan`: a node of a session's plan or Atlas plan,
+ *    `plan:<chatId>:<nodeId>`. The plan id is metadata, not identity, so a
+ *    node keeps its history when the Atlas splits, merges or adopts plans.
+ *  - `graph`: a knowledge-graph proposition, `graph:<propositionId>`.
+ *  - `topic`: a question-bank topic, `topic:<topicId>` (question bank).
+ */
+export const MASTERY_ENTITY_KINDS = ["plan", "graph", "topic"] as const;
+export type MasteryEntityKind = (typeof MASTERY_ENTITY_KINDS)[number];
+
+export function planEntityKey(chatId: string, nodeId: string): string {
+	return `plan:${chatId}:${nodeId}`;
+}
+
+export function graphEntityKey(propositionId: string): string {
+	return `graph:${propositionId}`;
+}
+
+export function topicEntityKey(topicId: string): string {
+	return `topic:${topicId}`;
+}
+
+export type ParsedEntityKey =
+	| { kind: "plan"; chatId: string; nodeId: string }
+	| { kind: "graph"; propositionId: string }
+	| { kind: "topic"; topicId: string };
+
+const KEY_PART_RE = /^[A-Za-z0-9_.-]{1,160}$/;
+
+/** A key's parts, or null when it is not a well-formed entity key. */
+export function parseEntityKey(key: unknown): ParsedEntityKey | null {
+	if (typeof key !== "string" || key.length > 400) return null;
+	const parts = key.split(":");
+	if (parts[0] === "plan" && parts.length === 3 && KEY_PART_RE.test(parts[1]!) && KEY_PART_RE.test(parts[2]!)) {
+		return { kind: "plan", chatId: parts[1]!, nodeId: parts[2]! };
+	}
+	if (parts[0] === "graph" && parts.length === 2 && KEY_PART_RE.test(parts[1]!)) return { kind: "graph", propositionId: parts[1]! };
+	if (parts[0] === "topic" && parts.length === 2 && KEY_PART_RE.test(parts[1]!)) return { kind: "topic", topicId: parts[1]! };
+	return null;
+}
+
+/** Why an entity's source is gone. Its history stays in the ledger. */
+export type MasteryEntityMissing = "chat-deleted" | "node-removed" | "proposition-deleted" | "topic-deleted";
+
+/** An entity's display snapshot: kept after its source is deleted so the
+ *  history still reads. */
+export interface MasteryEntity {
+	key: string;
+	kind: MasteryEntityKind;
+	title: string;
+	/** A node's summary or a proposition's statement. */
+	detail?: string;
+	chatId?: string;
+	chatTitle?: string;
+	/** The course (Atlas) title, when the session has one. */
+	courseTitle?: string;
+	planId?: string;
+	planTitle?: string;
+	/** Position of the plan in the Atlas (0-based); absent outside an Atlas. */
+	planOrder?: number;
+	nodeId?: string;
+	/** Position of the node in its plan's tree (0-based). */
+	nodeOrder?: number;
+	propositionId?: string;
+	topicId?: string;
+	firstSeenAt: string;
+	updatedAt: string;
+	missing?: MasteryEntityMissing;
+}
+
+// ─── events ─────────────────────────────────────────────────────────────────
+
+/** Where a piece of evidence came from. */
+export const MASTERY_SOURCES = ["teach", "practice", "questions", "flashcards"] as const;
+export type MasterySource = (typeof MASTERY_SOURCES)[number];
+
+/** `ungraded`: answered, but nothing graded it (free-recall answers the
+ *  tutor grades only in prose). Recorded in the history; moves no stage. */
+export const MASTERY_OUTCOMES = ["correct", "partial", "incorrect", "ungraded"] as const;
+export type MasteryOutcome = (typeof MASTERY_OUTCOMES)[number];
+
+/** The learner's stated confidence, in three bands. */
+export const CONFIDENCE_BANDS = ["guess", "unsure", "certain"] as const;
+export type ConfidenceBand = (typeof CONFIDENCE_BANDS)[number];
+
+/** Below this a stated probability is a guess (the slider's 0 and 30). */
+export const CONFIDENCE_GUESS_BELOW = 40;
+/** At or above this it is certainty (the slider's 90 and 100). */
+export const CONFIDENCE_CERTAIN_FROM = 80;
+
+export function confidenceBandOf(confidence: number): ConfidenceBand {
+	if (confidence < CONFIDENCE_GUESS_BELOW) return "guess";
+	if (confidence >= CONFIDENCE_CERTAIN_FROM) return "certain";
+	return "unsure";
+}
+
+/** Links back to where the evidence happened. */
+export interface MasteryEventRef {
+	chatId?: string;
+	/** The question or problem call. */
+	callId?: string;
+	/** The practice conclusion call. */
+	concludeCallId?: string;
+	/** Question bank (question bank milestone). */
+	questionId?: string;
+	attemptId?: string;
+	/** A drill, exam or challenge run in the bank. */
+	runId?: string;
+}
+
+/** One piece of evidence, as the ledger stores it (one JSON line). */
+export interface MasteryEvent {
+	id: string;
+	/** Stable identity of the evidence: ingesting it again is a no-op. */
+	dedupeKey: string;
+	/** When it happened (the answer or the conclusion). */
+	at: string;
+	/** When it entered the ledger. */
+	recordedAt: string;
+	source: MasterySource;
+	/** The entities it is about (at least one). */
+	entityKeys: string[];
+	outcome: MasteryOutcome;
+	/** Out of context: the learner had to recognize which idea applies
+	 *  (an opening review, an exam, a mixed bank run, a practice problem
+	 *  whose target was not given away). */
+	mixedContext: boolean;
+	/** Difficulty rung 1–6 (docs/rigor.md), when the source declares one. */
+	rung?: number;
+	/** Practice hint ladder rung (docs/evidence.md). */
+	hintRung?: HintRung;
+	/** Progressive hints opened before answering, of how many. */
+	hintsRevealed?: number;
+	hintsTotal?: number;
+	/** Stated probability of being right, 0–100. */
+	confidence?: number;
+	/** The band, when the source asks for one directly (the bank). */
+	confidenceBand?: ConfidenceBand;
+	dontKnow?: boolean;
+	missClass?: MissClass;
+	/** Which idea to use was given away (practice's only-pick context). */
+	givenAway?: boolean;
+	/** The teach question's intent tag (docs/rigor.md). */
+	intent?: string;
+	/** The teach question's gap slug. */
+	gap?: string;
+	ref?: MasteryEventRef;
+	/** A short snippet of the question, for the history. */
+	label?: string;
+}
+
+/** The longest label kept. */
+export const MASTERY_LABEL_MAX = 160;
+
+export function clipMasteryLabel(text: string | undefined): string | undefined {
+	if (typeof text !== "string") return undefined;
+	const clean = text.replace(/\s+/g, " ").trim();
+	if (!clean) return undefined;
+	return clean.length > MASTERY_LABEL_MAX ? `${clean.slice(0, MASTERY_LABEL_MAX - 1).trimEnd()}…` : clean;
+}
+
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+function isIso(value: unknown): value is string {
+	return typeof value === "string" && ISO_RE.test(value) && Number.isFinite(Date.parse(value));
+}
+
+function member<T extends string>(values: readonly T[], value: unknown): T | undefined {
+	return typeof value === "string" && (values as readonly string[]).includes(value) ? (value as T) : undefined;
+}
+
+function shortString(value: unknown, max = 200): string | undefined {
+	return typeof value === "string" && value.length > 0 && value.length <= max ? value : undefined;
+}
+
+/** A stored line, validated; null for anything malformed (skipped on read). */
+export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Record<string, unknown>;
+	const id = shortString(r.id);
+	const dedupeKey = shortString(r.dedupeKey, 400);
+	const source = member(MASTERY_SOURCES, r.source);
+	const outcome = member(MASTERY_OUTCOMES, r.outcome);
+	if (!id || !dedupeKey || !source || !outcome || !isIso(r.at) || !isIso(r.recordedAt)) return null;
+	const entityKeys = Array.isArray(r.entityKeys) ? r.entityKeys.filter((key): key is string => parseEntityKey(key) !== null) : [];
+	if (entityKeys.length === 0) return null;
+	const event: MasteryEvent = {
+		id,
+		dedupeKey,
+		at: r.at,
+		recordedAt: r.recordedAt,
+		source,
+		entityKeys: [...new Set(entityKeys)],
+		outcome,
+		mixedContext: r.mixedContext === true,
+	};
+	if (typeof r.rung === "number" && Number.isInteger(r.rung) && r.rung >= 1 && r.rung <= 6) event.rung = r.rung;
+	const hintRung = member(HINT_RUNGS, r.hintRung);
+	if (hintRung) event.hintRung = hintRung;
+	if (typeof r.hintsRevealed === "number" && r.hintsRevealed >= 0) event.hintsRevealed = Math.floor(r.hintsRevealed);
+	if (typeof r.hintsTotal === "number" && r.hintsTotal >= 0) event.hintsTotal = Math.floor(r.hintsTotal);
+	if (typeof r.confidence === "number" && Number.isFinite(r.confidence)) event.confidence = Math.max(0, Math.min(100, r.confidence));
+	const band = member(CONFIDENCE_BANDS, r.confidenceBand);
+	if (band) event.confidenceBand = band;
+	if (r.dontKnow === true) event.dontKnow = true;
+	const missClass = member(MISS_CLASSES, r.missClass);
+	if (missClass) event.missClass = missClass;
+	if (r.givenAway === true) event.givenAway = true;
+	const intent = shortString(r.intent, 40);
+	if (intent) event.intent = intent;
+	const gap = shortString(r.gap, 120);
+	if (gap) event.gap = gap;
+	if (r.ref && typeof r.ref === "object" && !Array.isArray(r.ref)) {
+		const ref: MasteryEventRef = {};
+		for (const field of ["chatId", "callId", "concludeCallId", "questionId", "attemptId", "runId"] as const) {
+			const value = shortString((r.ref as Record<string, unknown>)[field]);
+			if (value) ref[field] = value;
+		}
+		if (Object.keys(ref).length > 0) event.ref = ref;
+	}
+	const label = clipMasteryLabel(typeof r.label === "string" ? r.label : undefined);
+	if (label) event.label = label;
+	return event;
+}
+
+/** The evidence a source folds out of its records, before the ledger stamps
+ *  it with an id and a recorded time. */
+export type MasteryEventDraft = Omit<MasteryEvent, "id" | "recordedAt">;
+
+// ─── derived state ──────────────────────────────────────────────────────────
+
+/** Orthogonal to the stage: how recently the entity was shown to hold. */
+export const FRESHNESS_STATES = ["fresh", "aging", "due"] as const;
+export type FreshnessState = (typeof FRESHNESS_STATES)[number];
+
+export interface MasteryFreshness {
+	state: FreshnessState;
+	elapsedDays: number;
+	halfLifeDays: number;
+	/** When it turns `due` ("recheck"). */
+	dueAt: string;
+}
+
+export interface MasteryRecentGraded {
+	eventId: string;
+	at: string;
+	outcome: Exclude<MasteryOutcome, "ungraded">;
+	missClass?: MissClass;
+}
+
+export interface MasteryCounts {
+	events: number;
+	correct: number;
+	partial: number;
+	incorrect: number;
+	ungraded: number;
+	/** Correct without help, without a given-away target. */
+	independent: number;
+	/** Correct with hints. */
+	assisted: number;
+	/** Correct answers stated as a guess. */
+	luckyGuesses: number;
+	/** Wrong answers stated with certainty (illusions of competence). */
+	overconfidentMisses: number;
+	dontKnow: number;
+}
+
+/** One entity's replayed state. */
+export interface MasteryEntityState {
+	key: string;
+	stage: MasteryStage;
+	/** When the current stage was reached (null while not started). */
+	stageSince: string | null;
+	/** The highest stage ever reached. */
+	peakStage: MasteryStage;
+	/** Highest rung answered independently. */
+	highestRung: number | null;
+	firstEventAt: string | null;
+	lastEventAt: string | null;
+	lastGradedAt: string | null;
+	/** The evidence that reached proficient: the spacing reference for
+	 *  mastered. */
+	proficientAt: string | null;
+	/** Freshness is measured from here. */
+	freshnessAnchorAt: string | null;
+	halfLifeDays: number | null;
+	/** The last implicit refresh from a dependent's success (the DAG). */
+	implicitRefreshAt: string | null;
+	/** Gap slugs opened by repairs and not yet re-verified. */
+	openGaps: string[];
+	consecutiveCareless: number;
+	consecutiveMisses: number;
+	/** The last correct answer stated as a guess, until a confident one. */
+	luckyGuessAt: string | null;
+	overconfidentMissAt: string | null;
+	/** The last time the stage went down. */
+	regressedAt: string | null;
+	counts: MasteryCounts;
+	missClasses: Partial<Record<MissClass, number>>;
+	/** The last graded events, newest last (at most MASTERY_RECENT_MAX). */
+	recentGraded: MasteryRecentGraded[];
+}
+
+export const MASTERY_RECENT_MAX = 6;
+
+/** Why a stage changed (or a stage was reaffirmed). */
+export const MASTERY_TRANSITION_REASONS = [
+	"independent-transfer",
+	"correct",
+	"assisted",
+	"heavy-help",
+	"guess-capped",
+	"spaced-mixed",
+	"reaffirmed",
+	"partial",
+	"miss",
+	"repeated-miss",
+	"dont-know",
+	"careless-repeat",
+	"overconfident-miss",
+	"conceptual-miss",
+	"heavy-help-retest",
+	"gap-opened",
+	"flashcard",
+] as const;
+export type MasteryTransitionReason = (typeof MASTERY_TRANSITION_REASONS)[number];
+
+export type MasteryDirection = "up" | "down" | "recovered" | "reaffirmed";
+
+export interface MasteryTransition {
+	/** `<eventId>:<entityKey>`. */
+	id: string;
+	at: string;
+	entityKey: string;
+	eventId: string;
+	source: MasterySource;
+	from: MasteryStage;
+	to: MasteryStage;
+	direction: MasteryDirection;
+	reason: MasteryTransitionReason;
+	missClass?: MissClass;
+	overconfident?: boolean;
+	mixedContext: boolean;
+}
+
+/** A spaced re-test of something already proficient or mastered: did it
+ *  hold? The retention analytics read these. */
+export interface MasteryRetest {
+	at: string;
+	entityKey: string;
+	eventId: string;
+	stageBefore: MasteryStage;
+	elapsedDays: number;
+	held: boolean;
+}
+
+// ─── settings ───────────────────────────────────────────────────────────────
+
+export interface MasterySettings {
+	/** Record new evidence automatically. Off keeps the ledger as it is. */
+	enabled: boolean;
+}
+
+export const DEFAULT_MASTERY_SETTINGS: MasterySettings = { enabled: true };
+
+export function parseMasterySettings(raw: unknown): MasterySettings {
+	const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	return { enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_MASTERY_SETTINGS.enabled };
+}

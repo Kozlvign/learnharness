@@ -29,6 +29,8 @@ import type { LhMessage } from "./native-messages.ts";
 import { posedPluginQuestionOfPart } from "./tool-parts.ts";
 import { readPluginQuestionMessageAnnotation } from "./plugin-questions.ts";
 import { createTree, PlanTreeError } from "./plan-tree.ts";
+// Fork: mastery ledger silent verdict for free-response explain checks (docs/questions-and-mastery.md — M5).
+import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, type CheckVerdict } from "./mastery/contract.ts";
 
 export const ATLAS_INIT_TOOL = "atlas_init";
 export const ATLAS_MUTATE_TOOL = "atlas_mutate";
@@ -644,6 +646,13 @@ interface TeachQuestionSignal {
 function collectTeachSignalsLh(messages: readonly LhMessage[]): TeachQuestionSignal[] {
 	const byCallId = new Map<string, TeachQuestionSignal>();
 	const order: string[] = [];
+	const verdicts = new Map<string, CheckVerdict>();
+	for (const m of messages) {
+		if (m.role === "toolResult" && !m.isError && m.toolName === CHECK_VERDICT_TOOL) {
+			const parsed = parseCheckVerdictDetails(m.details);
+			if (parsed) verdicts.set(parsed.toolCallId, parsed.verdict);
+		}
+	}
 	for (const m of messages) {
 		if (m.role === "assistant" && Array.isArray(m.content)) {
 			for (const [contentIndex, block] of m.content.entries()) {
@@ -664,12 +673,15 @@ function collectTeachSignalsLh(messages: readonly LhMessage[]): TeachQuestionSig
 			if (!sig) continue;
 			const details = m.details as { correct?: unknown; dismissed?: unknown; dontKnow?: unknown; text?: unknown } | null;
 			if (!details || details.dismissed === true) continue;
-			if (typeof details.correct === "boolean") {
+			const verdict = verdicts.get(m.toolCallId);
+			if (verdict !== undefined) {
+				sig.answeredCorrect = verdict === "correct";
+			} else if (typeof details.correct === "boolean") {
 				sig.answeredCorrect = details.correct;
 			} else if (details.dontKnow === true) {
 				sig.answeredCorrect = false;
 			} else if (typeof details.text === "string" && details.text.trim().length > 0) {
-				// Free-response explain has no auto-grade boolean; treat a substantive response as attempted at that rung.
+				// Legacy free-response explain without record_check_verdict: treat substantive response as attempted at that rung.
 				sig.answeredCorrect = true;
 			}
 		}
@@ -678,10 +690,19 @@ function collectTeachSignalsLh(messages: readonly LhMessage[]): TeachQuestionSig
 }
 
 interface ViewPartsCarrier {
-	parts: ReadonlyArray<{ type: string; state?: string; input?: unknown; output?: unknown; pluginQuestion?: unknown }>;
+	parts: ReadonlyArray<{ type: string; toolCallId?: string; state?: string; input?: unknown; output?: unknown; pluginQuestion?: unknown }>;
 }
 
 function collectTeachSignalsView(messages: readonly ViewPartsCarrier[]): TeachQuestionSignal[] {
+	const verdicts = new Map<string, CheckVerdict>();
+	const verdictPartType = `tool-${CHECK_VERDICT_TOOL}`;
+	for (const m of messages) {
+		for (const part of m.parts) {
+			if (part.type !== verdictPartType || part.state !== "output-available") continue;
+			const parsed = parseCheckVerdictDetails(part.output);
+			if (parsed) verdicts.set(parsed.toolCallId, parsed.verdict);
+		}
+	}
 	const signals: TeachQuestionSignal[] = [];
 	for (const m of messages) {
 		for (const part of m.parts) {
@@ -697,7 +718,9 @@ function collectTeachSignalsView(messages: readonly ViewPartsCarrier[]): TeachQu
 			if (part.state === "output-available" && part.output && typeof part.output === "object") {
 				const out = part.output as { correct?: unknown; dismissed?: unknown; dontKnow?: unknown; text?: unknown };
 				if (out.dismissed !== true) {
-					if (typeof out.correct === "boolean") answeredCorrect = out.correct;
+					const verdict = part.toolCallId ? verdicts.get(part.toolCallId) : undefined;
+					if (verdict !== undefined) answeredCorrect = verdict === "correct";
+					else if (typeof out.correct === "boolean") answeredCorrect = out.correct;
 					else if (out.dontKnow === true) answeredCorrect = false;
 					else if (typeof out.text === "string" && out.text.trim().length > 0) answeredCorrect = true;
 				}

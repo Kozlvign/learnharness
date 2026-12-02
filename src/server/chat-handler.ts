@@ -63,6 +63,8 @@ import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
+// Fork: compaction-proof `<learner_mastery>` context digest (docs/questions-and-mastery.md — M5).
+import { readMasteryContextNote } from "./mastery/store.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -738,6 +740,9 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
+		// Fork (docs/questions-and-mastery.md — M5): compaction-proof mastery digest
+		// for Teacher and Practice turns (never injected during probing).
+		masteryNote: record.kind === "practice" || teaching ? readMasteryContextNote(record) : undefined,
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher

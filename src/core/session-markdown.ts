@@ -35,6 +35,8 @@ import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPlug
 import { readPluginProblemSnapshot, readPluginProblemSubmission, pluginProblemById } from "./plugin-problems.ts";
 import { RENAME_SESSION_TOOL } from "./session-title.ts";
 import { GLOSSARY_TOOL } from "./glossary/contract.ts";
+// Fork: silent verdict tool (docs/questions-and-mastery.md — M5).
+import { CHECK_VERDICT_TOOL } from "./mastery/contract.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { parseWorkedExample, WORKED_EXAMPLE_TOOL, type WorkedExampleData } from "./worked-example.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
@@ -237,7 +239,8 @@ export function messageMarkdown(
 		const result = message as ToolResultMessage;
 		// Fork (docs/session-titles.md): a rename ack is not learning evidence either.
 		// Fork (docs/glossary.md): a glossary ack is not learning evidence either.
-		if (result.isError || result.toolName === SEND_TO_USER_TOOL || result.toolName === RENAME_SESSION_TOOL || result.toolName === GLOSSARY_TOOL) return null; // retry context or output ack, not learning evidence
+		// Fork (docs/questions-and-mastery.md): a check verdict ack is internal metadata.
+		if (result.isError || result.toolName === SEND_TO_USER_TOOL || result.toolName === RENAME_SESSION_TOOL || result.toolName === GLOSSARY_TOOL || result.toolName === CHECK_VERDICT_TOOL) return null; // retry context or output ack, not learning evidence
 		const { heading, body } = toolResultBody(result, ctx);
 		parts.push(`### ${heading}${anchor}\n\n${citationsToReadableText(body.join("\n\n"))}`);
 	}
