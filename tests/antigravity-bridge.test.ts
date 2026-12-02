@@ -283,8 +283,8 @@ test("a paused question resumes and delivers the real result as text", async () 
 	assert.deepEqual(text(a), ["Right, 4."]);
 });
 
-test("a changed history starts a fresh session with a text replay", async () => {
-	script([{ text: "First." }, { text: "Summary noted." }]);
+test("a changed history starts a fresh session with a text replay that avoids XML tool_call tags", async () => {
+	script([{ calls: [{ name: "lookup", args: { topic: "7x8" } }] }, { text: "First." }, { text: "Summary noted." }]);
 	let a = agent([]);
 	await a.prompt("Hi.");
 	const edited = [{ role: "user", content: [{ type: "text", text: "[Summary: we covered greetings.]" }], timestamp: 1 }, ...transcript(a).slice(1)];
@@ -294,6 +294,8 @@ test("a changed history starts a fresh session with a text replay", async () => 
 	assert.equal(events("session/resume").length, 0);
 	const replay = JSON.stringify(events("prompt")[1].prompt);
 	assert(replay.includes("<earlier_conversation>") && replay.includes("we covered greetings") && replay.includes("What did we cover?"));
+	assert(replay.includes("lookup") && replay.includes("7x8"), "earlier tool call context is preserved");
+	assert(!replay.includes("<tool_call") && !replay.includes("</tool_call>") && !replay.includes("<tool_result"), "replay never primes XML tool_call/tool_result tags");
 });
 
 test("a replay attaches only the current images; earlier ones become a note in place", async () => {
@@ -506,6 +508,90 @@ test("LeakedToolCallFilter suppresses raw call:default_api tool leaks across arb
 	assert.deepEqual(feed("call:default_api:weather{x} call:default_api:mcp_lh_quiz{question:ok}", ["quiz"], 3), { out: "call:default_api:weather{x} ", leaked: true, toolName: "quiz" });
 	// Sessions with no tools never suppress text.
 	assert.deepEqual(feed(leaked, [], 6), { out: leaked, leaked: false, toolName: undefined });
+});
+
+test("LeakedToolCallFilter suppresses XML <tool_call> leaks across arbitrary chunks without false positives", () => {
+	const feed = (input: string, tools: string[], chunkSize = 1) => {
+		const filter = new LeakedToolCallFilter(tools);
+		let out = "";
+		for (let i = 0; i < input.length; i += chunkSize) out += filter.push(input.slice(i, i + chunkSize));
+		out += filter.flush();
+		return { out, leaked: filter.leaked, toolName: filter.toolName, format: filter.format };
+	};
+
+	const prose = "Antes de cada seção do livro, você pode ler as páginas no PDF primeiro.\n\n";
+	const xmlLeak = `${prose}<tool_call id="call_reading_cap1" name="mcp_lh_ask_user_question">{"details":"Teoria p. 27","options":[{"label":"Ir direto","value":"direct"}],"purpose":"reading","question":"Como prefere iniciar?","toolSummary":"Reading preference for Chapter 1"}</tool_call>`;
+	for (const size of [1, 2, 3, 6, 17, 200]) {
+		assert.deepEqual(
+			feed(xmlLeak, ["ask_user_question", "quiz"], size),
+			{ out: prose, leaked: true, toolName: "ask_user_question", format: "xml" },
+			`chunkSize=${size}`,
+		);
+	}
+	assert.deepEqual(
+		feed(`Intro:<tool_call name="mcp_lh_quiz" id="c1">{"question":"2+2?"}</tool_call>`, ["quiz"], 2),
+		{ out: "Intro:", leaked: true, toolName: "quiz", format: "xml" },
+	);
+	assert.deepEqual(
+		feed(`Intro:<tool_call\n  id='c2'\n  name='quiz'\n>{"correctAnswer":"4"}</tool_call>`, ["quiz"], 3),
+		{ out: "Intro:", leaked: true, toolName: "quiz", format: "xml" },
+	);
+	// JSON-body style `<tool_call>{"name": ..., "arguments": ...}</tool_call>`, including nested braces before `name`.
+	assert.deepEqual(
+		feed(`Intro:<tool_call>{"name":"mcp_lh_quiz","arguments":{"correctAnswer":"42"}}</tool_call>`, ["quiz"], 2),
+		{ out: "Intro:", leaked: true, toolName: "quiz", format: "xml" },
+	);
+	assert.deepEqual(
+		feed(`Intro:<tool_call>\n{"arguments":{"nested":{"name":"Plano 1"}},"name":"quiz"}\n</tool_call>`, ["quiz"], 3),
+		{ out: "Intro:", leaked: true, toolName: "quiz", format: "xml" },
+	);
+
+	// False alarms pass through intact, and a real leak right after one is still caught.
+	const mathAndTags = `Se x < 5 e y < t, <tool_caller> e <tool_call name="weather">{"city":"SP"}</tool_call>, <tool_call>{"name":"weather","arguments":{}}</tool_call>, <tool_call>texto</tool_call>, cauda <tool_call`;
+	for (const size of [1, 3, 11]) {
+		assert.deepEqual(
+			feed(mathAndTags, ["quiz", "ask_user_question"], size),
+			{ out: mathAndTags, leaked: false, toolName: undefined, format: undefined },
+			`falseAlarm chunkSize=${size}`,
+		);
+	}
+	assert.deepEqual(
+		feed(`<tool_call name="weather">{}</tool_call> <tool_call id="c3" name="mcp_lh_quiz">{"question":"ok"}</tool_call>`, ["quiz"], 2),
+		{ out: `<tool_call name="weather">{}</tool_call> `, leaked: true, toolName: "quiz", format: "xml" },
+	);
+	// Sessions with no tools never suppress XML tool calls.
+	assert.deepEqual(feed(xmlLeak, [], 6), { out: xmlLeak, leaked: false, toolName: undefined, format: undefined });
+});
+
+test("leaked XML <tool_call> text is hidden during streaming and recovered with one internal retry", async () => {
+	const prose = "Vamos iniciar pela primeira seção.\n\n";
+	const leaked = `${prose}<tool_call id="call_reading_cap1" name="mcp_lh_quiz">{"correctAnswer":"75","question":"Qual e x?","toolSummary":"Reading preference"}</tool_call>`;
+	script([
+		{ text: leaked },
+		{ text: "Vamos iniciar pela primeira seção.", calls: [{ name: "quiz", args: { question: "Qual e x?" } }] },
+	]);
+	const a = agent([]);
+	const seenDeltas: string[] = [];
+	a.subscribe((event: any) => {
+		if (event.type === "message_update" && event.message?.role === "assistant") {
+			for (const block of event.message.content) if (block.type === "text") seenDeltas.push(block.text);
+		}
+	});
+	await a.prompt("Podemos começar.");
+	assert.equal(launches().length, 1, "stays in the same agy process");
+	assert.equal(events("prompt").length, 2, "one internal recovery prompt in the same session");
+	const retryPrompt = JSON.stringify(events("prompt")[1].prompt);
+	assert.match(retryPrompt, /quiz.*plain text.*<tool_call/i);
+	assert(!retryPrompt.includes("call:default_api"), "retry prompt cites the XML syntax that actually leaked");
+	assert(
+		seenDeltas.every((chunk) => !chunk.includes("<tool_call") && !chunk.includes("mcp_lh_quiz") && !chunk.includes("correctAnswer") && !chunk.includes("toolSummary")),
+		"leaked XML tool call never flashed on stream",
+	);
+	const [assistant] = assistants(a);
+	assert.equal(assistant.stopReason, "toolUse");
+	assert.deepEqual(text(a), [prose], "retry prose is suppressed when attempt 1 already wrote prose");
+	const toolCall = assistant.content.find((block: any) => block.type === "toolCall");
+	assert.deepEqual({ name: toolCall.name, args: toolCall.arguments }, { name: "quiz", args: { question: "Qual e x?" } });
 });
 
 test("leaked call:default_api tool text is hidden during streaming and recovered with one internal retry", async () => {
