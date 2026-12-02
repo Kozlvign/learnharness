@@ -24,7 +24,7 @@ const sessions = await import("../src/agent/antigravity/session.ts");
 const { antigravityModel, antigravityLevel } = await import("../src/agent/antigravity/catalog.ts");
 const { antigravityStream } = await import("../src/agent/antigravity/stream.ts");
 const { LeakedToolCallFilter } = await import("../src/agent/antigravity/leaked-tool-call.ts");
-const { antigravityEnv, profileDir, runtimeDir } = await import("../src/agent/antigravity/environment.ts");
+const { antigravityEnv, appDataDir, processRunDir, profileDir, runtimeDir, sweepStaleRunDirs } = await import("../src/agent/antigravity/environment.ts");
 const { findAntigravityExecutable, versionSupported } = await import("../src/agent/antigravity/executable.ts");
 const { cleanArguments, closeToolBridgeForTests } = await import("../src/agent/antigravity/tool-bridge.ts");
 const release = await import("../src/agent/antigravity/release.ts");
@@ -775,4 +775,34 @@ test("the controls: same-origin only, consent, and Google sign-in with a pasted 
 	assert.equal(connection.antigravityStatus().state, "signed-out");
 	assert.equal(events("logout").length, 1);
 	assert(!fs.existsSync(marker), "agy's own sign-out removed the sign-in");
+});
+
+test("processRunDir sweep preserves active run directories and live PIDs while cleaning dead leftovers", () => {
+	const active = processRunDir(null);
+	const tmpRoot = path.dirname(path.dirname(active.geminiDir));
+	const activeLink = path.join(active.geminiDir, "antigravity-acp");
+	const activeMigrated = path.join(active.geminiDir, "config", ".migrated");
+	assert(fs.lstatSync(activeLink).isSymbolicLink(), "active run dir links shared antigravity-acp");
+	assert(fs.existsSync(activeMigrated), "active run dir has .migrated marker");
+
+	// Stale leftover from a dead process (legacy run- without PID and dead PID) should be swept.
+	const legacyStale = path.join(tmpRoot, "run-legacy-dead");
+	fs.mkdirSync(path.join(legacyStale, "gemini", "config"), { recursive: true });
+	fs.symlinkSync(appDataDir(), path.join(legacyStale, "gemini", "antigravity-acp"), process.platform === "win32" ? "junction" : "dir");
+	const deadPidStale = path.join(tmpRoot, "run-99999999-dead");
+	fs.mkdirSync(path.join(deadPidStale, "gemini", "config"), { recursive: true });
+	fs.symlinkSync(appDataDir(), path.join(deadPidStale, "gemini", "antigravity-acp"), process.platform === "win32" ? "junction" : "dir");
+
+	// Simulate another server chunk triggering a sweep while `active` is still live.
+	sweepStaleRunDirs(tmpRoot);
+
+	assert(fs.lstatSync(activeLink).isSymbolicLink(), "sweep must not unlink active run dir's antigravity-acp link");
+	assert(fs.existsSync(activeMigrated), "sweep must not delete active run dir's .migrated marker");
+	assert(!fs.existsSync(legacyStale), "sweep cleans up legacy stale run dir");
+	assert(!fs.existsSync(deadPidStale), "sweep cleans up dead-PID stale run dir");
+	assert(fs.existsSync(appDataDir()), "shared profile antigravity-acp stays intact");
+
+	active.remove();
+	assert(!fs.existsSync(path.dirname(active.geminiDir)), "remove() deletes the run dir once exited");
+	assert(fs.existsSync(appDataDir()), "remove() never deletes shared profile antigravity-acp");
 });

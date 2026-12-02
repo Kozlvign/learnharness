@@ -43,6 +43,10 @@ describe("revealArrival — how a teach question lands", () => {
 	it("queued behind another question: open — the reading already happened", () => {
 		assert.deepEqual(revealArrival(true), { expanded: true, revealed: true });
 	});
+
+	it("same question returning after optimistic rollback: stays open instead of re-collapsing", () => {
+		assert.deepEqual(revealArrival(false, true), { expanded: true, revealed: true });
+	});
 });
 
 /**

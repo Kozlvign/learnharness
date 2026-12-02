@@ -796,6 +796,8 @@ export function Chat({
 	const prepareBuiltin: PrepareBuiltinSubmission = ({ question, capture, isCurrent }: BuiltinSubmissionCapture) => {
 		const target = builtinTarget(question), original = pending;
 		if (!target || !original || busyRef.current || compacting) return;
+		if (zeroKeys) { setSetupOpen(true); return; }
+		if (selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return; }
 		// Fork: reading images still attaching hold the submit (docs/images.md).
 		if (requiresReveal && readingImagesRef.current?.isUploading()) return;
 		// Fork: the attached images by channel, captured with the rest (docs/images.md).
@@ -836,6 +838,8 @@ export function Chat({
 	const prepareThinking: PrepareThinkingSubmission = (capture, clear, attachmentsOf) => {
 		const target = thinkingTarget();
 		if (!target || busyRef.current || compacting) return;
+		if (zeroKeys) { setSetupOpen(true); return; }
+		if (selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return; }
 		let captured = "";
 		// Fork: the practice field's attached images (docs/images.md).
 		let attachments: readonly string[] = [];
@@ -855,6 +859,8 @@ export function Chat({
 	const preparePluginProblem: PreparePluginProblemSubmission = (capture, isCurrent, onAccepted) => {
 		const original = activeProblem?.pluginProblem, occurrence = activeProblemOccurrence, target = pluginProblemTarget();
 		if (!target || !original || !occurrence || busyRef.current || compacting) return Promise.resolve(false);
+		if (zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
+		if (selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		return runSubmission(target, () => {
 			const raw = capture();
 			return { type: "plugin-problem-submission", submission: raw.submission, submissionImages: [], thinking: { text: raw.thinking ?? "", images: [] } };
@@ -878,6 +884,8 @@ export function Chat({
 	const preparePluginQuestion: PreparePluginQuestionSubmission = (capture, isCurrent) => {
 		const target = pluginQuestionTarget();
 		if (!target || !pendingPlugin || busyRef.current || compacting) return Promise.resolve(false);
+		if (zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
+		if (selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		const original = pendingPlugin;
 		return runSubmission(target, () => {
 			const raw = capture();
@@ -2796,8 +2804,8 @@ export function escAbortTarget(s: {
 	return null;
 }
 
-export function revealArrival(wasQuestion: boolean): { expanded: boolean; revealed: boolean } {
-	return wasQuestion ? { expanded: true, revealed: true } : { expanded: false, revealed: false };
+export function revealArrival(wasQuestion: boolean, alreadyRevealed = false): { expanded: boolean; revealed: boolean } {
+	return wasQuestion || alreadyRevealed ? { expanded: true, revealed: true } : { expanded: false, revealed: false };
 }
 
 /**
@@ -3011,18 +3019,23 @@ export function DockOverlay({
 	// the transcript as if it had opened. Resetting here means the paint
 	// measures the bar, the reserve keeps the composer's height, and the
 	// only motion is the teaching text itself.
+	const revealedIdsRef = useRef<Set<string>>(new Set());
+	if (pendingId && expanded && !revealPending) revealedIdsRef.current.add(pendingId);
 	const prevPendingIdRef = useRef(pendingId);
 	if (pendingId !== prevPendingIdRef.current) {
 		const wasQuestion = prevPendingIdRef.current !== null;
 		prevPendingIdRef.current = pendingId;
 		if (pendingId && requiresReveal) {
-			const arrival = revealArrival(wasQuestion);
+			const arrival = revealArrival(wasQuestion, revealedIdsRef.current.has(pendingId));
+			if (arrival.revealed) revealedIdsRef.current.add(pendingId);
 			setExpanded(arrival.expanded);
 			setRevealed(arrival.revealed);
 		} else if (pendingId) {
-			// Probe arrival (flicker round): open iff following at the bottom.
-			// Painted in THIS render — no stale-open frame, no after-paint flip.
-			setExpanded(probeArrivalExpanded(atBottomRef.current));
+			// Probe arrival (flicker round): open iff following at the bottom,
+			// or when the same question returns after an optimistic rollback.
+			const open = revealedIdsRef.current.has(pendingId) || probeArrivalExpanded(atBottomRef.current);
+			if (open) revealedIdsRef.current.add(pendingId);
+			setExpanded(open);
 		}
 	}
 
@@ -3353,6 +3366,7 @@ export function DockOverlay({
 		});
 	};
 	const expandAndReveal = () => {
+		if (pendingId) revealedIdsRef.current.add(pendingId);
 		setRevealed(true); // the teach-check invitation was accepted (W5)
 		setExpanded(true);
 		void suppressFoldDuringReveal();

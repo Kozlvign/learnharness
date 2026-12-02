@@ -91,7 +91,46 @@ function safeRemoveRunDir(runDir: string): void {
 	catch { /* swept next time */ }
 }
 
-let swept = false;
+interface RunDirState {
+	sweptRoots: Set<string>;
+	active: Set<string>;
+}
+const RUN_DIRS_KEY = Symbol.for("lh.antigravity.runDirs");
+function runDirState(): RunDirState {
+	const global = globalThis as typeof globalThis & { [RUN_DIRS_KEY]?: RunDirState };
+	return global[RUN_DIRS_KEY] ??= { sweptRoots: new Set(), active: new Set() };
+}
+
+function owningPid(name: string): number | undefined {
+	const match = /^run-(\d+)-/.exec(name);
+	return match ? Number(match[1]) : undefined;
+}
+
+function isPidAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	if (pid === process.pid) return true;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === "EPERM";
+	}
+}
+
+/** Removes stale `run-*` directories left by dead processes, skipping any active
+ * run directory of this process or another still-running process. */
+export function sweepStaleRunDirs(root: string = tempRoot()): void {
+	const state = runDirState();
+	for (const name of safeList(root)) {
+		if (!name.startsWith("run-")) continue;
+		const full = path.join(root, name);
+		if (state.active.has(full)) continue;
+		const pid = owningPid(name);
+		if (pid !== undefined && isPidAlive(pid)) continue;
+		safeRemoveRunDir(full);
+	}
+}
+
 export interface ProcessRunDir {
 	/** Process-private temporary folder (`TEMP`/`TMP`/`TMPDIR`). */
 	dir: string;
@@ -105,16 +144,19 @@ export interface ProcessRunDir {
  * - `gemini/`: process-private `--gemini-dir` containing `config/mcp_config.json`,
  *   LearnHarness's agent definition, and a link to the shared `antigravity-acp`
  *   folder (sign-in and saved conversations).
- * Leftovers from processes that were killed are swept on first use. */
+ * Leftovers from processes that were killed are swept once per server process
+ * (tracked on `globalThis`, so duplicated server chunks never sweep active dirs). */
 export function processRunDir(mcp: McpEntry | null): ProcessRunDir {
 	prepareProfile();
 	const root = tempRoot();
 	mkdirSync(root, { recursive: true, mode: 0o700 });
-	if (!swept) {
-		swept = true;
-		for (const name of safeList(root)) if (name.startsWith("run-")) safeRemoveRunDir(path.join(root, name));
+	const state = runDirState();
+	if (!state.sweptRoots.has(root)) {
+		state.sweptRoots.add(root);
+		sweepStaleRunDirs(root);
 	}
-	const runDir = mkdtempSync(path.join(root, "run-"));
+	const runDir = mkdtempSync(path.join(root, `run-${process.pid}-`));
+	state.active.add(runDir);
 	const dir = path.join(runDir, "tmp");
 	const geminiDir = path.join(runDir, "gemini");
 	const configDir = path.join(geminiDir, "config");
@@ -128,10 +170,18 @@ export function processRunDir(mcp: McpEntry | null): ProcessRunDir {
 		writeFileSync(path.join(configDir, "agents", AGENT_NAME, "agent.md"), AGENT_FILE, { mode: 0o600 });
 		writeMcpConfig(mcp, geminiDir);
 	} catch (error) {
+		state.active.delete(runDir);
 		safeRemoveRunDir(runDir);
 		throw error;
 	}
-	return { dir, geminiDir, remove: () => safeRemoveRunDir(runDir) };
+	return {
+		dir,
+		geminiDir,
+		remove: () => {
+			state.active.delete(runDir);
+			safeRemoveRunDir(runDir);
+		},
+	};
 }
 
 function safeList(dir: string): string[] { try { return readdirSync(dir); } catch { return []; } }
