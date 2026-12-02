@@ -12,7 +12,7 @@
  *  - aging: a linked topic's freshness is aging or due.
  */
 
-import { computeFreshness, isSpaced } from "../mastery/freshness.ts";
+import { computeFreshness, isMasterySpaced } from "../mastery/freshness.ts";
 import type { MasteryEntityState } from "../mastery/contract.ts";
 import {
 	QUESTION_DIFFICULTIES,
@@ -48,6 +48,9 @@ export interface QuestionStats {
 	incorrect: number;
 	lastOutcome?: QuestionOutcome;
 	lastAt?: string;
+	/** The last right answer that was neither a guess nor heavily helped:
+	 *  the ledger credits the question again only 14 days after it. */
+	lastCreditedAt?: string;
 	/** The last answer was right but stated as a guess. */
 	lucky: boolean;
 	/** A certain miss not answered right since. */
@@ -71,6 +74,7 @@ export function questionStatsOf(attempts: readonly QuestionAttempt[]): Map<strin
 		stats[attempt.outcome] += 1;
 		stats.lastOutcome = attempt.outcome;
 		stats.lastAt = attempt.at;
+		if (attempt.outcome === "correct" && attempt.confidence !== "guess" && attempt.hintsRevealed < 2) stats.lastCreditedAt = attempt.at;
 		stats.lucky = attempt.outcome === "correct" && attempt.confidence === "guess";
 		if (attempt.outcome === "incorrect" && attempt.confidence === "certain") stats.overconfident = true;
 		else if (attempt.outcome === "correct") stats.overconfident = false;
@@ -219,7 +223,12 @@ export function inSmartNotebook(question: QuestionRecord, id: SmartNotebookId, c
 				const state = mastery.states.get(key);
 				if (!state) return false;
 				if (id === "ready") {
-					return state.stage === "proficient" && Boolean(state.proficientAt) && isSpaced(state.proficientAt!, new Date(mastery.nowMs).toISOString(), mastery.dayKeyOf);
+					return (
+						state.stage === "proficient" &&
+						state.openGaps.length === 0 &&
+						Boolean(state.proficientAt) &&
+						isMasterySpaced(state.proficientAt!, new Date(mastery.nowMs).toISOString(), mastery.dayKeyOf)
+					);
 				}
 				const freshness = computeFreshness(state, mastery.nowMs);
 				return freshness !== null && freshness.state !== "fresh";

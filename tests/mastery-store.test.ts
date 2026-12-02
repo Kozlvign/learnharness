@@ -135,7 +135,7 @@ describe("mastery store: backfill and sync", () => {
 		assert.equal(view.states.get(`plan:${TEACH_ID}:transition`)?.stage, "attempted");
 		assert.equal(view.states.get(`plan:${TEACH_ID}:four`)?.stage, "not_started", "an ungraded answer only counts");
 		assert.equal(view.states.get(`plan:${TEACH_ID}:four`)?.counts.ungraded, 1);
-		assert.equal(view.states.get("graph:n_9b19474daaf7")?.stage, "proficient");
+		assert.equal(view.states.get("graph:n_9b19474daaf7")?.stage, "attempted", "one recall problem (0.75 points) stays short of familiar (1.0)");
 		assert.equal(Object.values(view.entities).filter((entity) => entity.kind === "plan").length, golden(TEACH_ID).tree!.nodes.length);
 		assert.equal(view.entities["graph:n_9b19474daaf7"]?.kind, "graph");
 		assert.ok(view.dag.prerequisites.size > 0, "the plan's edges reach the DAG");
@@ -173,6 +173,68 @@ describe("mastery store: backfill and sync", () => {
 		fake.put(teachRecord("chat_g", ["a", "b"], answered("x", "a", { correct: false }, T, "explain")));
 		assert.equal(store.syncMastery({}, fake.sources).replaced, 0);
 		assert.deepEqual(store.readMasteryEvents().map((event) => event.outcome), ["correct"]);
+	});
+
+	it("record_check_verdict replaces an earlier ungraded explain event with zero duplicates", () => {
+		const initial = answered("exp_1", "a", { text: "my answer" }, T, "explain");
+		const fake = fakeSources([teachRecord("chat_v", ["a"], initial)]);
+		store.syncMastery({}, fake.sources);
+		assert.equal(store.readMasteryEvents().length, 1);
+		assert.equal(store.readMasteryEvents()[0]?.outcome, "ungraded");
+
+		const withVerdict = [
+			...initial,
+			{
+				role: "toolResult",
+				toolCallId: "v_1",
+				toolName: "record_check_verdict",
+				content: [{ type: "text", text: "Recorded verdict" }],
+				details: { ok: true, toolCallId: "exp_1", verdict: "correct" },
+				isError: false,
+				timestamp: T + 5000,
+			},
+		] as unknown as ChatRecord["messages"];
+		fake.put(teachRecord("chat_v", ["a"], withVerdict));
+		const syncRes = store.syncMastery({}, fake.sources);
+		assert.equal(syncRes.added, 0);
+		assert.equal(syncRes.replaced, 1);
+		assert.equal(store.readMasteryEvents().length, 1, "no duplicate ungraded event left behind");
+		assert.equal(store.readMasteryEvents()[0]?.outcome, "correct");
+	});
+
+	it("heals legacy :verdict lines on disk by collapsing them onto the ungraded event key", () => {
+		const eventsPath = path.join(DATA, "mastery", "events.jsonl");
+		fs.mkdirSync(path.dirname(eventsPath), { recursive: true });
+		const at = new Date(T).toISOString();
+		const lines = [
+			JSON.stringify({
+				id: "me_old_1",
+				dedupeKey: "teach:chat_legacy:call_1",
+				at,
+				recordedAt: at,
+				source: "teach",
+				entityKeys: ["plan:chat_legacy:a"],
+				outcome: "ungraded",
+				mixedContext: false,
+			}),
+			JSON.stringify({
+				id: "me_old_2",
+				dedupeKey: "teach:chat_legacy:call_1:verdict",
+				at,
+				recordedAt: at,
+				source: "teach",
+				entityKeys: ["plan:chat_legacy:a"],
+				outcome: "correct",
+				mixedContext: false,
+				rung: 4,
+			}),
+		];
+		fs.writeFileSync(eventsPath, `${lines.join("\n")}\n`, "utf8");
+		store.clearMasteryCacheForTests();
+		const events = store.readMasteryEvents();
+		assert.equal(events.length, 1, "legacy :verdict replaces its ungraded twin");
+		assert.equal(events[0]?.dedupeKey, "teach:chat_legacy:call_1");
+		assert.equal(events[0]?.outcome, "correct");
 	});
 
 	it("a session that cannot be read is retried on the next sync", () => {
@@ -326,7 +388,7 @@ describe("mastery store: recorded evidence and the replay", () => {
 		fs.cpSync(new URL("graph/", GOLDEN), path.join(DATA, "graph"), { recursive: true });
 		const result = store.syncMastery();
 		assert.equal(result.added, 3);
-		assert.equal(store.masterySnapshot().states.get("graph:n_9b19474daaf7")?.stage, "proficient");
+		assert.equal(store.masterySnapshot().states.get("graph:n_9b19474daaf7")?.stage, "attempted");
 	});
 });
 
@@ -366,7 +428,7 @@ describe("mastery HTTP", () => {
 		const body = (await response.json()) as { settings: { enabled: boolean }; eventCount: number; entities: Array<{ key: string; stage: string }>; counts: Record<string, Record<string, number>> };
 		assert.equal(body.settings.enabled, true);
 		assert.equal(body.eventCount, 3);
-		assert.equal(body.counts.graph?.proficient, 1);
+		assert.equal(body.counts.graph?.attempted, 1);
 		assert.equal(body.entities.find((entity) => entity.key === `plan:${TEACH_ID}:transition`)?.stage, "attempted");
 
 		const graphOnly = (await (await http.overviewResponse(req("/api/mastery/overview?kind=graph"))).json()) as { entities: unknown[] };

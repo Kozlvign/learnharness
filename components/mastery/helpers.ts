@@ -2,16 +2,18 @@
  * Pure UI helpers for the Mastery & Evolution screen (fork feature,
  * docs/questions-and-mastery.md — M4). Browser-safe, zero React imports.
  */
-import type {
-	FreshnessState,
-	MasteryDirection,
-	MasteryEntityKind,
-	MasteryEntityView,
-	MasterySource,
-	MasteryStage,
-	MasteryTransitionReason,
-	MissClass,
-	RootCauseReason,
+import {
+	stageRank,
+	type FreshnessState,
+	type MasteryDirection,
+	type MasteryEntityKind,
+	type MasteryEntityView,
+	type MasteryGateRequirement,
+	type MasterySource,
+	type MasteryStage,
+	type MasteryTransitionReason,
+	type MissClass,
+	type RootCauseReason,
 } from "@/src/core";
 
 export const STAGE_LABEL: Record<MasteryStage, string> = {
@@ -110,7 +112,32 @@ export const QUICK_FILTER_LABEL: Record<MasteryQuickFilter, string> = {
 	gaps: "Open gaps",
 };
 
-const SPACED_MS = 12 * 3_600_000;
+export function gateRequirementLabel(req: MasteryGateRequirement): string {
+	switch (req.code) {
+		case "valid-evidence":
+			return `Verified evidence (${req.current ?? 0} / ${req.target ?? 1})`;
+		case "evidence-points":
+			return `Independent evidence (${req.current ?? 0} / ${req.target ?? 2.5})`;
+		case "distinct-items":
+			return `Distinct questions or checks (${req.current ?? 0} / ${req.target ?? 2})`;
+		case "transfer-proof":
+			return "Independent transfer proof (R3+, non-T/F, confident)";
+		case "plan-challenge":
+			return "Pass a challenge/exam, R4+ check, or 2 reasoned R3+ checks";
+		case "clean-recent":
+			return "Two consecutive answers without a miss";
+		case "close-gaps":
+			return "Close all open gaps via review or exam";
+		case "wait-spacing":
+			return "Wait for spacing window (24h, or 12h on a new study day)";
+		case "mixed-spaced-count":
+			return `Distinct spaced out-of-context checks (${req.current ?? 0} / ${req.target ?? 2})`;
+		case "mixed-spaced-strong":
+			return "At least one strong transfer/production check out of context";
+		case "mixed-spaced-spacing":
+			return "Spread across 2 study days, or ≥24h with a strong R4+/open/exam check";
+	}
+}
 
 export function matchesMasteryFilter(entity: MasteryEntityView, filter: MasteryQuickFilter, query: string): boolean {
 	if (query.trim()) {
@@ -122,7 +149,7 @@ export function matchesMasteryFilter(entity: MasteryEntityView, filter: MasteryQ
 		case "all":
 			return true;
 		case "regressed":
-			return Boolean(entity.regressedAt);
+			return Boolean(entity.regressedAt) && stageRank(entity.stage) < stageRank(entity.peakStage);
 		case "attempted":
 		case "familiar":
 		case "proficient":
@@ -235,18 +262,18 @@ export interface ChallengeReadiness {
 }
 
 /** Count how many entities are eligible for a Mastery Challenge today. */
-export function summarizeChallengeReadiness(entities: readonly MasteryEntityView[], nowMs: number): ChallengeReadiness {
+export function summarizeChallengeReadiness(entities: readonly MasteryEntityView[], _nowMs?: number): ChallengeReadiness {
 	let regressed = 0;
 	let fragile = 0;
 	let readyToMaster = 0;
 	let fading = 0;
 	for (const e of entities) {
 		if (e.missing) continue;
-		if (e.regressedAt) {
+		if (e.regressedAt && stageRank(e.stage) < stageRank(e.peakStage)) {
 			regressed += 1;
 		} else if (e.stage === "attempted" || e.stage === "familiar") {
 			fragile += 1;
-		} else if (e.stage === "proficient" && e.stageSince && nowMs - Date.parse(e.stageSince) >= SPACED_MS) {
+		} else if (e.nextGate?.readyToMaster) {
 			readyToMaster += 1;
 		} else if (e.freshness && (e.freshness.state === "aging" || e.freshness.state === "due")) {
 			fading += 1;

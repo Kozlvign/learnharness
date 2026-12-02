@@ -35,18 +35,21 @@ The stage says how much evidence you have shown. It is not a score.
 
 | Stage | How you get there |
 |---|---|
-| attempted | Any answer, including a correct one given with heavy help (R3+ hints in practice, two or more hints in teaching). |
-| familiar | A correct answer that is not yet strong: a guess (confidence below 40), light help, or a low rung. |
-| proficient | A **strong** answer: independent (no help, not given away, not "I don't know"), applied (any practice problem, or a teach check at rung 3+), not a guess, with no gap left open on the entity. |
-| mastered | Another strong answer **in a mixed context** (review, exam or a practice session where the target is not given away), **spaced** from the answer that reached proficient (12 hours apart, or 3 hours on another study day; the study day starts at study time's rollover hour, 04:00 by default). |
+| attempted | Any miss, "I don't know", a lucky guess (confidence below 40), heavy help (R3+ hints in practice, two or more hints in teaching), a partial answer, or a single true/false coin flip. |
+| familiar | Valid non-guess evidence (`≥ 1.0` weighted points — e.g., an open R3+ answer or two multiple-choice answers; points reset after a counted miss). A single answer never skips straight to proficient. |
+| proficient | Cumulative independent non-guess evidence (`≥ 2.5` weighted points across `≥ 2` distinct questions/checks), at least one independent non-T/F confident transfer proof (rung 3+ or non-recall practice), two consecutive answers without a miss, zero open gaps, and (for plan nodes) passing a challenge/exam, an R4+ independent check, or 2 reasoned/open R3+ checks. |
+| mastered | At least `2` distinct independent confident answers **in a genuine blind mixed context** (topic hidden until answered; interleaved across topics), **spaced** from `proficientAt` (`≥ 24h`, or `≥ 12h` on a new study day), including at least one strong non-T/F transfer/production check and spread across either `2` distinct study days or `≥ 24h` with a strong R4+/open/exam/practice check. |
 
-Misses lower the stage by what they show:
+Evidence is weighted by format (`tf` 0.35 < bare `mcq` 0.5–0.8 < reasoned `mcq` 0.95–1.15 < `open`/`explain`/`practice` 1.2–1.6), confidence (`guess` = 0, `unsure` = 0.55×, absent = 0.85× except practice = 1.0×, `certain` = 1.0×), assistance (`hintsRevealed` or `glossaryReveals > 0` = light help; revealing a hidden topic marks `givenAway`), verbatim repeat attenuation (repeating the same `questionId` within 14 days nudges freshness only and never promotes stages), and multi-entity attenuation (secondary links receive partial credit).
+
+Misses lower the stage by what they show, and partially roll back progress toward the next stage:
 
 - A first **careless** slip changes nothing; a second one in a row counts.
 - On **familiar**, a miss lowers the stage only when it is serious: "I don't know", a structural miss, a confident miss, or a second miss in a row.
 - On **proficient or mastered**, a miss counts only when it is at a level you have already shown: out of context, or at a rung no higher than your highest. Struggling with a harder climb is not a regression.
 - It lowers the stage **two levels** when it is both confident (certainty 80+) and conceptual (a cue or structural miss), or, on mastered, when it is either.
 - "I don't know" is a miss, never a guess.
+- **Flag recovery:** restoring your previous `peakStage` clears the active `regressedAt` flag, and two consecutive calibrated independent successes clear `overconfidentMissAt` (while historical counts and transitions remain intact).
 
 Help on a mastered topic in a mixed context ("heavy help retest") moves it down one level. A **partial** answer moves a new topic to familiar and a mastered one in a mixed context down one level.
 
@@ -62,7 +65,7 @@ Time never lowers a stage. Freshness says when to recheck, independently of the 
 - `aging` until 1.3 of it;
 - `due` after that.
 
-The half-life starts at 3 days for familiar, 7 for proficient and 14 for mastered. Each spaced success at proficient or above multiplies it by 1.8, up to 180 days. A counted miss sets it back to 3 days.
+The half-life starts at 3 days for familiar, 7 for proficient and 14 for mastered. Each spaced success at proficient or above grows it adaptively (up to `2.0×` for clean entities, slower down to `1.25×` for entities with regressions or conceptual misses, and scaled by how much of the half-life had actually elapsed), capped at 180 days. A counted miss sets it back to 3 days.
 
 **Implicit refresh.** An independent success that is not a guess, at rung 4+ or on a topic already proficient, also refreshes the topic's direct prerequisites that are proficient or mastered. Their last-success mark moves forward by 35% of their half-life, never past the success itself. Their stage does not change.
 

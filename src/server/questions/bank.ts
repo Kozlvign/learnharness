@@ -53,7 +53,7 @@ import {
 	type QuestionStats,
 	type SmartNotebookId,
 } from "../../core/questions/filter.ts";
-import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
+import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, questionMixedContext, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
 import { gradeAnswer, masteryDraftOfAttempt } from "../../core/questions/grading.ts";
 import { buildRunReport, runAttempts, type QuestionRunReport } from "../../core/questions/report.ts";
 import {
@@ -610,7 +610,7 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 		title,
 		questionIds: questions.map((question) => question.id),
 		feedback: mode === "exam" ? "end" : "immediate",
-		mixedContext: runMixedContext(questions),
+		mixedContext: runMixedContext(questions, mode),
 		...(mode === "exam" && minutes ? { timeLimitMs: minutes * 60_000 } : {}),
 		...(entityKey ? { entityKey } : {}),
 		...(reasons && Object.keys(reasons).length > 0 ? { reasons } : {}),
@@ -751,15 +751,19 @@ export function answerInRun(runId: string, raw: unknown, deps: QuestionBankDeps)
 	if (runAttempts(run, readAttempts()).has(question.id)) throw new QuestionBankError("Already answered in this run.", 409);
 	const grade = gradeAnswer(question, input.value.answer, input.value.selfGrade);
 	if (!grade.ok) throw new QuestionBankError(grade.error, 400);
-	const attempt = attemptOf(run, question, input.value, grade, at);
+	const runQuestions = run.questionIds
+		.map((id) => bank.questions.find((q) => q.id === id))
+		.filter((q): q is QuestionRecord => Boolean(q));
+	const attempt = attemptOf(run, runQuestions, question, input.value, grade, at);
 	commitAttempts([{ question, attempt }], deps);
 	return { attempt, transitions: transitionsOf([attempt], deps) };
 }
 
 function attemptOf(
 	run: QuestionRun,
+	runQuestions: readonly QuestionRecord[],
 	question: QuestionRecord,
-	input: { answer: QuestionAttempt["answer"]; confidence?: QuestionAttempt["confidence"]; hintsRevealed: number; glossaryReveals: number; elapsedMs: number; eliminated?: string[] },
+	input: { answer: QuestionAttempt["answer"]; confidence?: QuestionAttempt["confidence"]; hintsRevealed: number; glossaryReveals: number; topicRevealed?: boolean; elapsedMs: number; eliminated?: string[] },
 	grade: { outcome: QuestionAttempt["outcome"]; gradedBy: QuestionAttempt["gradedBy"]; missClass?: QuestionAttempt["missClass"] },
 	at: string,
 ): QuestionAttempt {
@@ -769,7 +773,7 @@ function attemptOf(
 		runId: run.id,
 		mode: run.mode,
 		at,
-		mixedContext: run.mixedContext,
+		mixedContext: questionMixedContext(run, runQuestions, question.id, input.topicRevealed === true),
 		answer: input.answer,
 		outcome: grade.outcome,
 		gradedBy: grade.gradedBy,
@@ -777,6 +781,7 @@ function attemptOf(
 		hintsRevealed: Math.min(input.hintsRevealed, question.hints.length),
 		hintsTotal: question.hints.length,
 		glossaryReveals: input.glossaryReveals,
+		...(input.topicRevealed ? { topicRevealed: true } : {}),
 		elapsedMs: input.elapsedMs,
 		...(input.eliminated && input.eliminated.length > 0 ? { eliminated: input.eliminated } : {}),
 		...(grade.missClass ? { missClass: grade.missClass } : {}),
@@ -793,6 +798,7 @@ export function finishRun(runId: string, deps: QuestionBankDeps): QuestionRunVie
 		const pairs: Array<{ question: QuestionRecord; attempt: QuestionAttempt }> = [];
 		const pending: NonNullable<QuestionRun["drafts"]> = {};
 		const byId = new Map(bank.questions.map((question) => [question.id, question]));
+		const runQuestions = run.questionIds.map((id) => byId.get(id)).filter((q): q is QuestionRecord => Boolean(q));
 		for (const [questionId, draft] of Object.entries(run.drafts ?? {})) {
 			const question = byId.get(questionId);
 			if (!question) continue;
@@ -801,7 +807,7 @@ export function finishRun(runId: string, deps: QuestionBankDeps): QuestionRunVie
 				pending[questionId] = draft;
 				continue;
 			}
-			pairs.push({ question, attempt: attemptOf(run, question, draft, grade, draft.at) });
+			pairs.push({ question, attempt: attemptOf(run, runQuestions, question, draft, grade, draft.at) });
 		}
 		commitAttempts(pairs, deps);
 		mutateBank((store) => {
@@ -828,7 +834,10 @@ export function gradeOpenAnswer(runId: string, raw: unknown, deps: QuestionBankD
 	if (!question) throw new QuestionBankError("The question was deleted.", 409);
 	const result = gradeAnswer(question, draft.answer, grade.value);
 	if (!result.ok) throw new QuestionBankError(result.error, 400);
-	const attempt = attemptOf(run, question, draft, result, draft.at);
+	const runQuestions = run.questionIds
+		.map((id) => bank.questions.find((q) => q.id === id))
+		.filter((q): q is QuestionRecord => Boolean(q));
+	const attempt = attemptOf(run, runQuestions, question, draft, result, draft.at);
 	commitAttempts([{ question, attempt }], deps);
 	mutateBank((store) => {
 		const target = store.runs.find((candidate) => candidate.id === runId)!;
@@ -878,6 +887,7 @@ export function commitAiOpenGrade(
 		confidence?: QuestionAttempt["confidence"];
 		hintsRevealed: number;
 		glossaryReveals: number;
+		topicRevealed?: boolean;
 		elapsedMs: number;
 		outcome: QuestionAttempt["outcome"];
 		missClass?: QuestionAttempt["missClass"];
@@ -895,16 +905,21 @@ export function commitAiOpenGrade(
 
 	const at = nowIso(deps);
 	const existing = runAttempts(run, readAttempts()).get(questionId);
+	const runQuestions = run.questionIds
+		.map((id) => bank.questions.find((q) => q.id === id))
+		.filter((q): q is QuestionRecord => Boolean(q));
 	const base = existing
 		? { ...existing, regradedAt: at }
 		: attemptOf(
 			run,
+			runQuestions,
 			question,
 			{
 				answer: { kind: "open", text: input.answerText },
 				confidence: input.confidence,
 				hintsRevealed: input.hintsRevealed,
 				glossaryReveals: input.glossaryReveals,
+				topicRevealed: input.topicRevealed,
 				elapsedMs: input.elapsedMs,
 			},
 			{ outcome: input.outcome, gradedBy: "ai", missClass: input.missClass },

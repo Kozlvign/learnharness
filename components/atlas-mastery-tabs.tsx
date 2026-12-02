@@ -7,7 +7,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { AwardIcon, ExternalLinkIcon, ListChecksIcon, Loader2Icon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
-import { planEntityKey, type AtlasPlan, type MasteryEntityView, type MasteryStage } from "@/src/core";
+import { computeNextGate, emptyMasteryState, planEntityKey, type AtlasPlan, type MasteryEntityView, type MasteryStage } from "@/src/core";
 import { MasteryStageGlyph } from "@/components/mastery/mastery-strip";
 import { FRESHNESS_LABEL, STAGE_LABEL } from "@/components/mastery/helpers";
 import { queryQuestionsApi, type QuestionListItem } from "@/components/questions/api";
@@ -44,6 +44,7 @@ export function planMasteryEntitiesOf(
 			updatedAt: now,
 			stage: "not_started",
 			stageSince: null,
+			proficientAt: null,
 			peakStage: "not_started",
 			highestRung: null,
 			lastEventAt: null,
@@ -66,6 +67,8 @@ export function planMasteryEntitiesOf(
 			luckyGuessAt: null,
 			overconfidentMissAt: null,
 			regressedAt: null,
+			challengePassed: false,
+			nextGate: computeNextGate(emptyMasteryState(key), 0),
 		};
 	});
 }

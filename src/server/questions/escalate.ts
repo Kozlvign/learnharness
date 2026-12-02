@@ -94,6 +94,7 @@ export async function aiGradeOpenAnswer(
 	}
 	const hintsRevealed = typeof r.hintsRevealed === "number" && Number.isInteger(r.hintsRevealed) ? Math.max(0, Math.min(QUESTION_HINTS_MAX, r.hintsRevealed)) : 0;
 	const glossaryReveals = typeof r.glossaryReveals === "number" && Number.isInteger(r.glossaryReveals) ? Math.max(0, r.glossaryReveals) : 0;
+	const topicRevealed = r.topicRevealed === true;
 	const elapsedMs = typeof r.elapsedMs === "number" && Number.isFinite(r.elapsedMs) ? Math.max(0, Math.round(r.elapsedMs)) : 0;
 
 	const resolved = await (deps.resolveEngine ?? defaultResolveEngine)();
@@ -116,6 +117,7 @@ export async function aiGradeOpenAnswer(
 			confidence,
 			hintsRevealed,
 			glossaryReveals,
+			...(topicRevealed ? { topicRevealed: true } : {}),
 			elapsedMs,
 			outcome: grade.outcome,
 			missClass: grade.missClass,

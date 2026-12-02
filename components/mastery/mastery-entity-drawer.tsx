@@ -12,6 +12,7 @@ import {
 	ArrowDownRightIcon,
 	ArrowUpRightIcon,
 	CheckCircle2Icon,
+	CircleIcon,
 	ExternalLinkIcon,
 	GitForkIcon,
 	ListChecksIcon,
@@ -21,7 +22,7 @@ import {
 	TriangleAlertIcon,
 	XIcon,
 } from "lucide-react";
-import { messageAnchorId, type MasteryEntityDetail } from "@/src/core";
+import { messageAnchorId, stageRank, type MasteryEntityDetail } from "@/src/core";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fetchMasteryEntity } from "./api";
@@ -35,6 +36,7 @@ import {
 	SOURCE_LABEL,
 	STAGE_LABEL,
 	formatShortDate,
+	gateRequirementLabel,
 } from "./helpers";
 import { MasteryStageGlyph } from "./mastery-strip";
 
@@ -83,8 +85,9 @@ export function MasteryEntityDrawer({
 						stage={entity.stage}
 						size="md"
 						freshnessState={entity.freshness?.state ?? null}
-						regressed={Boolean(entity.regressedAt)}
+						regressed={Boolean(entity.regressedAt && stageRank(entity.stage) < stageRank(entity.peakStage))}
 						overconfident={Boolean(entity.overconfidentMissAt)}
+						challengePassed={entity.kind === "plan" && entity.challengePassed}
 					/>
 				)}
 				<div className="min-w-0 flex-1">
@@ -158,6 +161,46 @@ export function MasteryEntityDrawer({
 								<p className="text-xs text-destructive">
 									Open gaps: <span data-lh-i18n="off" className="font-mono">{entity.openGaps.join(", ")}</span>
 								</p>
+							)}
+
+							{entity.nextGate?.nextStage && entity.nextGate.requirements.length > 0 && (
+								<div
+									data-testid="mastery-next-gate"
+									className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/20 p-3 text-xs"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<span className="font-medium text-foreground">
+											Progress toward {STAGE_LABEL[entity.nextGate.nextStage]}
+										</span>
+										<span className="tabular-nums text-muted-foreground">
+											{Math.round(entity.nextGate.progress * 100)}%
+										</span>
+									</div>
+									<div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+										<div
+											className="h-full rounded-full bg-primary transition-all"
+											style={{ width: `${Math.round(entity.nextGate.progress * 100)}%` }}
+										/>
+									</div>
+									<ul className="flex flex-col gap-1 pt-0.5">
+										{entity.nextGate.requirements.map((req) => (
+											<li
+												key={req.code}
+												className={cn(
+													"flex items-start gap-1.5 text-[11px]",
+													req.done ? "text-muted-foreground line-through" : "text-foreground/90",
+												)}
+											>
+												{req.done ? (
+													<CheckCircle2Icon aria-hidden className="mt-0.5 size-3 shrink-0 text-[color:var(--lh-success)]" />
+												) : (
+													<CircleIcon aria-hidden className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+												)}
+												<span>{gateRequirementLabel(req)}</span>
+											</li>
+										))}
+									</ul>
+								</div>
 							)}
 
 							<div className="grid grid-cols-4 gap-2 rounded-md border border-border bg-muted/20 p-2 text-center text-xs">
@@ -342,9 +385,12 @@ export function MasteryEntityDrawer({
 												</div>
 												<div className="text-[11px] text-muted-foreground">
 													{[
+														ev.format ? ev.format.toUpperCase() : null,
 														ev.rung ? `Rung ${ev.rung}` : null,
 														ev.mixedContext ? "Mixed context" : null,
 														ev.hintsRevealed ? `${ev.hintsRevealed} hint(s)` : null,
+														ev.glossaryReveals ? `${ev.glossaryReveals} glossary` : null,
+														ev.givenAway ? "Topic revealed" : null,
 														ev.missClass ? MISS_CLASS_LABEL[ev.missClass] : null,
 														ev.dontKnow ? "Didn't know" : null,
 													].filter(Boolean).join(" · ")}

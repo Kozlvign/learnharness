@@ -7,9 +7,9 @@
  * bounded digest of actionable cross-ecosystem signals (lessons, practice,
  * question bank, flashcards), or `undefined` when nothing actionable exists.
  */
+import { stageRank } from "./contract.ts";
 import type { MasteryEntityView, MasteryOverview } from "./views.ts";
 
-const SPACED_MS = 12 * 3_600_000;
 const SECTION_LIMIT = 5;
 
 export interface MasteryContextOptions {
@@ -39,7 +39,6 @@ function topMissClasses(e: MasteryEntityView): string {
 
 /** Build a compact `<learner_mastery>` tail note for Teacher or Practice. */
 export function masteryContextNote(overview: MasteryOverview, options: MasteryContextOptions): string | undefined {
-	const nowMs = options.nowMs ?? Date.now();
 	const propSet = options.propositionIds && options.propositionIds.length > 0 ? new Set(options.propositionIds) : null;
 
 	const relevant = overview.entities.filter((e) => {
@@ -57,7 +56,7 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 	const byKey = new Map(overview.entities.map((e) => [e.key, e]));
 
 	const regressed = relevant
-		.filter((e) => e.regressedAt !== null)
+		.filter((e) => e.regressedAt !== null && stageRank(e.stage) < stageRank(e.peakStage))
 		.sort((a, b) => (b.regressedAt ?? "").localeCompare(a.regressedAt ?? ""))
 		.slice(0, SECTION_LIMIT);
 
@@ -67,14 +66,8 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		.slice(0, SECTION_LIMIT);
 
 	const readyToMaster = relevant
-		.filter(
-			(e) =>
-				e.stage === "proficient" &&
-				e.openGaps.length === 0 &&
-				e.stageSince !== null &&
-				nowMs - Date.parse(e.stageSince) >= SPACED_MS,
-		)
-		.sort((a, b) => (a.stageSince ?? "").localeCompare(b.stageSince ?? ""))
+		.filter((e) => e.nextGate.readyToMaster)
+		.sort((a, b) => (a.proficientAt ?? a.stageSince ?? "").localeCompare(b.proficientAt ?? b.stageSince ?? ""))
 		.slice(0, SECTION_LIMIT);
 
 	const dueMastered = relevant

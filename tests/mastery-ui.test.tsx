@@ -23,13 +23,15 @@ const { MasteryAnalyticsTab } = await import("../components/mastery/mastery-anal
 const NOW = Date.parse("2026-11-25T12:00:00.000Z");
 
 function entity(patch: Partial<MasteryEntityView> & { key: string; title: string }): MasteryEntityView {
+	const stage = patch.stage ?? "not_started";
 	return {
 		kind: "plan",
 		firstSeenAt: "2026-11-01T10:00:00.000Z",
 		updatedAt: "2026-11-20T10:00:00.000Z",
-		stage: "not_started",
+		stage,
 		stageSince: null,
-		peakStage: "not_started",
+		proficientAt: null,
+		peakStage: stage,
 		highestRung: null,
 		lastEventAt: null,
 		lastGradedAt: null,
@@ -51,6 +53,13 @@ function entity(patch: Partial<MasteryEntityView> & { key: string; title: string
 		luckyGuessAt: null,
 		overconfidentMissAt: null,
 		regressedAt: null,
+		challengePassed: false,
+		nextGate: {
+			nextStage: stage === "mastered" ? null : "familiar",
+			progress: stage === "mastered" ? 1 : 0,
+			readyToMaster: false,
+			requirements: [],
+		},
 		...patch,
 	};
 }
@@ -82,9 +91,11 @@ describe("mastery UI helpers", () => {
 			nodeOrder: 1,
 			stage: "proficient",
 			stageSince: "2026-11-23T12:00:00.000Z",
+			proficientAt: "2026-11-23T12:00:00.000Z",
 			peakStage: "proficient",
 			highestRung: 3,
 			freshness: { state: "fresh", elapsedDays: 2, halfLifeDays: 7, dueAt: "2026-11-30T10:00:00.000Z" },
+			nextGate: { nextStage: "mastered", progress: 0.25, readyToMaster: true, requirements: [] },
 		}),
 		entity({
 			key: "plan:c1:n3",

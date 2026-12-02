@@ -139,6 +139,16 @@ const globalState = globalThis as typeof globalThis & {
 	[SNAPSHOT_CACHE]?: { signature: string; view: MasteryLedgerView };
 };
 
+const LEGACY_VERDICT_SUFFIX = ":verdict";
+
+/** A teach check graded by a later verdict was once stored under its own
+ *  key (`teach:<chat>:<call>:verdict`), beside the check's ungraded answer,
+ *  so both counted. They are one answer: read the verdict under the
+ *  answer's key, the key the fold writes now. */
+function canonicalDedupeKey(key: string): string {
+	return key.startsWith("teach:") && key.endsWith(LEGACY_VERDICT_SUFFIX) ? key.slice(0, -LEGACY_VERDICT_SUFFIX.length) : key;
+}
+
 function eventsCache(): EventsCache {
 	const target = file.events();
 	const signature = signatureOf(target);
@@ -161,7 +171,15 @@ function eventsCache(): EventsCache {
 				continue; // a torn line: skipped
 			}
 			const event = parseMasteryEvent(raw);
-			if (event) byKey.set(event.dedupeKey, event);
+			if (!event) continue;
+			const key = canonicalDedupeKey(event.dedupeKey);
+			if (key === event.dedupeKey) {
+				byKey.set(key, event);
+				continue;
+			}
+			// A legacy verdict line: it replaces the same answer's ungraded line.
+			const prior = byKey.get(key);
+			if (!prior || prior.outcome === "ungraded") byKey.set(key, { ...event, dedupeKey: key });
 		}
 	}
 	const fresh: EventsCache = { file: target, signature, byKey };
@@ -516,8 +534,9 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 		...Object.values(entitiesFile.planEdges).flatMap((list) => list.map(([from, to]) => ({ from, to }))),
 		...graphDagEdges(chains),
 	]);
+	const dayKeyOf = defaultDayKeyOf(dayStartHour);
 	const replay = replayMastery(events, {
-		dayKeyOf: defaultDayKeyOf(dayStartHour),
+		dayKeyOf,
 		prerequisitesOf: (key) => dag.prerequisites.get(key) ?? [],
 	});
 	const view: MasteryLedgerView = {
@@ -527,6 +546,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 		transitions: replay.transitions,
 		retests: replay.retests,
 		dag,
+		dayKeyOf,
 	};
 	globalState[SNAPSHOT_CACHE] = { signature, view };
 	try {

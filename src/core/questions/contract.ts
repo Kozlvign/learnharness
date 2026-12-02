@@ -174,6 +174,8 @@ export interface QuestionAnswerInput {
 	confidence?: ConfidenceBand;
 	hintsRevealed: number;
 	glossaryReveals: number;
+	/** Learner chose to reveal the hidden topic during a blind mixed run. */
+	topicRevealed?: boolean;
 	elapsedMs: number;
 	/** Options struck out before answering. */
 	eliminated?: string[];
@@ -203,6 +205,8 @@ export interface QuestionAttempt {
 	hintsRevealed: number;
 	hintsTotal: number;
 	glossaryReveals: number;
+	/** Learner revealed the hidden topic before answering (counts as given away). */
+	topicRevealed?: boolean;
 	elapsedMs: number;
 	eliminated?: string[];
 	missClass?: MissClass;
@@ -224,6 +228,7 @@ export interface QuestionRunDraft {
 	confidence?: ConfidenceBand;
 	hintsRevealed: number;
 	glossaryReveals: number;
+	topicRevealed?: boolean;
 	elapsedMs: number;
 	eliminated?: string[];
 	at: string;
@@ -547,6 +552,7 @@ export function parseQuestionAnswerInput(raw: unknown): Parsed<QuestionAnswerInp
 		answer: answer.value,
 		hintsRevealed: int(raw.hintsRevealed, 0, QUESTION_HINTS_MAX) ?? 0,
 		glossaryReveals: int(raw.glossaryReveals, 0, 10_000) ?? 0,
+		...(raw.topicRevealed === true ? { topicRevealed: true } : {}),
 		elapsedMs: int(raw.elapsedMs, 0, 7 * 24 * 3_600_000) ?? 0,
 	};
 	const confidence = member(CONFIDENCE_BANDS, raw.confidence);
@@ -594,6 +600,7 @@ export function parseQuestionAttempt(raw: unknown): QuestionAttempt | null {
 		hintsRevealed: int(raw.hintsRevealed, 0, QUESTION_HINTS_MAX) ?? 0,
 		hintsTotal: int(raw.hintsTotal, 0, QUESTION_HINTS_MAX) ?? 0,
 		glossaryReveals: int(raw.glossaryReveals, 0, 10_000) ?? 0,
+		...(raw.topicRevealed === true ? { topicRevealed: true } : {}),
 		elapsedMs: int(raw.elapsedMs, 0, 7 * 24 * 3_600_000) ?? 0,
 	};
 	const confidence = member(CONFIDENCE_BANDS, raw.confidence);

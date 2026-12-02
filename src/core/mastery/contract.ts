@@ -8,7 +8,7 @@
  * browser-safe.
  */
 
-import { HINT_RUNGS, MISS_CLASSES, type HintRung, type MissClass } from "../evidence.ts";
+import { HINT_RUNGS, MISS_CLASSES, PRACTICE_MODES, type HintRung, type MissClass, type PracticeMode } from "../evidence.ts";
 
 /** The writes' guard header (the fork controls' same-origin pattern). */
 export const MASTERY_HEADER = "x-learnharness-mastery";
@@ -146,6 +146,11 @@ export interface MasteryEntity {
 export const MASTERY_SOURCES = ["teach", "practice", "questions", "flashcards"] as const;
 export type MasterySource = (typeof MASTERY_SOURCES)[number];
 
+/** Format of the answered question: shapes epistemic weight (TF 50% chance,
+ *  MCQ 25% chance, open/explain/practice active production). */
+export const MASTERY_FORMATS = ["tf", "mcq", "open"] as const;
+export type MasteryFormat = (typeof MASTERY_FORMATS)[number];
+
 /** `ungraded`: answered, but nothing graded it (free-recall answers the
  *  tutor grades only in prose). Recorded in the history; moves no stage. */
 export const MASTERY_OUTCOMES = ["correct", "partial", "incorrect", "ungraded"] as const;
@@ -199,11 +204,20 @@ export interface MasteryEvent {
 	mixedContext: boolean;
 	/** Difficulty rung 1–6 (docs/rigor.md), when the source declares one. */
 	rung?: number;
+	/** Question format (`tf` | `mcq` | `open`), used for epistemic weighting. */
+	format?: MasteryFormat;
+	/** Whether the learner provided explicit reasoning (e.g. thinking field on
+	 *  a teach quiz, or an open/explain/practice response). */
+	reasoning?: boolean;
+	/** Practice problem mode (`recall` | `discrimination` | `composition`). */
+	practiceMode?: PracticeMode;
 	/** Practice hint ladder rung (docs/evidence.md). */
 	hintRung?: HintRung;
 	/** Progressive hints opened before answering, of how many. */
 	hintsRevealed?: number;
 	hintsTotal?: number;
+	/** Glossary definitions revealed before answering (counts as light help). */
+	glossaryReveals?: number;
 	/** Stated probability of being right, 0–100. */
 	confidence?: number;
 	/** The band, when the source asks for one directly (the bank). */
@@ -267,10 +281,16 @@ export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
 		mixedContext: r.mixedContext === true,
 	};
 	if (typeof r.rung === "number" && Number.isInteger(r.rung) && r.rung >= 1 && r.rung <= 6) event.rung = r.rung;
+	const format = member(MASTERY_FORMATS, r.format);
+	if (format) event.format = format;
+	if (r.reasoning === true) event.reasoning = true;
+	const practiceMode = member(PRACTICE_MODES, r.practiceMode);
+	if (practiceMode) event.practiceMode = practiceMode;
 	const hintRung = member(HINT_RUNGS, r.hintRung);
 	if (hintRung) event.hintRung = hintRung;
 	if (typeof r.hintsRevealed === "number" && r.hintsRevealed >= 0) event.hintsRevealed = Math.floor(r.hintsRevealed);
 	if (typeof r.hintsTotal === "number" && r.hintsTotal >= 0) event.hintsTotal = Math.floor(r.hintsTotal);
+	if (typeof r.glossaryReveals === "number" && r.glossaryReveals > 0) event.glossaryReveals = Math.floor(r.glossaryReveals);
 	if (typeof r.confidence === "number" && Number.isFinite(r.confidence)) event.confidence = Math.max(0, Math.min(100, r.confidence));
 	const band = member(CONFIDENCE_BANDS, r.confidenceBand);
 	if (band) event.confidenceBand = band;
@@ -337,6 +357,34 @@ export interface MasteryCounts {
 	dontKnow: number;
 }
 
+export interface MasteryGateRequirement {
+	code:
+		| "valid-evidence"
+		| "evidence-points"
+		| "distinct-items"
+		| "transfer-proof"
+		| "plan-challenge"
+		| "clean-recent"
+		| "close-gaps"
+		| "mixed-spaced-count"
+		| "mixed-spaced-strong"
+		| "mixed-spaced-spacing"
+		| "wait-spacing";
+	done: boolean;
+	current?: number;
+	target?: number;
+}
+
+/** Transparent progress toward the next mastery stage, computed by the core. */
+export interface MasteryNextGate {
+	nextStage: MasteryStage | null;
+	/** 0..1 honest progress toward `nextStage` (1 when mastered). */
+	progress: number;
+	/** True when proficient, zero open gaps, and spaced enough to consolidate. */
+	readyToMaster: boolean;
+	requirements: MasteryGateRequirement[];
+}
+
 /** One entity's replayed state. */
 export interface MasteryEntityState {
 	key: string;
@@ -365,8 +413,36 @@ export interface MasteryEntityState {
 	/** The last correct answer stated as a guess, until a confident one. */
 	luckyGuessAt: string | null;
 	overconfidentMissAt: string | null;
-	/** The last time the stage went down. */
+	/** Consecutive independent calibrated hits since `overconfidentMissAt`. */
+	confidentRecoveryStreak: number;
+	/** The last time the stage went down; cleared once peakStage is recovered. */
 	regressedAt: string | null;
+	/** Total historical regressions (scales adaptive half-life growth). */
+	regressionCount: number;
+	/** Total historical cue/structural misses (scales adaptive half-life growth). */
+	conceptualMissCount: number;
+	/** Cumulative valid non-guess evidence toward `familiar`. */
+	familiarEvidence: number;
+	/** Cumulative weighted independent non-guess evidence toward `proficient`. */
+	proficientCredit: number;
+	/** Distinct item keys that contributed independent non-guess evidence. */
+	proficientDistinctItems: string[];
+	/** At least one independent non-TF, non-unsure transfer/application proof. */
+	hasTransferProof: boolean;
+	/** For plan nodes (E7): passed a challenge/exam, R4+ independent, or 2+ reasoned/open R3+. */
+	challengePassed: boolean;
+	/** Count of independent non-guess reasoned/open R3+ hits (supports plan challenge gate). */
+	reasonedTransferCount: number;
+	/** Distinct item keys passed independently out of context after spacing from proficientAt. */
+	masteredSpacedItems: string[];
+	/** Distinct study days of spaced mixed successes after proficientAt. */
+	masteredSpacedDays: string[];
+	/** Whether at least one spaced mixed success was strong non-TF application/production. */
+	masteredHasStrong: boolean;
+	/** Whether at least one spaced mixed strong success occurred >=24h after proficientAt. */
+	masteredHasDayStrong: boolean;
+	/** Recent correct item hits (`itemKey -> lastSuccessIso`) to prevent repeat-question inflation. */
+	recentItemHits: Record<string, string>;
 	counts: MasteryCounts;
 	missClasses: Partial<Record<MissClass, number>>;
 	/** The last graded events, newest last (at most MASTERY_RECENT_MAX). */

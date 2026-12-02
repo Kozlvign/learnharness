@@ -15,6 +15,7 @@ import {
 	type MasteryEntityState,
 	type MasteryEvent,
 	type MasteryFreshness,
+	type MasteryNextGate,
 	type MasteryRetest,
 	type MasteryStage,
 	type MasteryTransition,
@@ -33,7 +34,7 @@ import {
 	type StageSeriesPoint,
 } from "./analytics.ts";
 import { findRootCauseSuspects, type MasteryDag, type RootCauseReport } from "./dag.ts";
-import { emptyMasteryState } from "./engine.ts";
+import { computeNextGate, emptyMasteryState } from "./engine.ts";
 import { computeFreshness, DAY_MS } from "./freshness.ts";
 
 /** The replayed ledger a view is built from. */
@@ -44,11 +45,14 @@ export interface MasteryLedgerView {
 	transitions: readonly MasteryTransition[];
 	retests: readonly MasteryRetest[];
 	dag: MasteryDag;
+	/** Optional study-day resolver matching the replay options. */
+	dayKeyOf?: (ms: number) => string;
 }
 
 export interface MasteryEntityView extends MasteryEntity {
 	stage: MasteryStage;
 	stageSince: string | null;
+	proficientAt: string | null;
 	peakStage: MasteryStage;
 	highestRung: number | null;
 	lastEventAt: string | null;
@@ -60,6 +64,9 @@ export interface MasteryEntityView extends MasteryEntity {
 	luckyGuessAt: string | null;
 	overconfidentMissAt: string | null;
 	regressedAt: string | null;
+	challengePassed: boolean;
+	/** Transparent progress and requirements for reaching the next stage. */
+	nextGate: MasteryNextGate;
 }
 
 /** An entity with no snapshot (its key alone). */
@@ -80,12 +87,18 @@ function fallbackEntity(key: string, state: MasteryEntityState | undefined): Mas
 	};
 }
 
-export function masteryEntityView(entity: MasteryEntity, state: MasteryEntityState | undefined, nowMs: number): MasteryEntityView {
+export function masteryEntityView(
+	entity: MasteryEntity,
+	state: MasteryEntityState | undefined,
+	nowMs: number,
+	dayKeyOf?: (ms: number) => string,
+): MasteryEntityView {
 	const s = state ?? emptyMasteryState(entity.key);
 	return {
 		...entity,
 		stage: s.stage,
 		stageSince: s.stageSince,
+		proficientAt: s.proficientAt,
 		peakStage: s.peakStage,
 		highestRung: s.highestRung,
 		lastEventAt: s.lastEventAt,
@@ -97,6 +110,8 @@ export function masteryEntityView(entity: MasteryEntity, state: MasteryEntitySta
 		luckyGuessAt: s.luckyGuessAt,
 		overconfidentMissAt: s.overconfidentMissAt,
 		regressedAt: s.regressedAt,
+		challengePassed: s.challengePassed,
+		nextGate: computeNextGate(s, nowMs, dayKeyOf),
 	};
 }
 
@@ -137,7 +152,7 @@ export interface MasteryOverview {
 export function buildMasteryOverview(ledger: MasteryLedgerView, nowMs: number, filter: MasteryOverviewFilter = {}): MasteryOverview {
 	const views = allEntities(ledger)
 		.filter((entity) => (!filter.kind || entity.kind === filter.kind) && (!filter.chatId || entity.chatId === filter.chatId))
-		.map((entity) => masteryEntityView(entity, ledger.states.get(entity.key), nowMs))
+		.map((entity) => masteryEntityView(entity, ledger.states.get(entity.key), nowMs, ledger.dayKeyOf))
 		.sort(compareViews);
 	const keys = new Set(views.map((view) => view.key));
 	const freshness = Object.fromEntries(FRESHNESS_STATES.map((state) => [state, 0])) as Record<FreshnessState, number>;
@@ -192,7 +207,7 @@ export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string,
 	};
 	const limit = Math.max(1, Math.min(1000, options.limit ?? 200));
 	return {
-		entity: masteryEntityView(entity, state, nowMs),
+		entity: masteryEntityView(entity, state, nowMs, ledger.dayKeyOf),
 		events: ledger.events
 			.filter((event) => event.entityKeys.includes(key))
 			.sort((a, b) => b.at.localeCompare(a.at) || b.recordedAt.localeCompare(a.recordedAt))

@@ -153,6 +153,34 @@ describe("the question card", () => {
 		assert.match(html, /<kbd[^>]*>E<\/kbd>/);
 		assert.equal(cardHasAnswer(tf, { ...emptyCardState(), tf: false }), true);
 	});
+
+	it("blindContext hides topicPath and reason until answered or explicitly revealed", () => {
+		const blindHtml = renderToStaticMarkup(
+			<QuestionCard
+				{...props({
+					blindContext: true,
+					topicPath: ["Calculus", "Chain rule"],
+					reason: { title: "Chain rule", category: "ready" },
+				})}
+			/>,
+		);
+		assert.match(blindHtml, /data-testid="blind-context-pill"/);
+		assert.match(blindHtml, /data-testid="reveal-topic-btn"/);
+		assert.doesNotMatch(blindHtml, /Chain rule/);
+
+		const revealedHtml = renderToStaticMarkup(
+			<QuestionCard
+				{...props({
+					blindContext: true,
+					topicPath: ["Calculus", "Chain rule"],
+					reason: { title: "Chain rule", category: "ready" },
+					state: { ...emptyCardState(), topicRevealed: true },
+				})}
+			/>,
+		);
+		assert.match(revealedHtml, /Calculus › Chain rule/);
+		assert.match(revealedHtml, /Topic revealed/);
+	});
 });
 
 describe("bank page helpers", () => {

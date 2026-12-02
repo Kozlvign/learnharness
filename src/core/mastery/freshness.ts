@@ -18,10 +18,14 @@ import {
 export const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 
-/** Two pieces of evidence are spaced when at least this far apart… */
+/** Two pieces of evidence are spaced for freshness/retests when at least this far apart… */
 export const SPACING_MIN_HOURS = 12;
 /** …or on different study days, at least this far apart (a new class). */
 export const SPACING_NEW_DAY_MIN_HOURS = 3;
+/** Consolidation into `mastered` requires stricter spacing: at least 24 hours,
+ *  or on a different study day at least 12 hours later. */
+export const MASTERY_SPACING_MIN_HOURS = 24;
+export const MASTERY_SPACING_NEW_DAY_MIN_HOURS = 12;
 /** The study day's rollover hour (study time's default). */
 export const DEFAULT_DAY_START_HOUR = 4;
 
@@ -33,8 +37,11 @@ export const HALF_LIFE_BASE_DAYS: Readonly<Record<"familiar" | "proficient" | "m
 };
 /** After a counted miss: recheck soon. */
 export const HALF_LIFE_AFTER_MISS_DAYS = 3;
-/** A spaced success multiplies the half-life by this… */
+/** A spaced success on a clean entity multiplies the half-life by up to this… */
 export const HALF_LIFE_GROWTH = 1.8;
+/** Adaptive growth bounds (FSRS-inspired: slippery entities grow slower). */
+export const HALF_LIFE_GROWTH_MAX = 2.0;
+export const HALF_LIFE_GROWTH_MIN = 1.25;
 /** …up to this. */
 export const HALF_LIFE_MAX_DAYS = 180;
 
@@ -63,6 +70,37 @@ export function isSpaced(fromIso: string, toIso: string, dayKeyOf: (ms: number) 
 	const elapsed = to - from;
 	if (elapsed >= SPACING_MIN_HOURS * HOUR_MS) return true;
 	return elapsed >= SPACING_NEW_DAY_MIN_HOURS * HOUR_MS && dayKeyOf(from) !== dayKeyOf(to);
+}
+
+/**
+ * Stricter spacing for consolidating `proficient → mastered`: at least 24h,
+ * or at least 12h across different study days (e.g., evening → next morning).
+ */
+export function isMasterySpaced(fromIso: string, toIso: string, dayKeyOf: (ms: number) => string = defaultDayKeyOf()): boolean {
+	const from = Date.parse(fromIso);
+	const to = Date.parse(toIso);
+	if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+	const elapsed = to - from;
+	if (elapsed >= MASTERY_SPACING_MIN_HOURS * HOUR_MS) return true;
+	return elapsed >= MASTERY_SPACING_NEW_DAY_MIN_HOURS * HOUR_MS && dayKeyOf(from) !== dayKeyOf(to);
+}
+
+/**
+ * Adaptive FSRS-inspired next half-life after a spaced independent success:
+ *  - Slippery entities (regressions / conceptual misses) grow slower.
+ *  - Reviewing very early (elapsed << halfLife) yields smaller growth than
+ *    reviewing near or past the due window.
+ */
+export function growHalfLifeDays(
+	currentHalfLifeDays: number,
+	elapsedDays: number,
+	difficulty: { regressionCount: number; conceptualMissCount: number },
+): number {
+	const penalty = difficulty.regressionCount * 0.15 + difficulty.conceptualMissCount * 0.1;
+	const maxGrowth = Math.max(HALF_LIFE_GROWTH_MIN, Math.min(HALF_LIFE_GROWTH_MAX, HALF_LIFE_GROWTH_MAX - penalty));
+	const maturity = Math.max(0, Math.min(1, elapsedDays / Math.max(1, currentHalfLifeDays * FRESH_UNTIL)));
+	const multiplier = 1 + (maxGrowth - 1) * maturity;
+	return Math.round(Math.min(HALF_LIFE_MAX_DAYS, currentHalfLifeDays * multiplier) * 100) / 100;
 }
 
 /** An entity's freshness at `nowMs`; null below familiar (nothing to keep). */

@@ -134,6 +134,7 @@ export interface AnswerPayload {
 	confidence?: ConfidenceBand;
 	hintsRevealed: number;
 	glossaryReveals: number;
+	topicRevealed?: boolean;
 	elapsedMs: number;
 	eliminated?: string[];
 }
@@ -300,6 +301,7 @@ export const aiGradeOpenApi = (
 		confidence?: ConfidenceBand;
 		hintsRevealed: number;
 		glossaryReveals: number;
+		topicRevealed?: boolean;
 		elapsedMs: number;
 	},
 ) => write<AnswerResult>("POST", `/api/questions/runs/${id(runId)}/ai-grade`, body, "Could not grade with AI.");
