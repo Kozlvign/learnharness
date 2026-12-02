@@ -27,7 +27,7 @@ import {
 } from "@/src/core";
 import { useServerEvent } from "@/components/server-events";
 import { useGlossary, type GlossarySurfaceValue } from "@/components/glossary/glossary-context";
-import { NotebookDrawer, notebookPeekLine } from "@/components/notebook/notebook-drawer";
+import { NotebookDrawer, type NotebookPeek, type NotebookPeekOptions } from "@/components/notebook/notebook-drawer";
 import { useNotebookDock } from "@/components/notebook/use-notebook";
 import { SessionStarter } from "@/components/start-session";
 import { Button } from "@/components/ui/button";
@@ -48,7 +48,7 @@ import {
 import { cardHasAnswer, emptyCardState, QuestionCard, type CardState } from "./question-card";
 import { QuestionSideChat } from "./question-side-chat";
 import { RunReport } from "./run-report";
-import { MODE_LABEL } from "./labels";
+import { KIND_LABEL, MODE_LABEL } from "./labels";
 
 /** The question bank's notebook: one pseudo-session for every run. */
 export const QUESTION_BANK_NOTEBOOK_ID = "question-bank";
@@ -549,7 +549,92 @@ export function QuestionRunner({
 
 	const answeredCount = questions.filter((item) => view.attempts[item.id] || (exam && (run.drafts?.[item.id] || (cards[item.id] && !dirty.current.has(item.id) && answerOf(item, cards[item.id]!))))).length;
 	const reason = question && run.reasons?.[question.id];
-	const notebookPeek = question ? { kind: "question" as const, text: notebookPeekLine(question.stem) } : null;
+	const notebookPeekOptions: NotebookPeekOptions | undefined = !question
+		? undefined
+		: question.kind === "mcq" && question.options?.length
+			? (() => {
+				const graded = Boolean(attempt);
+				const chosen = attempt?.answer.kind === "mcq" ? attempt.answer.optionId : state.optionId;
+				return {
+					items: question.options.map((opt, idx) => ({
+						id: opt.id,
+						letter: OPTION_LETTERS[idx],
+						label: opt.text,
+						selected: chosen === opt.id,
+						eliminated: state.eliminated.includes(opt.id),
+						disabled: graded,
+						correct: graded && Boolean(opt.correct),
+						wrongSelected: graded && chosen === opt.id && !opt.correct,
+					})),
+					onToggle: (optionId) => {
+						if (graded || state.eliminated.includes(optionId)) return;
+						patchCard({ optionId, dontKnow: false });
+					},
+					onEliminate: (optionId) => {
+						if (graded) return;
+						const struck = state.eliminated.includes(optionId);
+						patchCard({
+							eliminated: struck ? state.eliminated.filter((id) => id !== optionId) : [...state.eliminated, optionId],
+							...(!struck && state.optionId === optionId ? { optionId: undefined } : {}),
+						});
+					},
+					dontKnow: {
+						selected: attempt ? attempt.answer.kind === "dontKnow" : state.dontKnow,
+						disabled: graded,
+						onToggle: () => {
+							if (!graded) patchCard({ dontKnow: !state.dontKnow, optionId: undefined });
+						},
+					},
+				};
+			})()
+			: question.kind === "tf"
+				? (() => {
+					const graded = Boolean(attempt);
+					const chosen = attempt?.answer.kind === "tf" ? attempt.answer.value : state.tf;
+					const answer = question.tf?.answer;
+					return {
+						items: [
+							{
+								id: "true",
+								label: "True",
+								translatable: true,
+								selected: chosen === true,
+								disabled: graded,
+								correct: graded && answer === true,
+								wrongSelected: graded && chosen === true && answer !== true,
+							},
+							{
+								id: "false",
+								label: "False",
+								translatable: true,
+								selected: chosen === false,
+								disabled: graded,
+								correct: graded && answer === false,
+								wrongSelected: graded && chosen === false && answer !== false,
+							},
+						],
+						onToggle: (id) => {
+							if (!graded) patchCard({ tf: id === "true", dontKnow: false });
+						},
+						dontKnow: {
+							selected: attempt ? attempt.answer.kind === "dontKnow" : state.dontKnow,
+							disabled: graded,
+							onToggle: () => {
+								if (!graded) patchCard({ dontKnow: !state.dontKnow, tf: undefined });
+							},
+						},
+					};
+				})()
+				: undefined;
+	const notebookPeek: NotebookPeek | null = question
+		? {
+			kind: "question",
+			id: question.id,
+			label: KIND_LABEL[question.kind],
+			text: question.stem,
+			options: notebookPeekOptions,
+		}
+		: null;
 	const hintsState = question && !attempt && question.hints.length > 0
 		? { items: question.hints, revealed: state.hintsRevealed, onReveal: () => patchCard({ hintsRevealed: Math.min(question.hints.length, state.hintsRevealed + 1) }) }
 		: null;

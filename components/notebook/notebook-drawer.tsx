@@ -18,7 +18,7 @@
  *   progressive hints open there too, one at a time.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { ChevronDownIcon, Columns2Icon, FileTextIcon, LightbulbIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, Columns2Icon, FileTextIcon, LightbulbIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { takeDroppedImages } from "@/components/attachments/drop-target";
 import { appendToUnderlyingPrimaryInput } from "@/components/dictation";
@@ -41,8 +41,51 @@ import { exportNotebookSketch } from "./notebook-paint";
 import { NotebookSketch } from "./notebook-sketch";
 import { useNotebookSnapshot, type DeletedNotebookPage, type NotebookStore } from "./notebook-store";
 
+/** One answer option displayed in the notebook's question strip. */
+export interface NotebookPeekOption {
+	id: string;
+	letter?: string;
+	label: string;
+	/** Ask-only subtext; never populated on graded quizzes. */
+	description?: string;
+	/** True for UI-authored labels like True/False that should follow the app locale. */
+	translatable?: boolean;
+	selected: boolean;
+	eliminated?: boolean;
+	disabled?: boolean;
+	correct?: boolean;
+	wrongSelected?: boolean;
+}
+
+/** Interactive options attached to the notebook's question strip, synced live
+ *  with the underlying question without auto-submitting. */
+export interface NotebookPeekOptions {
+	multiSelect?: boolean;
+	items: readonly NotebookPeekOption[];
+	onToggle(id: string): void;
+	/** Right-click or Shift+click strikes out / restores an option. */
+	onEliminate?(id: string): void;
+	dontKnow?: {
+		selected: boolean;
+		disabled?: boolean;
+		onToggle(): void;
+	};
+}
+
 /** What the peek strip may show: a waiting check is never revealed. */
-export type NotebookPeek = { kind: "waiting" } | { kind: "question" | "practice"; text: string };
+export type NotebookPeek =
+	| { kind: "waiting" }
+	| {
+		kind: "question" | "practice";
+		/** Stable identity for the current question/problem (resets options collapse on change). */
+		id?: string;
+		/** Card label such as "Prediction", "Check", "Probe", "Question" or "Problem". */
+		label?: string;
+		text: string;
+		/** Optional subtitle/instructions below the question stem. */
+		details?: string;
+		options?: NotebookPeekOptions;
+	};
 
 /** The field "Send to …" fills: the one dictation reaches with the notebook closed. */
 export interface NotebookSendTarget {
@@ -97,6 +140,39 @@ export function notebookPeekLine(text: string): string {
 	return text.replace(/[`*_#>]+/g, "").replace(/\s+/g, " ").trim();
 }
 
+export type NotebookOptionsLayout = "grid-4" | "grid-2" | "stack";
+
+/** Chooses a compact grid for short options so the sketch/notes keep room,
+ *  falling back to a vertical list whenever options are long or multi-line. */
+export function notebookOptionsLayout(items: readonly NotebookPeekOption[], wide: boolean): NotebookOptionsLayout {
+	if (items.length === 0) return "stack";
+	let maxLen = 0;
+	for (const item of items) {
+		if (item.description?.trim()) return "stack";
+		if (item.label.includes("\n") || item.label.includes("$$") || item.label.includes("```")) return "stack";
+		const len = notebookPeekLine(item.label).length;
+		if (len > 42) return "stack";
+		if (len > maxLen) maxLen = len;
+	}
+	if (wide && items.length >= 3 && items.length <= 4 && maxLen <= 18) return "grid-4";
+	return "grid-2";
+}
+
+function renderSelectedSummary(options: NotebookPeekOptions): ReactNode {
+	if (options.dontKnow?.selected) return <span>{"I don't know"}</span>;
+	const chosen = options.items.filter((item) => item.selected);
+	if (chosen.length === 0) return null;
+	if (chosen.every((item) => item.letter)) {
+		return <span data-lh-i18n="off">{chosen.map((item) => item.letter).join(", ")}</span>;
+	}
+	if (chosen.length === 1) {
+		const single = chosen[0]!;
+		const text = notebookPeekLine(single.label);
+		return single.translatable ? <span>{text}</span> : <span data-lh-i18n="off">{text}</span>;
+	}
+	return <span>{`${chosen.length} selected`}</span>;
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
 	return target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
 }
@@ -133,7 +209,17 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget, on
 	const [drag, setDrag] = useState<number | null>(null);
 	const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number; value: number } | null>(null);
 	const [preview, setPreview] = useState(false);
-	const [peekOpen, setPeekOpen] = useState(false);
+	const [peekOpen, setPeekOpen] = useState(true);
+	const [optionsOpen, setOptionsOpen] = useState(false);
+	const peekKey = peek && peek.kind !== "waiting" ? (peek.id ?? peek.text) : null;
+	const prevPeekKey = useRef(peekKey);
+	useEffect(() => {
+		if (prevPeekKey.current !== peekKey) {
+			prevPeekKey.current = peekKey;
+			setOptionsOpen(false);
+			setPeekOpen(true);
+		}
+	}, [peekKey]);
 	const prevHintsRevealed = useRef(hints?.revealed ?? 0);
 	useEffect(() => {
 		const next = hints?.revealed ?? 0;
@@ -546,39 +632,232 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget, on
 						Back to the check
 					</button>
 				</div>
-			) : peek ? (
-				<div data-testid="notebook-peek" className="shrink-0 border-t border-border/60 px-3 py-1">
-					<button
-						type="button"
-						aria-expanded={peekOpen}
-						onClick={() => setPeekOpen((open) => !open)}
-						className="flex w-full min-w-0 items-center gap-2 text-left text-xs"
-					>
-						<span className="shrink-0 font-medium uppercase tracking-wide text-muted-foreground">
-							{peek.kind === "practice" ? "Problem" : "Question"}
-						</span>
-						{!peekOpen && <span data-lh-i18n="off" className="min-w-0 flex-1 truncate text-foreground/80">{notebookPeekLine(peek.text)}</span>}
-						{peekOpen && <span className="flex-1" />}
-						<ChevronDownIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", peekOpen && "rotate-180")} />
-					</button>
-					{peekOpen && (
-						<div className="max-h-40 overflow-y-auto pb-1 pt-1 text-sm">
-							<ToolContentResponse>{peek.text}</ToolContentResponse>
+			) : peek ? (() => {
+				const peekOptions = peek.options && peek.options.items.length > 0 ? peek.options : null;
+				const selectionSummary = peekOptions ? renderSelectedSummary(peekOptions) : null;
+				const optionsLayout = peekOptions ? notebookOptionsLayout(peekOptions.items, wide) : "stack";
+				const allOptionsDisabled = peekOptions ? peekOptions.items.every((item) => item.disabled) : false;
+				return (
+					<div data-testid="notebook-peek" className="shrink-0 border-t border-border/60 bg-muted/20 px-3 py-1.5">
+						<div className="flex min-w-0 items-center gap-2 text-xs">
+							<span className="shrink-0 font-medium uppercase tracking-wide text-muted-foreground">
+								{peek.label ?? (peek.kind === "practice" ? "Problem" : "Question")}
+							</span>
+							{peekOptions?.multiSelect && peekOpen && (
+								<span className="shrink-0 text-[11px] text-muted-foreground/80">· select all that apply</span>
+							)}
+							{!peekOpen ? (
+								<button
+									type="button"
+									onClick={() => setPeekOpen(true)}
+									data-lh-i18n="off"
+									className="min-w-0 flex-1 truncate text-left text-foreground/80 transition-colors hover:text-foreground"
+								>
+									{notebookPeekLine(peek.text)}
+								</button>
+							) : (
+								<span className="flex-1" />
+							)}
+							{peekOptions && (
+								<button
+									type="button"
+									aria-expanded={optionsOpen}
+									data-testid="notebook-options-toggle"
+									onClick={() => setOptionsOpen((open) => !open)}
+									className={cn(
+										"flex h-5 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+										optionsOpen
+											? "border-primary/50 bg-accent text-foreground"
+											: selectionSummary
+												? "border-primary/40 bg-primary/10 text-foreground hover:border-primary/60"
+												: "border-border/70 bg-card/60 text-muted-foreground hover:border-border hover:text-foreground",
+									)}
+								>
+									<span>{`Options (${peekOptions.items.length})`}</span>
+									{selectionSummary && (
+										<>
+											<span aria-hidden className="text-muted-foreground/60">·</span>
+											<span data-testid="notebook-options-selected" className="max-w-28 truncate font-medium text-primary">
+												{selectionSummary}
+											</span>
+										</>
+									)}
+									<ChevronDownIcon className={cn("size-3 shrink-0 text-muted-foreground transition-transform", optionsOpen && "rotate-180")} />
+								</button>
+							)}
+							<Hint label={peekOpen ? "Collapse question" : "Expand question"} side="top">
+								<button
+									type="button"
+									aria-expanded={peekOpen}
+									aria-label={peekOpen ? "Collapse question" : "Expand question"}
+									data-testid="notebook-peek-toggle"
+									onClick={() => setPeekOpen((open) => !open)}
+									className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+								>
+									<ChevronDownIcon className={cn("size-3.5 transition-transform", peekOpen && "rotate-180")} />
+								</button>
+							</Hint>
 						</div>
-					)}
-					{/* Fork: the question's progressive hints (docs/rigor.md). Opening
-					    one unfolds the strip, so the hint shows under its question. */}
-					{peek.kind === "question" && hints && hints.items.length > 0 && (
-						<QuestionHints
-							{...hints}
-							onReveal={() => { setPeekOpen(true); hints.onReveal(); }}
-							className="pb-1 pt-0.5"
-							shown={peekOpen}
-							testId="notebook-hints"
-						/>
-					)}
-				</div>
-			) : null}
+						{peekOpen && (
+							<div data-testid="notebook-peek-body" className="max-h-36 overflow-y-auto pt-1 text-sm">
+								<div className="font-medium leading-snug text-foreground">
+									<ToolContentResponse>{peek.text}</ToolContentResponse>
+								</div>
+								{peek.details && (
+									<div className="mt-1 text-xs text-muted-foreground">
+										<ToolContentResponse>{peek.details}</ToolContentResponse>
+									</div>
+								)}
+							</div>
+						)}
+						{optionsOpen && peekOptions && (
+							<div data-testid="notebook-options" data-options-layout={optionsLayout} className="mt-1.5 border-t border-border/50 pt-1.5">
+								<div
+									role={peekOptions.multiSelect ? "group" : "radiogroup"}
+									aria-label="Options"
+									className={cn(
+										"max-h-40 overflow-y-auto",
+										optionsLayout === "grid-4"
+											? "grid grid-cols-4 gap-1.5"
+											: optionsLayout === "grid-2"
+												? "grid grid-cols-1 gap-1.5 sm:grid-cols-2"
+												: "flex flex-col gap-1.5",
+									)}
+								>
+									{peekOptions.items.map((opt) => {
+										const struck = Boolean(opt.eliminated);
+										return (
+											<button
+												key={opt.id}
+												type="button"
+												role={peekOptions.multiSelect ? "checkbox" : "radio"}
+												aria-checked={opt.selected}
+												aria-disabled={opt.disabled || struck || undefined}
+												data-testid="notebook-option"
+												data-option-id={opt.id}
+												data-eliminated={struck ? "true" : undefined}
+												disabled={opt.disabled}
+												onClick={(event) => {
+													if (opt.disabled) return;
+													if (event.shiftKey && peekOptions.onEliminate) {
+														event.preventDefault();
+														peekOptions.onEliminate(opt.id);
+														return;
+													}
+													if (struck) return;
+													peekOptions.onToggle(opt.id);
+												}}
+												onContextMenu={(event) => {
+													if (opt.disabled || !peekOptions.onEliminate) return;
+													event.preventDefault();
+													peekOptions.onEliminate(opt.id);
+												}}
+												className={cn(
+													"flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors disabled:cursor-default",
+													opt.correct
+														? "border-[color:var(--lh-success)] bg-[color:var(--lh-success)]/10"
+														: opt.wrongSelected
+															? "border-destructive bg-destructive/10"
+															: opt.selected
+																? "border-primary bg-accent"
+																: "border-border/70 bg-card/50",
+													!opt.disabled && !opt.selected && !struck && "hover:border-border hover:bg-accent/50",
+													struck && !opt.selected && "opacity-60",
+												)}
+											>
+												<span
+													aria-hidden
+													className={cn(
+														"flex size-4 shrink-0 items-center justify-center border",
+														peekOptions.multiSelect ? "rounded-sm" : "rounded-full",
+														opt.correct
+															? "border-[color:var(--lh-success)] bg-[color:var(--lh-success)] text-background"
+															: opt.wrongSelected
+																? "border-destructive bg-destructive text-destructive-foreground"
+																: opt.selected
+																	? "border-primary bg-primary text-primary-foreground"
+																	: "border-muted-foreground/40",
+													)}
+												>
+													{opt.letter ? (
+														<span data-option-letter={opt.letter} className={cn("text-[0.625rem] font-medium leading-none", !opt.selected && !opt.correct && !opt.wrongSelected && "text-muted-foreground/80")}>
+															{opt.letter}
+														</span>
+													) : opt.selected ? (
+														<span className={cn(peekOptions.multiSelect ? "text-xs leading-none" : "size-1.5 rounded-full bg-current")}>
+															{peekOptions.multiSelect ? "✓" : ""}
+														</span>
+													) : null}
+												</span>
+												<span className={cn("min-w-0 flex-1", struck && "text-muted-foreground line-through")}>
+													{opt.translatable ? (
+														<span className="font-medium">{opt.label}</span>
+													) : (
+														<ToolContentResponse>{opt.label}</ToolContentResponse>
+													)}
+													{opt.description && (
+														<ToolContentResponse className="lh-prose block text-xs text-muted-foreground">
+															{opt.description}
+														</ToolContentResponse>
+													)}
+												</span>
+												{opt.correct && <CheckIcon aria-label="Right answer" className="size-3.5 shrink-0 text-[color:var(--lh-success)]" />}
+												{opt.wrongSelected && <XIcon aria-label="Your answer" className="size-3.5 shrink-0 text-destructive" />}
+											</button>
+										);
+									})}
+								</div>
+								{(peekOptions.dontKnow || (peekOptions.onEliminate && !allOptionsDisabled)) && (
+									<div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+										{peekOptions.dontKnow ? (
+											<button
+												type="button"
+												data-testid="notebook-option-dont-know"
+												aria-pressed={peekOptions.dontKnow.selected}
+												disabled={peekOptions.dontKnow.disabled}
+												onClick={peekOptions.dontKnow.onToggle}
+												className={cn(
+													"flex items-center gap-1.5 rounded-md border border-dashed px-2 py-1 text-xs transition-colors disabled:opacity-50",
+													peekOptions.dontKnow.selected
+														? "border-primary bg-accent text-foreground"
+														: "border-border/70 text-muted-foreground hover:border-border hover:text-foreground",
+												)}
+											>
+												<span
+													aria-hidden
+													className={cn(
+														"flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+														peekOptions.dontKnow.selected ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40",
+													)}
+												>
+													{peekOptions.dontKnow.selected && <span className="size-1 rounded-full bg-current" />}
+												</span>
+												<span>{"I don't know"}</span>
+											</button>
+										) : <span />}
+										{peekOptions.onEliminate && !allOptionsDisabled && (
+											<span className="text-[11px] text-muted-foreground/75">
+												Shift+click or right-click strikes out
+											</span>
+										)}
+									</div>
+								)}
+							</div>
+						)}
+						{/* Fork: the question's progressive hints (docs/rigor.md). Opening
+						    one unfolds the strip, so the hint shows under its question. */}
+						{peek.kind === "question" && hints && hints.items.length > 0 && (
+							<QuestionHints
+								{...hints}
+								onReveal={() => { setPeekOpen(true); hints.onReveal(); }}
+								className="pt-1"
+								shown={peekOpen}
+								testId="notebook-hints"
+							/>
+						)}
+					</div>
+				);
+			})() : null}
 			{nudge && <div className="shrink-0 border-t border-border/60 px-3 py-1">{nudge}</div>}
 			{notice && (
 				<p role="alert" className="shrink-0 border-t border-border/60 px-3 py-1 text-xs text-destructive">{notice}</p>

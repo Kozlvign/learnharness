@@ -233,6 +233,9 @@ export interface QuestionDockProps {
 	onRevealHint?: () => void;
 	/** Fork: the stuck nudge (docs/reading-flow.md), above the learner's field. */
 	nudge?: React.ReactNode;
+	/** Fork: optional controlled selection shared with the notebook drawer (docs/notebook.md). */
+	selection?: DockSelection;
+	onSelectionChange?: (next: DockSelection | ((prev: DockSelection) => DockSelection)) => void;
 }
 
 export function QuestionDock({
@@ -259,6 +262,8 @@ export function QuestionDock({
 	hintsRevealed,
 	onRevealHint,
 	nudge,
+	selection,
+	onSelectionChange,
 }: QuestionDockProps) {
 	// The probe-phase names (owner, 2026-10-09) canonicalize onto their
 	// teach twins for every dock concern — parse dispatch, labels, kinds:
@@ -321,6 +326,8 @@ export function QuestionDock({
 					hintsRevealed={hintsRevealed}
 					onRevealHint={onRevealHint}
 					nudge={nudge}
+					selection={selection}
+					onSelectionChange={onSelectionChange}
 				/>
 			</div>
 		</>
@@ -421,6 +428,8 @@ function QuestionDockForm({
 	hintsRevealed = 0,
 	onRevealHint,
 	nudge,
+	selection: controlledSel,
+	onSelectionChange,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
@@ -490,7 +499,9 @@ function QuestionDockForm({
 	// single-select displaces, multi-select coexists — picking the ask
 	// "Other…" row in a multi-select must never clear already-picked
 	// options, and picking an option must never clear a typed custom answer.
-	const [sel, setSel] = useState<DockSelection>(() => initialDraft?.selection ?? emptyDockSelection());
+	const [localSel, setLocalSel] = useState<DockSelection>(() => initialDraft?.selection ?? emptyDockSelection());
+	const sel = controlledSel ?? localSel;
+	const setSel = onSelectionChange ?? setLocalSel;
 	// The learner's transfer channel — thinking, never "a note".
 	const [thinking, setThinking] = useState(initialDraft?.thinking ?? "");
 	const [other, setOther] = useState(initialDraft?.other ?? "");
