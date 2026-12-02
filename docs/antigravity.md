@@ -34,6 +34,7 @@ LearnHarness's agent loop (pi-agent-core) asks for one model response at a time 
 - **Replay when history changed.** When the transcript no longer matches any session (for example after compaction rewrote it), a fresh session starts and receives the conversation as text.
 - **Clean shutdown.** When the desktop app quits, open agy turns are cancelled before the server stops, so agy records them as interrupted.
 - **Images** reach the model natively. The learner's images go in prompts. Images in tool results take another way, because agy saves an image in an MCP result to a file and shows the model only its path, which it cannot open. So when the results the bridge delivers carry an image (an answer with a sketch, a rendered PDF page, an image file read, a note with an image sent while a call is open), the bridge cancels agy's open turn in the same process (`session/cancel`) and sends the results, images inline, in a new prompt (`session/prompt`), worded like the results of a paused session. If the turn does not end within 3 seconds, the bridge resumes the session in a new process and sends them there. Results with text only go straight back to the waiting call.
+- **Leaked tool calls.** If a model emits raw Gemini/Antigravity tool-call text (`call:default_api:mcp_lh_<tool>{...}`) instead of invoking the MCP tool, the bridge suppresses the leaked text while streaming (so internal fields such as `correctAnswer` or `hints` never appear) and sends one internal recovery prompt in the same live session asking for the real tool call without repeating already-streamed prose. If the retry still produces neither prose nor a tool call, the turn fails cleanly so the learner can retry.
 - **Usage.** agy reports the conversation's size after each model call and the turn's token totals when the turn ends. A response that ends at a tool call carries its calls' sizes; the turn's last response carries the rest of the totals.
 
 At most six sessions are live at once. A session waiting for the learner closes after 3 idle hours, and any other session after 10 idle minutes. A closed session is resumed later when needed. One-shot plugin calls and helper runs (researcher, PDF reader, figure maker, demo builder, extractor, auditor) release their process as soon as they end.
@@ -88,7 +89,8 @@ agy only honors `timeoutSeconds` for servers in its config files. A server passe
 | `src/agent/antigravity/connection.ts` | Status, cache, install, sign-in and sign-out, consent, admission scope |
 | `src/agent/antigravity/catalog.ts` | The account's models as pi models |
 | `src/agent/antigravity/session.ts` | Live sessions, permissions, pool, resume records, clean shutdown |
-| `src/agent/antigravity/stream.ts` | The stream function: delivery, agy events → pi events, errors |
+| `src/agent/antigravity/leaked-tool-call.ts` | Streaming detection and suppression of raw `call:default_api:...` text leaks |
+| `src/agent/antigravity/stream.ts` | The stream function: delivery, agy events → pi events, leak recovery, errors |
 | `src/agent/antigravity/transcript.ts` | Fingerprints, ACP content, replay text (shared with the Claude bridge) |
 | `src/agent/graceful-shutdown.ts` | Clean shutdown shared with the Claude connection |
 | `src/server/antigravity-http.ts`, `app/api/antigravity/route.ts` | Status and controls endpoint |

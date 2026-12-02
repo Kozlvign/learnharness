@@ -119,7 +119,7 @@ export function replayBlocks(history: readonly ConversationMessage[], latest: re
 /** Results for calls that were pending when a session was paused, delivered
  * as text after resuming it. */
 export function pausedResultsBlocks(results: readonly ToolResultMessage[], users: readonly UserMessage[]): ContentBlock[] {
-	const out: ContentBlock[] = [{ type: "text", text: "Your earlier tool calls were paused before their results arrived, so they show as interrupted above. These are their real results; continue from here.\n" }];
+	const out: ContentBlock[] = [{ type: "text", text: "Your earlier tool calls were paused before their results arrived, so they show as interrupted above. These are their real results; continue from here. Never write tool calls as text: call tools normally.\n" }];
 	for (const result of results) {
 		out.push({ type: "text", text: `<tool_result id="${result.toolCallId}" name="${result.toolName}"${result.isError ? ' error="true"' : ""}>\n` });
 		out.push(...blocks(result.content));

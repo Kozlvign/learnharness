@@ -23,6 +23,7 @@ const connection = await import("../src/agent/antigravity/connection.ts");
 const sessions = await import("../src/agent/antigravity/session.ts");
 const { antigravityModel, antigravityLevel } = await import("../src/agent/antigravity/catalog.ts");
 const { antigravityStream } = await import("../src/agent/antigravity/stream.ts");
+const { LeakedToolCallFilter } = await import("../src/agent/antigravity/leaked-tool-call.ts");
 const { antigravityEnv, profileDir, runtimeDir } = await import("../src/agent/antigravity/environment.ts");
 const { findAntigravityExecutable, versionSupported } = await import("../src/agent/antigravity/executable.ts");
 const { cleanArguments, closeToolBridgeForTests } = await import("../src/agent/antigravity/tool-bridge.ts");
@@ -422,6 +423,117 @@ test("the executable: an override, the managed runtime, the installer's folder, 
 test("agy's own toolSummary is stripped unless the tool declares it", () => {
 	assert.deepEqual(cleanArguments(lookupTool as any, { toolSummary: "x", topic: "y" }), { topic: "y" });
 	assert.deepEqual(cleanArguments({ ...lookupTool, parameters: Type.Object({ toolSummary: Type.String() }) } as any, { toolSummary: "x" }), { toolSummary: "x" });
+});
+
+test("LeakedToolCallFilter suppresses raw call:default_api tool leaks across arbitrary chunks without false positives", () => {
+	const feed = (input: string, tools: string[], chunkSize = 1) => {
+		const filter = new LeakedToolCallFilter(tools);
+		let out = "";
+		for (let i = 0; i < input.length; i += chunkSize) out += filter.push(input.slice(i, i + chunkSize));
+		out += filter.flush();
+		return { out, leaked: filter.leaked, toolName: filter.toolName };
+	};
+
+	const leaked = "Variante com o lado trocado:call:default_api:mcp_lh_explain{correctAnswer:x = 75,hints:[a,b],toolSummary:Check,type:check}";
+	for (const size of [1, 3, 6, 17, 200]) {
+		assert.deepEqual(feed(leaked, ["explain", "quiz"], size), { out: "Variante com o lado trocado:", leaked: true, toolName: "explain" }, `chunkSize=${size}`);
+	}
+	assert.deepEqual(feed("Intro:<|call|>call:default_api:mcp_lh_quiz{question:2+2?}", ["quiz"], 2), { out: "Intro:", leaked: true, toolName: "quiz" });
+	assert.deepEqual(feed("Intro:<|call:default_api:mcp_lh_quiz{question:2+2?}", ["quiz"], 2), { out: "Intro:", leaked: true, toolName: "quiz" });
+	assert.deepEqual(feed("Intro:call:default_api:quiz{question:2+2?}", ["quiz"], 3), { out: "Intro:", leaked: true, toolName: "quiz" });
+
+	// False alarms pass through intact, and a real leak right after one is still caught.
+	const unrelated = "Example syntax: call:default_api:weather{city:SP} and tail call:";
+	assert.deepEqual(feed(unrelated, ["quiz"], 2), { out: unrelated, leaked: false, toolName: undefined });
+	assert.deepEqual(feed("call:default_api:call:default_api:mcp_lh_quiz{question:ok}", ["quiz"], 2), { out: "call:default_api:", leaked: true, toolName: "quiz" });
+	assert.deepEqual(feed("call:default_api:weather{x} call:default_api:mcp_lh_quiz{question:ok}", ["quiz"], 3), { out: "call:default_api:weather{x} ", leaked: true, toolName: "quiz" });
+	// Sessions with no tools never suppress text.
+	assert.deepEqual(feed(leaked, [], 6), { out: leaked, leaked: false, toolName: undefined });
+});
+
+test("leaked call:default_api tool text is hidden during streaming and recovered with one internal retry", async () => {
+	const leaked = "Agora resolva esta variante:call:default_api:mcp_lh_quiz{correctAnswer:75,question:Qual e x?,toolSummary:Consolidate,type:check}";
+	script([
+		{ text: leaked },
+		{ text: "Agora resolva esta variante:", calls: [{ name: "quiz", args: { question: "Qual e x?" } }] },
+	]);
+	const a = agent([]);
+	const seenDeltas: string[] = [];
+	a.subscribe((event: any) => {
+		if (event.type === "message_update" && event.message?.role === "assistant") {
+			for (const block of event.message.content) if (block.type === "text") seenDeltas.push(block.text);
+		}
+	});
+	await a.prompt("Me dê a próxima questão.");
+	assert.equal(launches().length, 1, "stays in the same agy process");
+	assert.equal(events("prompt").length, 2, "one internal recovery prompt in the same session");
+	assert.match(JSON.stringify(events("prompt")[1].prompt), /quiz.*plain text/i);
+	assert(seenDeltas.every((chunk) => !chunk.includes("call:default_api") && !chunk.includes("correctAnswer")), "leaked payload never flashed on stream");
+	const [assistant] = assistants(a);
+	assert.equal(assistant.stopReason, "toolUse");
+	assert.deepEqual(text(a), ["Agora resolva esta variante:"], "retry prose is suppressed when attempt 1 already wrote prose");
+	const toolCall = assistant.content.find((block: any) => block.type === "toolCall");
+	assert.deepEqual({ name: toolCall.name, args: toolCall.arguments }, { name: "quiz", args: { question: "Qual e x?" } });
+	assert.equal(assistant.usage.input, 1000, "usage reflects the retry prompt without double-counting attempt 1");
+});
+
+test("when a leaked call had no preceding prose, the retry keeps both prose and the recovered tool call", async () => {
+	script([
+		{ text: "call:default_api:mcp_lh_quiz{question:2+2?}" },
+		{ text: "Tente esta:", calls: [{ name: "quiz", args: { question: "2+2?" } }] },
+	]);
+	const a = agent([]);
+	await a.prompt("Quiz me.");
+	const [assistant] = assistants(a);
+	assert.equal(assistant.stopReason, "toolUse");
+	assert.deepEqual(text(a), ["Tente esta:"]);
+	assert.equal(assistant.content.find((block: any) => block.type === "toolCall")?.name, "quiz");
+});
+
+test("a leaked tool call retries at most once: keeps clean prose if present, or fails cleanly if nothing remains", async () => {
+	// With preceding prose: ends cleanly with only the clean prose, never leaking arguments.
+	script([
+		{ text: "Boa resposta! Proxima:call:default_api:mcp_lh_quiz{correctAnswer:secret}" },
+		{ text: "Repetido:call:default_api:mcp_lh_quiz{correctAnswer:secret2}" },
+		{ text: "Unreached." },
+	]);
+	let a = agent([]);
+	await a.prompt("Continue.");
+	assert.equal(events("prompt").length, 2, "at most one retry");
+	assert.equal(assistants(a)[0].stopReason, "stop");
+	assert.deepEqual(text(a), ["Boa resposta! Proxima:"]);
+
+	// Without preceding prose: fails cleanly so the learner sees a Retry button instead of an empty turn.
+	fs.rmSync(path.join(profile, "fake-log.jsonl"), { force: true });
+	script([
+		{ text: "call:default_api:mcp_lh_quiz{correctAnswer:secret}" },
+		{ text: "call:default_api:mcp_lh_quiz{correctAnswer:secret2}" },
+	]);
+	a = agent([], [lookupTool, quizTool], "You are a tutor.", "chat-2");
+	await a.prompt("Continue.");
+	assert.equal(events("prompt").length, 2, "at most one retry");
+	assert.equal(assistants(a)[0].stopReason, "error");
+	assert.match(assistants(a)[0].errorMessage, /malformed tool call/i);
+});
+
+test("an image answer reinforces normal tool calling and recovers if the post-image reply leaks a tool call", async () => {
+	script([
+		{ calls: [{ name: "quiz", args: { question: "Resolva x5." } }] },
+		{ text: "Correto! Agora tente:call:default_api:mcp_lh_quiz{correctAnswer:75,question:Resolva 3x.}" },
+		{ calls: [{ name: "quiz", args: { question: "Resolva 3x." } }] },
+	]);
+	let a = agent([]);
+	await a.prompt("Quiz me.");
+	const answered = transcript(a).map((m: any) => m.role === "toolResult" ? { ...m, content: [{ type: "text", text: "Learner answered with a sketch." }, { type: "image", data: "U0tFVENI", mimeType: "image/png" }] } : m);
+	a = agent(answered);
+	await a.continue();
+	const prompts = events("prompt");
+	assert.equal(prompts.length, 3);
+	assert(JSON.stringify(prompts[1].prompt).includes("Never write tool calls as text: call tools normally."));
+	const last = assistants(a).at(-1);
+	assert.equal(last.stopReason, "toolUse");
+	assert.deepEqual(last.content.filter((b: any) => b.type === "text").map((b: any) => b.text), ["Correto! Agora tente:"]);
+	assert.deepEqual(last.content.find((b: any) => b.type === "toolCall")?.arguments, { question: "Resolva 3x." });
 });
 
 test("a release must be Google's file for this platform", () => {
