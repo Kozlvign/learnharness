@@ -192,8 +192,8 @@ test("a paused question resumes and delivers the real result as text", async () 
 	assert(delivered.includes("Learner answered 4.") && delivered.includes("paused"));
 });
 
-test("a changed history starts a fresh session with a text replay", async () => {
-	fake.script = [{ text: "First." }, { text: "Summary noted." }];
+test("a changed history starts a fresh session with a text replay that avoids XML tool_call tags", async () => {
+	fake.script = [{ calls: [{ name: "lookup", args: { topic: "7x8" } }] }, { text: "First." }, { text: "Summary noted." }];
 	let a = agent([]);
 	await a.prompt("Hi.");
 	const edited = [{ role: "user", content: [{ type: "text", text: "[Summary: we covered greetings.]" }], timestamp: 1 }, ...transcript(a).slice(1)];
@@ -203,6 +203,8 @@ test("a changed history starts a fresh session with a text replay", async () => 
 	assert.equal(fake.launches[1]!.resume, undefined);
 	const replay = JSON.stringify(fake.inputs[1]);
 	assert(replay.includes("<earlier_conversation>") && replay.includes("we covered greetings") && replay.includes("What did we cover?"));
+	assert(replay.includes("lookup") && replay.includes("7x8"));
+	assert(!replay.includes("<tool_call") && !replay.includes("</tool_call>") && !replay.includes("<tool_result"));
 });
 
 test("a replay keeps only the current images; earlier ones become a note in place", async () => {

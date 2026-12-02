@@ -318,13 +318,14 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				if (event.stopReason === "refusal") throw new BridgeError("failed", "the model declined to answer");
 				if (filter.leaked && leakRetries < MAX_LEAK_RETRIES) {
 					const leakedTool = filter.toolName;
+					const leakedFormat = filter.format;
 					const alreadyWroteProse = hasNonEmptyText();
 					leakRetries++;
 					suppressRetryText = alreadyWroteProse;
 					close();
 					spanUsed = 0;
 					filter = new LeakedToolCallFilter(toolNames);
-					session.send([{ type: "text", text: leakedToolRetryPrompt(leakedTool, alreadyWroteProse) }]);
+					session.send([{ type: "text", text: leakedToolRetryPrompt(leakedTool, alreadyWroteProse, leakedFormat) }]);
 					break;
 				}
 				if (leakRetries > 0 && !hasNonEmptyText()) {

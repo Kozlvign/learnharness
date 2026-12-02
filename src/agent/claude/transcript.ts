@@ -60,7 +60,7 @@ export function attachedUserContent(messages: readonly UserMessage[]): McpConten
 	return messages.flatMap((message) => [{ type: "text" as const, text: "<user_message>" }, ...blocks(message.content).map(toMcp), { type: "text" as const, text: "</user_message>" }]);
 }
 
-const REPLAY_HEADER = "This session continues an earlier conversation that could not be restored as live turns. It is reproduced below, oldest first; you were the assistant. The tool calls shown already ran and their results follow them. Do not repeat them, and never write tool calls as text: call tools normally.";
+const REPLAY_HEADER = "This session continues an earlier conversation that could not be restored as live turns. It is reproduced below, oldest first; you were the assistant. The tool calls shown already ran and their results follow them. Do not repeat them, and never write tool calls as text or XML tags: invoke tools normally.";
 
 /** Stands in for an image of the earlier conversation. The prompt carries
  * images as attachments of the whole turn, apart from where they appeared,
@@ -92,13 +92,13 @@ export function replayBlocks(history: readonly ConversationMessage[], latest: re
 			text("<assistant>\n");
 			for (const block of message.content) {
 				if (block.type === "text") text(block.text + "\n");
-				else if (block.type === "toolCall") text(`<tool_call id="${block.id}" name="${block.name}">${JSON.stringify(block.arguments)}</tool_call>\n`);
+				else if (block.type === "toolCall") text(`[Tool call already executed: ${block.name} (id: ${block.id}) — arguments: ${JSON.stringify(block.arguments)}]\n`);
 			}
 			text("</assistant>\n");
 		} else {
-			text(`<tool_result id="${message.toolCallId}" name="${message.toolName}"${message.isError ? ' error="true"' : ""}>\n`);
+			text(`[Tool result for ${message.toolName} (id: ${message.toolCallId})${message.isError ? ", error" : ""}]\n`);
 			content(message.content, images);
-			text("\n</tool_result>\n");
+			text("\n[/Tool result]\n");
 		}
 	};
 	if (history.length) {
