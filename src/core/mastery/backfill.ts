@@ -141,14 +141,24 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 			const confidence = finiteNumber(details.confidence);
 			const hintsRevealed = finiteNumber(details.hintsRevealed);
 			const hintsTotal = finiteNumber(details.hintsTotal) ?? questionHints(args).length;
+			const format =
+				block.name === "explain" || (typeof details.correct !== "boolean" && Boolean(text(details.text) ?? text(details.other)))
+					? "open"
+					: "mcq";
+			const hasThinking = Boolean(text(details.thinking) ?? text(details.note));
+			const reasoning = format === "open" ? Boolean(text(details.text) ?? text(details.other)) : hasThinking;
 			const label = clipMasteryLabel(text(args.question));
 			drafts.push({
-				dedupeKey: verdict ? `teach:${rec.id}:${block.id}:verdict` : `teach:${rec.id}:${block.id}`,
+				// Stable dedupeKey without `:verdict` suffix so a later `record_check_verdict`
+				// cleanly replaces the initial `ungraded` event in the ledger instead of duplicating it.
+				dedupeKey: `teach:${rec.id}:${block.id}`,
 				at,
 				source: "teach",
 				entityKeys: [entityKey],
 				outcome,
 				mixedContext: intent !== undefined && MIXED_INTENTS.has(intent),
+				format,
+				...(reasoning ? { reasoning: true } : {}),
 				...(rung !== undefined && Number.isInteger(rung) && rung >= 1 && rung <= 6 ? { rung } : {}),
 				...(hintsRevealed !== undefined && hintsRevealed > 0 ? { hintsRevealed: Math.floor(hintsRevealed) } : {}),
 				...(hintsTotal > 0 ? { hintsTotal: Math.floor(hintsTotal) } : {}),
@@ -201,6 +211,9 @@ export function practiceMasteryEvents(
 			entityKeys,
 			outcome: item.outcome === "solved" || item.outcome === "solvedWithHints" ? "correct" : "incorrect",
 			mixedContext: item.targetContext !== "only-pick",
+			format: "open",
+			reasoning: true,
+			...(item.mode ? { practiceMode: item.mode } : {}),
 			...(item.rung ? { hintRung: item.rung } : {}),
 			...(item.missClass ? { missClass: item.missClass } : {}),
 			...(item.targetContext === "only-pick" ? { givenAway: true } : {}),

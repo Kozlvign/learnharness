@@ -8,8 +8,8 @@
  *
  * Reusable across `/mastery` and (in M5) Macro/Micro Atlas cards.
  */
-import { CrownIcon } from "lucide-react";
-import type { MasteryEntityView, MasteryStage } from "@/src/core";
+import { CrownIcon, StarIcon } from "lucide-react";
+import { stageRank, type MasteryEntityView, type MasteryStage } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { FRESHNESS_LABEL, STAGE_LABEL, formatShortDate } from "./helpers";
 
@@ -19,12 +19,14 @@ export function MasteryStageGlyph({
 	freshnessState,
 	regressed,
 	overconfident,
+	challengePassed,
 }: {
 	stage: MasteryStage;
 	size?: "sm" | "md" | "lg";
 	freshnessState?: "fresh" | "aging" | "due" | null;
 	regressed?: boolean;
 	overconfident?: boolean;
+	challengePassed?: boolean;
 }) {
 	const dims = size === "sm" ? "size-5" : size === "lg" ? "size-9" : "size-7";
 	const crownDims = size === "sm" ? "size-2.5" : size === "lg" ? "size-4" : "size-3.5";
@@ -46,6 +48,9 @@ export function MasteryStageGlyph({
 				<span aria-hidden className="absolute inset-x-0 bottom-0 h-1/2 bg-[color:var(--lh-warning)]/80" />
 			)}
 			{stage === "mastered" && <CrownIcon aria-hidden className={crownDims} />}
+			{stage === "proficient" && challengePassed && (
+				<StarIcon aria-hidden className={cn(crownDims, "text-primary-foreground/90")} />
+			)}
 			{freshnessState && freshnessState !== "fresh" && (
 				<span
 					aria-hidden
@@ -67,9 +72,13 @@ export function MasteryStageGlyph({
 
 function tooltipFor(entity: MasteryEntityView): string {
 	const parts: string[] = [entity.title, STAGE_LABEL[entity.stage]];
+	if (entity.nextGate?.nextStage && entity.nextGate.progress > 0) {
+		parts.push(`${Math.round(entity.nextGate.progress * 100)}% to ${STAGE_LABEL[entity.nextGate.nextStage]}`);
+	}
+	if (entity.nextGate?.readyToMaster) parts.push("Ready to consolidate");
 	if (entity.highestRung) parts.push(`Rung ${entity.highestRung}`);
 	if (entity.freshness && entity.freshness.state !== "fresh") parts.push(FRESHNESS_LABEL[entity.freshness.state]);
-	if (entity.regressedAt) parts.push("Slipped back");
+	if (entity.regressedAt && stageRank(entity.stage) < stageRank(entity.peakStage)) parts.push("Slipped back");
 	if (entity.overconfidentMissAt) parts.push("Sure and wrong");
 	if (entity.openGaps.length > 0) parts.push(`${entity.openGaps.length} open gap(s)`);
 	if (entity.lastGradedAt) parts.push(`Last: ${formatShortDate(entity.lastGradedAt)}`);
@@ -107,8 +116,9 @@ export function MasteryStrip({
 							stage={entity.stage}
 							size={size}
 							freshnessState={entity.freshness?.state ?? null}
-							regressed={Boolean(entity.regressedAt)}
+							regressed={Boolean(entity.regressedAt && stageRank(entity.stage) < stageRank(entity.peakStage))}
 							overconfident={Boolean(entity.overconfidentMissAt)}
+							challengePassed={entity.kind === "plan" && entity.challengePassed}
 						/>
 						{showLabels && (
 							<span className="flex min-w-0 max-w-44 flex-col">

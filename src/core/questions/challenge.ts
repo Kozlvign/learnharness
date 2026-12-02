@@ -11,7 +11,8 @@
  *    ones ready to become mastered (spaced since they became proficient),
  *    then mastered or proficient ones whose freshness is aging or due. A
  *    question never answered is preferred; else the one answered longest
- *    ago (not within a day). Topics left without a fresh question are
+ *    ago (not within a day, and not answered right within 14 days: the
+ *    ledger would not credit it). Topics left without a fresh question are
  *    reported, so new questions can be written or generated for them.
  *  - A root-cause battery tests the prerequisites the radar suspects behind
  *    repeated misses on a topic, nearest first, two questions each.
@@ -20,12 +21,14 @@
  */
 
 import { ancestorsOf, findRootCauseSuspects, type MasteryDag } from "../mastery/dag.ts";
-import { computeFreshness, isSpaced } from "../mastery/freshness.ts";
+import { REPEAT_QUESTION_WINDOW_DAYS } from "../mastery/engine.ts";
+import { computeFreshness, DAY_MS, isMasterySpaced } from "../mastery/freshness.ts";
 import { stageRank, type MasteryEntityState } from "../mastery/contract.ts";
-import { questionEntityKeys, type ChallengeCategory, type QuestionGap, type QuestionRecord } from "./contract.ts";
+import { questionEntityKeys, type ChallengeCategory, type QuestionGap, type QuestionRecord, type QuestionRunMode } from "./contract.ts";
 import { emptyQuestionStats, type QuestionStats } from "./filter.ts";
 
-/** A repeat must be older than this to be used again. */
+/** A repeat must be older than this to be used again (and, when it was
+ *  answered right, older than the ledger's 14-day repeat window). */
 export const CHALLENGE_REPEAT_AFTER_MS = 24 * 3_600_000;
 export const CHALLENGE_DEFAULT_SIZE = 8;
 export const ROOT_CAUSE_PER_SUSPECT = 2;
@@ -35,9 +38,35 @@ export function primaryKeyOf(question: Pick<QuestionRecord, "id" | "topicId" | "
 	return questionEntityKeys(question)[0] ?? `question:${question.id}`;
 }
 
-/** More than one topic in the run: the topic is not given away. */
-export function runMixedContext(questions: ReadonlyArray<Pick<QuestionRecord, "id" | "topicId" | "links">>): boolean {
-	return new Set(questions.map(primaryKeyOf)).size > 1;
+/** Whether a run spans enough distinct topics to test out of context:
+ *  exam & challenge interleave across ≥ 2 topics; a drill needs ≥ 3 topics. */
+export function runMixedContext(
+	questions: ReadonlyArray<Pick<QuestionRecord, "id" | "topicId" | "links">>,
+	mode: QuestionRunMode = "exam",
+): boolean {
+	const distinct = new Set(questions.map(primaryKeyOf)).size;
+	if (mode === "drill") return distinct >= 3;
+	return distinct > 1;
+}
+
+/**
+ * Per-question genuine mixed context:
+ *  - False if the run isn't mixed or the learner revealed the hidden topic.
+ *  - True for exam/challenge runs (blind & interleaved).
+ *  - For sequential drills/root_cause, true only when the previous question
+ *    came from a different primary topic (so blocked runs never fake interleaving).
+ */
+export function questionMixedContext(
+	run: { mode: QuestionRunMode; mixedContext: boolean },
+	questions: ReadonlyArray<Pick<QuestionRecord, "id" | "topicId" | "links">>,
+	questionId: string,
+	topicRevealed = false,
+): boolean {
+	if (!run.mixedContext || topicRevealed) return false;
+	if (run.mode === "exam" || run.mode === "challenge") return true;
+	const idx = questions.findIndex((q) => q.id === questionId);
+	if (idx <= 0) return true;
+	return primaryKeyOf(questions[idx]!) !== primaryKeyOf(questions[idx - 1]!);
 }
 
 function hashSeed(seed: string): number {
@@ -139,7 +168,7 @@ function challengeCandidates(states: ReadonlyMap<string, MasteryEntityState>, no
 			out.push({ key: state.key, category: "regressed", order: -Date.parse(state.regressedAt) });
 		} else if ((state.stage === "attempted" || state.stage === "familiar") && state.lastGradedAt) {
 			out.push({ key: state.key, category: "fragile", order: -Date.parse(state.lastGradedAt) });
-		} else if (state.stage === "proficient" && state.proficientAt && isSpaced(state.proficientAt, nowIso, dayKeyOf)) {
+		} else if (state.stage === "proficient" && state.openGaps.length === 0 && state.proficientAt && isMasterySpaced(state.proficientAt, nowIso, dayKeyOf)) {
 			out.push({ key: state.key, category: "ready", order: Date.parse(state.proficientAt) });
 		} else if (stageRank(state.stage) >= stageRank("proficient") && freshness && freshness.state !== "fresh") {
 			out.push({ key: state.key, category: "aging", order: -(freshness.elapsedDays / Math.max(freshness.halfLifeDays, 0.001)) });
@@ -163,8 +192,10 @@ function questionFor(
 	if (unseen.length > 0) return { question: unseen[0], unseen: true, any };
 	const repeats = linked
 		.filter((question) => {
-			const lastAt = (stats.get(question.id) ?? emptyQuestionStats()).lastAt;
-			return lastAt !== undefined && nowMs - Date.parse(lastAt) >= CHALLENGE_REPEAT_AFTER_MS;
+			const { lastAt, lastCreditedAt } = stats.get(question.id) ?? emptyQuestionStats();
+			if (lastAt === undefined || nowMs - Date.parse(lastAt) < CHALLENGE_REPEAT_AFTER_MS) return false;
+			// A right answer the ledger would not credit again moves nothing.
+			return lastCreditedAt === undefined || nowMs - Date.parse(lastCreditedAt) >= REPEAT_QUESTION_WINDOW_DAYS * DAY_MS;
 		})
 		.sort((a, b) => (stats.get(a.id)?.lastAt ?? "").localeCompare(stats.get(b.id)?.lastAt ?? "") || a.id.localeCompare(b.id));
 	return { question: repeats[0], unseen: false, any };

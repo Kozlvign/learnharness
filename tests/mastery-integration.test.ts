@@ -228,14 +228,16 @@ describe("Atlas progress & mastery backfill with record_check_verdict", () => {
 		assert.equal(progress.get("limits")?.highestRung, null);
 	});
 
-	it("folds record_check_verdict outcome and missClass in teachMasteryEvents and hides ack in sessionMarkdown", () => {
+	it("folds record_check_verdict outcome and missClass in teachMasteryEvents with stable dedupeKey and hides ack in sessionMarkdown", () => {
 		const messages = explainTranscript({ verdict: "incorrect", missClass: "structural" });
 		const drafts = teachMasteryEvents({ id: "chat-1", kind: "teach", messages });
 		assert.equal(drafts.length, 1);
 		assert.equal(drafts[0]!.outcome, "incorrect");
 		assert.equal(drafts[0]!.missClass, "structural");
 		assert.equal(drafts[0]!.confidence, 90);
-		assert.equal(drafts[0]!.dedupeKey, "teach:chat-1:call_exp_1:verdict");
+		assert.equal(drafts[0]!.format, "open");
+		assert.equal(drafts[0]!.reasoning, true);
+		assert.equal(drafts[0]!.dedupeKey, "teach:chat-1:call_exp_1");
 
 		// Markdown export must omit the silent verdict ack
 		const md = sessionMarkdown(messages);
@@ -245,13 +247,15 @@ describe("Atlas progress & mastery backfill with record_check_verdict", () => {
 
 describe("masteryContextNote (<learner_mastery>)", () => {
 	function makeEntity(patch: Partial<MasteryEntityView> & { key: string; title: string }): MasteryEntityView {
+		const stage = patch.stage ?? "not_started";
 		return {
 			kind: "plan",
 			firstSeenAt: "2026-11-01T10:00:00.000Z",
 			updatedAt: "2026-11-24T10:00:00.000Z",
-			stage: "not_started",
+			stage,
 			stageSince: null,
-			peakStage: "not_started",
+			proficientAt: null,
+			peakStage: stage,
 			highestRung: null,
 			lastEventAt: null,
 			lastGradedAt: null,
@@ -273,6 +277,13 @@ describe("masteryContextNote (<learner_mastery>)", () => {
 			luckyGuessAt: null,
 			overconfidentMissAt: null,
 			regressedAt: null,
+			challengePassed: false,
+			nextGate: {
+				nextStage: stage === "mastered" ? null : "familiar",
+				progress: stage === "mastered" ? 1 : 0,
+				readyToMaster: false,
+				requirements: [],
+			},
 			...patch,
 		};
 	}
@@ -322,6 +333,8 @@ describe("masteryContextNote (<learner_mastery>)", () => {
 					stage: "proficient",
 					peakStage: "proficient",
 					stageSince: "2026-11-23T12:00:00.000Z",
+					proficientAt: "2026-11-23T12:00:00.000Z",
+					nextGate: { nextStage: "mastered", progress: 0.3, readyToMaster: true, requirements: [] },
 				}),
 				makeEntity({
 					key: "plan:c1:n3",

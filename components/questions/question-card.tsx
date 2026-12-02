@@ -19,6 +19,7 @@ import {
 	CheckIcon,
 	CircleHelpIcon,
 	DumbbellIcon,
+	EyeIcon,
 	FlagIcon,
 	GalleryVerticalEndIcon,
 	ImagePlusIcon,
@@ -71,6 +72,8 @@ export interface CardState {
 	confidence?: ConfidenceBand;
 	hintsRevealed: number;
 	glossaryReveals: number;
+	/** Learner chose to reveal the hidden topic during a blind mixed-context run. */
+	topicRevealed?: boolean;
 	/** Open questions: the solution is showing (the grade comes next). */
 	solutionShown: boolean;
 	stepsShown: number;
@@ -99,6 +102,8 @@ export interface QuestionCardProps {
 	attempt?: QuestionAttempt;
 	/** An exam before its end: no solutions, answers stay changeable. */
 	examPending: boolean;
+	/** Hide topic/reason metadata until answered so mixed-context runs stay blind. */
+	blindContext?: boolean;
 	requireConfidence: boolean;
 	glossary: GlossarySurfaceValue | null;
 	topicPath?: string[];
@@ -144,7 +149,14 @@ export function QuestionCard(props: QuestionCardProps) {
 
 	const body = (
 		<article data-testid="question-card" data-question-id={question.id} className="flex flex-col gap-4">
-			<QuestionMeta question={question} topicPath={props.topicPath} reason={props.reason} />
+			<QuestionMeta
+				question={question}
+				topicPath={props.topicPath}
+				reason={props.reason}
+				blind={Boolean(props.blindContext && !graded && !state.topicRevealed)}
+				topicRevealed={Boolean(state.topicRevealed || attempt?.topicRevealed)}
+				onRevealTopic={() => onChange({ topicRevealed: true })}
+			/>
 			<div data-lh-i18n="off" className="text-[length:var(--lh-prose-size,1rem)]">
 				<HostMarkdown text={question.stem} />
 			</div>
@@ -173,14 +185,43 @@ export function QuestionCard(props: QuestionCardProps) {
 	return surface ? <GlossarySurfaceContext.Provider value={surface}>{body}</GlossarySurfaceContext.Provider> : body;
 }
 
-function QuestionMeta({ question, topicPath, reason }: Pick<QuestionCardProps, "question" | "topicPath" | "reason">) {
+function QuestionMeta({
+	question,
+	topicPath,
+	reason,
+	blind,
+	topicRevealed,
+	onRevealTopic,
+}: Pick<QuestionCardProps, "question" | "topicPath" | "reason"> & {
+	blind: boolean;
+	topicRevealed: boolean;
+	onRevealTopic(): void;
+}) {
 	const items: string[] = [KIND_LABEL[question.kind]];
 	if (question.rung) items.push(`Rung ${question.rung} · ${RUNG_LABEL[question.rung] ?? ""}`);
 	if (question.difficulty) items.push(DIFFICULTY_LABEL[question.difficulty]);
+	const hasHiddenContext = Boolean((topicPath && topicPath.length > 0) || reason);
 	return (
 		<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-			{topicPath && topicPath.length > 0 && (
-				<span data-lh-i18n="off" className="font-medium text-foreground/80">{topicPath.join(" › ")}</span>
+			{blind && hasHiddenContext ? (
+				<span data-testid="blind-context-pill" className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-border px-2 py-0.5">
+					<span>Topic hidden</span>
+					<button
+						type="button"
+						data-testid="reveal-topic-btn"
+						onClick={onRevealTopic}
+						title="Revealing the topic before answering counts as an in-context hint."
+						className="inline-flex items-center gap-1 font-medium text-foreground/80 underline-offset-2 hover:text-foreground hover:underline"
+					>
+						<EyeIcon aria-hidden className="size-3" /> Reveal topic
+					</button>
+				</span>
+			) : (
+				<>
+					{topicPath && topicPath.length > 0 && (
+						<span data-lh-i18n="off" className="font-medium text-foreground/80">{topicPath.join(" › ")}</span>
+					)}
+				</>
 			)}
 			{items.map((item) => <span key={item}>{item}</span>)}
 			{question.source && (
@@ -191,9 +232,14 @@ function QuestionMeta({ question, topicPath, reason }: Pick<QuestionCardProps, "
 					{question.source.board ? ` · ${question.source.board}` : ""}
 				</span>
 			)}
-			{reason && (
+			{!blind && reason && (
 				<span className="rounded-full border border-border px-2 py-0.5">
 					{CATEGORY_LABEL[reason.category]}: <span data-lh-i18n="off">{reason.title}</span>
+				</span>
+			)}
+			{topicRevealed && (
+				<span className="rounded-full border border-[color:var(--lh-warning)]/50 px-2 py-0.5 text-[color:var(--lh-warning)]">
+					Topic revealed
 				</span>
 			)}
 			{question.flagged && (

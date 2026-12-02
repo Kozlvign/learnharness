@@ -3,19 +3,27 @@
  * deterministic replay of the ledger's events into one state per entity.
  *
  * Stages: not_started → attempted → familiar → proficient → mastered.
- *  - A correct answer with heavy help only reaches attempted.
- *  - A guess, a low rung or light help reaches familiar at most.
- *  - Proficient takes an independent answer at rung 3 or above (any
- *    practice problem counts) with no gap left open on the entity.
- *  - Mastered takes another independent success out of context (mixed),
- *    spaced from the one that reached proficient.
- *  - Misses lower the stage by how much they say: a first careless slip
- *    nothing, a cue or structural miss on mastered material two levels, a
- *    confident miss (an illusion of competence) on a cue or structure two.
- *    Misses on proficient or mastered entities count only out of context or
- *    at a rung the learner has already shown; harder climbs do not.
- *  - Time never lowers a stage: freshness (freshness.ts) says when to
- *    recheck.
+ *  - A single answer never jumps straight to proficient.
+ *  - Familiar takes 1.0 weighted point of valid (non-guess, not heavily
+ *    helped) evidence; a counted miss makes the learner earn it again.
+ *  - Evidence is weighted by format (TF < bare MCQ < reasoned MCQ < open /
+ *    explain / practice), difficulty rung, stated confidence (guess = 0,
+ *    unsure = 0.55×, certain = 1.0×), assistance (hints or glossary reveals),
+ *    repeat-question attenuation (same questionId within 14d refreshes only),
+ *    and multi-entity attenuation (secondary links receive partial credit).
+ *  - Proficient requires cumulative independent evidence (≥ 2.5 points across
+ *    ≥ 2 distinct items), real transfer proof (non-TF, non-unsure R3+ or
+ *    non-recall practice), clean recent record, zero open gaps, and (for plan
+ *    nodes) passing a challenge/exam, R4+ independent, or 2+ reasoned/open R3+.
+ *  - Mastered requires ≥ 2 distinct independent non-unsure out-of-context
+ *    (mixed) successes spaced from proficientAt (≥ 24h, or ≥ 12h on a new
+ *    study day), with ≥ 1 strong non-TF item and either 2 distinct study days
+ *    or a ≥ 24h strong R4+/open/exam/practice item.
+ *  - Misses lower the stage by what they show and partially roll back progress;
+ *    recovering peakStage clears `regressedAt`, and 2 independent calibrated
+ *    successes clear `overconfidentMissAt`.
+ *  - Time never lowers a stage: adaptive FSRS-inspired freshness (freshness.ts)
+ *    says when to recheck.
  *
  * Browser-safe.
  */
@@ -29,6 +37,8 @@ import {
 	type MasteryDirection,
 	type MasteryEntityState,
 	type MasteryEvent,
+	type MasteryGateRequirement,
+	type MasteryNextGate,
 	type MasteryRetest,
 	type MasteryStage,
 	type MasteryTransition,
@@ -39,10 +49,11 @@ import {
 	baseHalfLifeOf,
 	DAY_MS,
 	defaultDayKeyOf,
+	growHalfLifeDays,
 	HALF_LIFE_AFTER_MISS_DAYS,
-	HALF_LIFE_GROWTH,
-	HALF_LIFE_MAX_DAYS,
+	isMasterySpaced,
 	isSpaced,
+	MASTERY_SPACING_MIN_HOURS,
 } from "./freshness.ts";
 
 export interface MasteryEngineOptions {
@@ -51,9 +62,24 @@ export interface MasteryEngineOptions {
 	dayKeyOf?: (ms: number) => string;
 	/** Direct prerequisites of an entity, for the implicit refresh. */
 	prerequisitesOf?: (key: string) => readonly string[];
+	/** Multi-entity attenuation (1.0 for primary target, lower for secondary links). */
+	entityWeight?: number;
 }
 
 export type MasteryAssistance = "none" | "light" | "heavy";
+
+// ─── gate constants (shared by engine, views, UI & tests) ────────────────────
+
+/** Weighted points that reach familiar: one bare multiple-choice answer is
+ *  not enough; an open answer or two multiple-choice answers are. After a
+ *  counted miss the points start over (see the incorrect branch). */
+export const FAMILIAR_THRESHOLD = 1.0;
+export const PROFICIENT_CREDIT_TARGET = 2.5;
+export const PROFICIENT_DISTINCT_TARGET = 2;
+export const MASTERED_SPACED_ITEMS_TARGET = 2;
+export const REPEAT_QUESTION_WINDOW_DAYS = 14;
+const OVERCONFIDENT_RECOVERY_STREAK = 2;
+const HOUR_MS = 3_600_000;
 
 export function emptyMasteryState(key: string): MasteryEntityState {
 	return {
@@ -74,7 +100,21 @@ export function emptyMasteryState(key: string): MasteryEntityState {
 		consecutiveMisses: 0,
 		luckyGuessAt: null,
 		overconfidentMissAt: null,
+		confidentRecoveryStreak: 0,
 		regressedAt: null,
+		regressionCount: 0,
+		conceptualMissCount: 0,
+		familiarEvidence: 0,
+		proficientCredit: 0,
+		proficientDistinctItems: [],
+		hasTransferProof: false,
+		challengePassed: false,
+		reasonedTransferCount: 0,
+		masteredSpacedItems: [],
+		masteredSpacedDays: [],
+		masteredHasStrong: false,
+		masteredHasDayStrong: false,
+		recentItemHits: {},
 		counts: {
 			events: 0,
 			correct: 0,
@@ -96,6 +136,10 @@ function cloneState(state: MasteryEntityState): MasteryEntityState {
 	return {
 		...state,
 		openGaps: [...state.openGaps],
+		proficientDistinctItems: [...state.proficientDistinctItems],
+		masteredSpacedItems: [...state.masteredSpacedItems],
+		masteredSpacedDays: [...state.masteredSpacedDays],
+		recentItemHits: { ...state.recentItemHits },
 		counts: { ...state.counts },
 		missClasses: { ...state.missClasses },
 		recentGraded: [...state.recentGraded],
@@ -103,31 +147,283 @@ function cloneState(state: MasteryEntityState): MasteryEntityState {
 }
 
 /** How much help the answer took. Practice: the hint ladder (R0 only
- *  redirects attention; R3 names the idea). Elsewhere: the progressive
- *  hints opened (one is light, two or more heavy). */
-export function assistanceOf(event: Pick<MasteryEvent, "source" | "hintRung" | "hintsRevealed">): MasteryAssistance {
+ *  redirects attention; R3 names the idea). Elsewhere: progressive hints
+ *  opened (1 is light, 2+ heavy) or glossary definitions revealed (light). */
+export function assistanceOf(
+	event: Pick<MasteryEvent, "source" | "hintRung" | "hintsRevealed" | "glossaryReveals">,
+): MasteryAssistance {
 	if (event.source === "practice") {
-		if (!event.hintRung || event.hintRung === "R0") return "none";
+		if (!event.hintRung || event.hintRung === "R0") return (event.glossaryReveals ?? 0) > 0 ? "light" : "none";
 		return event.hintRung === "R1" || event.hintRung === "R2" ? "light" : "heavy";
 	}
 	const opened = event.hintsRevealed ?? 0;
-	return opened <= 0 ? "none" : opened === 1 ? "light" : "heavy";
+	if (opened >= 2) return "heavy";
+	if (opened === 1 || (event.glossaryReveals ?? 0) > 0) return "light";
+	return "none";
 }
 
-export function confidenceBandOfEvent(event: Pick<MasteryEvent, "confidence" | "confidenceBand" | "dontKnow">): ConfidenceBand | undefined {
+export function confidenceBandOfEvent(
+	event: Pick<MasteryEvent, "confidence" | "confidenceBand" | "dontKnow">,
+): ConfidenceBand | undefined {
 	if (event.dontKnow) return undefined;
 	if (event.confidenceBand) return event.confidenceBand;
 	return typeof event.confidence === "number" ? confidenceBandOf(event.confidence) : undefined;
 }
 
-/** Practice problems are application by nature; elsewhere rung 3
- *  (transfer) and above. */
+/** Practice problems (outside pure recall) are application by nature;
+ *  elsewhere rung 3 (transfer) and above, excluding pure true/false coin flips. */
 function isTransfer(event: MasteryEvent): boolean {
-	return event.source === "practice" || (event.rung ?? 0) >= 3;
+	if (event.format === "tf") return false;
+	if (event.source === "practice") return event.practiceMode !== "recall";
+	return (event.rung ?? 0) >= 3;
+}
+
+/** Stable identity of the underlying question/check, for distinctness and repeat detection. */
+export function itemKeyOf(event: Pick<MasteryEvent, "id" | "ref">): string {
+	if (event.ref?.questionId) return `q:${event.ref.questionId}`;
+	if (event.ref?.callId) return `c:${event.ref.chatId ?? ""}:${event.ref.callId}`;
+	return `e:${event.id}`;
+}
+
+/** Multi-entity attenuation: primary target gets 1.0; secondary links get
+ *  partial credit so a single multi-linked question cannot inflate many entities. */
+export function entityWeightFor(index: number, totalEntities: number): number {
+	if (index <= 0 || totalEntities <= 1) return 1;
+	return totalEntities <= 2 ? 0.85 : 0.55;
+}
+
+/** Epistemic weight of a correct answer before repeat checks. */
+export function evidenceWeightOf(
+	event: MasteryEvent,
+	band: ConfidenceBand | undefined,
+	assistance: MasteryAssistance,
+	entityWeight = 1,
+): { familiarWeight: number; independentWeight: number } {
+	if (band === "guess" || assistance === "heavy" || event.dontKnow) {
+		return { familiarWeight: 0, independentWeight: 0 };
+	}
+
+	const rung = event.rung;
+	let base: number;
+	if (event.format === "tf") {
+		base = 0.35;
+	} else if (event.format === "mcq") {
+		if (rung !== undefined && rung <= 2) base = 0.5;
+		else if (event.reasoning) base = (rung ?? 3) >= 4 ? 1.15 : 0.95;
+		else base = (rung ?? 3) >= 4 ? 0.8 : 0.65;
+	} else if (event.format === "open") {
+		if (event.source === "practice") {
+			base = event.practiceMode === "recall" ? 0.75 : (rung ?? 3) >= 4 ? 1.4 : 1.25;
+		} else if (rung !== undefined && rung <= 2) {
+			base = 0.75;
+		} else if ((rung ?? 3) >= 5) {
+			base = 1.6;
+		} else if ((rung ?? 3) === 4) {
+			base = 1.4;
+		} else {
+			base = 1.2;
+		}
+	} else {
+		// Legacy events written before `format` existed.
+		if (event.source === "practice") base = event.practiceMode === "recall" ? 0.75 : 1.25;
+		else if ((rung ?? 0) >= 4) base = 1.25;
+		else if ((rung ?? 0) === 3) base = 0.95;
+		else base = 0.55;
+	}
+
+	// Practice has no confidence control by design (docs/evidence.md), so absent
+	// confidence on practice should not be penalized like an uncalibrated bank answer.
+	const confMult =
+		band === "unsure"
+			? 0.55
+			: band === "certain" || (band === undefined && event.source === "practice")
+				? 1.0
+				: 0.85;
+	const weighted = base * confMult * entityWeight;
+
+	if (assistance === "light") {
+		return { familiarWeight: round2(weighted * 0.55), independentWeight: 0 };
+	}
+	if (event.givenAway) {
+		return { familiarWeight: round2(weighted * 0.55), independentWeight: 0 };
+	}
+	return { familiarWeight: round2(weighted), independentWeight: round2(weighted) };
+}
+
+function round2(n: number): number {
+	return Math.round(n * 100) / 100;
 }
 
 function later(a: string | null, b: string): string {
 	return a && a > b ? a : b;
+}
+
+function hasRecentNonCarelessMiss(recentGraded: readonly MasteryEntityState["recentGraded"][number][]): boolean {
+	// Look at the immediately preceding graded event (when current event is correct,
+	// requiring the previous graded event not to be a non-careless miss guarantees
+	// at least 2 consecutive non-miss graded events).
+	const last = recentGraded.at(-1);
+	if (!last) return false;
+	return last.outcome === "incorrect" && last.missClass !== "careless";
+}
+
+function isPlanEntity(key: string): boolean {
+	return key.startsWith("plan:");
+}
+
+function satisfiesPlanChallenge(event: MasteryEvent): boolean {
+	if (event.format === "tf") return false;
+	if ((event.intent === "challenge" || event.intent === "exam") && (event.rung === undefined || event.rung >= 3)) {
+		return true;
+	}
+	if ((event.rung ?? 0) >= 4) return true;
+	return false;
+}
+
+function isReasonedOrOpenTransfer(event: MasteryEvent): boolean {
+	if (event.format === "tf") return false;
+	if (event.source === "practice") return event.practiceMode !== "recall";
+	if ((event.rung ?? 0) < 3) return false;
+	return event.format === "open" || event.reasoning === true;
+}
+
+function isStrongMasteredEvidence(event: MasteryEvent): boolean {
+	if (event.format === "tf") return false;
+	if (event.source === "practice") return event.practiceMode !== "recall";
+	return (event.rung ?? 0) >= 3;
+}
+
+function isDayStrongMasteredEvidence(event: MasteryEvent, proficientAt: string): boolean {
+	const elapsed = Date.parse(event.at) - Date.parse(proficientAt);
+	if (!Number.isFinite(elapsed) || elapsed < MASTERY_SPACING_MIN_HOURS * HOUR_MS) return false;
+	if (event.format === "tf") return false;
+	return (
+		event.format === "open" ||
+		event.source === "practice" ||
+		event.intent === "exam" ||
+		event.intent === "challenge" ||
+		(event.rung ?? 0) >= 4
+	);
+}
+
+/**
+ * Compute transparent progress toward the next stage for any entity state at `nowMs`.
+ * Single source of truth for views, UI, challenge readiness, and `<learner_mastery>`.
+ */
+export function computeNextGate(
+	state: MasteryEntityState,
+	nowMs: number,
+	dayKeyOf: (ms: number) => string = defaultDayKeyOf(),
+): MasteryNextGate {
+	const nowIso = new Date(nowMs).toISOString();
+	if (state.stage === "mastered") {
+		return { nextStage: null, progress: 1, readyToMaster: false, requirements: [] };
+	}
+
+	if (state.stage === "not_started" || state.stage === "attempted") {
+		const target = FAMILIAR_THRESHOLD;
+		const current = round2(Math.min(target, state.familiarEvidence));
+		const progress = target > 0 ? Math.min(0.99, Math.max(0, state.familiarEvidence / target)) : 0;
+		return {
+			nextStage: "familiar",
+			progress: round2(progress),
+			readyToMaster: false,
+			requirements: [
+				{
+					code: "valid-evidence",
+					done: state.familiarEvidence >= target,
+					current,
+					target,
+				},
+			],
+		};
+	}
+
+	if (state.stage === "familiar") {
+		const needsPlanChallenge = isPlanEntity(state.key);
+		const cleanRecent = !hasRecentNonCarelessMiss(state.recentGraded);
+		const reqs: MasteryGateRequirement[] = [
+			{
+				code: "evidence-points",
+				done: state.proficientCredit >= PROFICIENT_CREDIT_TARGET,
+				current: round2(Math.min(PROFICIENT_CREDIT_TARGET, state.proficientCredit)),
+				target: PROFICIENT_CREDIT_TARGET,
+			},
+			{
+				code: "distinct-items",
+				done: state.proficientDistinctItems.length >= PROFICIENT_DISTINCT_TARGET,
+				current: Math.min(PROFICIENT_DISTINCT_TARGET, state.proficientDistinctItems.length),
+				target: PROFICIENT_DISTINCT_TARGET,
+			},
+			{
+				code: "transfer-proof",
+				done: state.hasTransferProof,
+			},
+		];
+		if (needsPlanChallenge) {
+			reqs.push({ code: "plan-challenge", done: state.challengePassed });
+		}
+		if (!cleanRecent) {
+			reqs.push({ code: "clean-recent", done: false });
+		}
+		if (state.openGaps.length > 0) {
+			reqs.push({ code: "close-gaps", done: false, current: 0, target: state.openGaps.length });
+		}
+		const ratioSum = reqs.reduce((acc, req) => {
+			if (req.done) return acc + 1;
+			if (typeof req.current === "number" && typeof req.target === "number" && req.target > 0) {
+				return acc + Math.max(0, Math.min(0.95, req.current / req.target));
+			}
+			return acc;
+		}, 0);
+		return {
+			nextStage: "proficient",
+			progress: round2(Math.min(0.99, ratioSum / reqs.length)),
+			readyToMaster: false,
+			requirements: reqs,
+		};
+	}
+
+	// stage === "proficient"
+	const spacedNow = state.proficientAt !== null && isMasterySpaced(state.proficientAt, nowIso, dayKeyOf);
+	const readyToMaster = state.openGaps.length === 0 && spacedNow;
+	const spacingSatisfied = state.masteredSpacedDays.length >= 2 || state.masteredHasDayStrong;
+	const reqs: MasteryGateRequirement[] = [];
+	if (!spacedNow) {
+		reqs.push({ code: "wait-spacing", done: false });
+	}
+	reqs.push(
+		{
+			code: "mixed-spaced-count",
+			done: state.masteredSpacedItems.length >= MASTERED_SPACED_ITEMS_TARGET,
+			current: Math.min(MASTERED_SPACED_ITEMS_TARGET, state.masteredSpacedItems.length),
+			target: MASTERED_SPACED_ITEMS_TARGET,
+		},
+		{
+			code: "mixed-spaced-strong",
+			done: state.masteredHasStrong,
+		},
+		{
+			code: "mixed-spaced-spacing",
+			done: spacingSatisfied,
+		},
+	);
+	if (state.openGaps.length > 0) {
+		reqs.push({ code: "close-gaps", done: false, current: 0, target: state.openGaps.length });
+	}
+	const ratioSum = reqs.reduce((acc, req) => {
+		if (req.done) return acc + 1;
+		if (typeof req.current === "number" && typeof req.target === "number" && req.target > 0) {
+			return acc + Math.max(0, Math.min(0.95, req.current / req.target));
+		}
+		return acc;
+	}, 0);
+	return {
+		nextStage: "mastered",
+		progress: round2(Math.min(0.99, ratioSum / reqs.length)),
+		readyToMaster,
+		requirements: reqs,
+	};
 }
 
 export interface AppliedMasteryEvent {
@@ -145,7 +441,9 @@ export function applyMasteryEvent(
 	options: MasteryEngineOptions = {},
 ): AppliedMasteryEvent {
 	const dayKeyOf = options.dayKeyOf ?? defaultDayKeyOf();
+	const entityWeight = options.entityWeight ?? 1;
 	const spaced = (from: string | null) => (from ? isSpaced(from, event.at, dayKeyOf) : false);
+	const masterySpaced = (from: string | null) => (from ? isMasterySpaced(from, event.at, dayKeyOf) : false);
 	const s = cloneState(previous);
 	const from = s.stage;
 	let stage: MasteryStage = from;
@@ -162,6 +460,16 @@ export function applyMasteryEvent(
 	const graded = event.outcome !== "ungraded";
 	const band = confidenceBandOfEvent(event);
 	const assistance = assistanceOf(event);
+	const itemKey = itemKeyOf(event);
+
+	// Detect verbatim repeat of the same bank question within 14 days.
+	const prevHitIso = event.ref?.questionId ? s.recentItemHits[itemKey] : undefined;
+	const isRecentRepeat = Boolean(
+		prevHitIso &&
+			Number.isFinite(Date.parse(prevHitIso)) &&
+			Number.isFinite(Date.parse(event.at)) &&
+			Date.parse(event.at) - Date.parse(prevHitIso) < REPEAT_QUESTION_WINDOW_DAYS * DAY_MS,
+	);
 
 	const demote = (levels: number, why: MasteryTransitionReason) => {
 		const target = stageAt(Math.max(stageRank("attempted"), stageRank(stage) - levels));
@@ -179,6 +487,12 @@ export function applyMasteryEvent(
 	const missCounted = () => {
 		s.halfLifeDays = HALF_LIFE_AFTER_MISS_DAYS;
 		s.freshnessAnchorAt = event.at;
+	};
+	const resetMasteredProgress = () => {
+		s.masteredSpacedItems = [];
+		s.masteredSpacedDays = [];
+		s.masteredHasStrong = false;
+		s.masteredHasDayStrong = false;
 	};
 
 	// A spaced re-test of something already proficient or mastered.
@@ -212,7 +526,10 @@ export function applyMasteryEvent(
 		// start an entity at familiar, but never proves application.
 		if (event.outcome === "correct") {
 			s.counts.correct += 1;
-			if (stage === "not_started") promote("familiar", "flashcard");
+			if (stage === "not_started") {
+				s.familiarEvidence = Math.max(s.familiarEvidence, FAMILIAR_THRESHOLD);
+				promote("familiar", "flashcard");
+			}
 			if (stageRank(stage) >= stageRank("familiar")) {
 				s.halfLifeDays = Math.max(s.halfLifeDays ?? 0, baseHalfLifeOf(stage) ?? 0);
 				s.freshnessAnchorAt = later(s.freshnessAnchorAt, event.at);
@@ -230,31 +547,121 @@ export function applyMasteryEvent(
 	} else if (event.outcome === "correct") {
 		const independent = assistance === "none" && !event.givenAway && !event.dontKnow;
 		const guess = band === "guess";
-		const strong = independent && isTransfer(event) && !guess;
+		const unsure = band === "unsure";
+		const calibrated = independent && !guess && !unsure;
+		const strongTransfer = calibrated && isTransfer(event);
+		const { familiarWeight, independentWeight } = isRecentRepeat
+			? { familiarWeight: 0, independentWeight: 0 }
+			: evidenceWeightOf(event, band, assistance, entityWeight);
+
 		s.counts.correct += 1;
 		if (independent) s.counts.independent += 1;
 		else if (assistance !== "none") s.counts.assisted += 1;
 		if (guess) {
 			s.counts.luckyGuesses += 1;
 			s.luckyGuessAt = event.at;
-		} else if (strong) {
+		} else if (strongTransfer && !isRecentRepeat) {
 			s.luckyGuessAt = null;
 		}
-		if (independent && !guess && typeof event.rung === "number") s.highestRung = Math.max(s.highestRung ?? 0, event.rung);
-		const capped: MasteryTransitionReason = guess ? "guess-capped" : assistance === "light" ? "assisted" : "correct";
+		if (calibrated && !isRecentRepeat && typeof event.rung === "number") {
+			s.highestRung = Math.max(s.highestRung ?? 0, event.rung);
+		}
+
+		// Recovery streak for clearing overconfidentMissAt after 2 calibrated hits.
+		if (calibrated && !isRecentRepeat) {
+			s.confidentRecoveryStreak += 1;
+			if (s.overconfidentMissAt !== null && s.confidentRecoveryStreak >= OVERCONFIDENT_RECOVERY_STREAK) {
+				s.overconfidentMissAt = null;
+			}
+		}
+
+		// Accumulate evidence when not a verbatim recent repeat.
+		if (!isRecentRepeat) {
+			if (familiarWeight > 0) s.familiarEvidence = round2(s.familiarEvidence + familiarWeight);
+			if (independentWeight > 0 && !guess) {
+				s.proficientCredit = round2(s.proficientCredit + independentWeight);
+				if (!s.proficientDistinctItems.includes(itemKey)) {
+					s.proficientDistinctItems.push(itemKey);
+				}
+				if (strongTransfer) s.hasTransferProof = true;
+				if (calibrated && isReasonedOrOpenTransfer(event)) {
+					s.reasonedTransferCount += 1;
+				}
+				if (calibrated && (satisfiesPlanChallenge(event) || s.reasonedTransferCount >= 2)) {
+					s.challengePassed = true;
+				}
+			}
+		}
+
+		// Track last hit of this item (after checking isRecentRepeat).
+		if (event.ref?.questionId && !guess && assistance !== "heavy") {
+			s.recentItemHits[itemKey] = event.at;
+		}
+
+		const capped: MasteryTransitionReason = guess
+			? "guess-capped"
+			: assistance === "light"
+				? "assisted"
+				: "correct";
+
+		const cleanRecent = !hasRecentNonCarelessMiss(previous.recentGraded);
+		const planGateOk = !isPlanEntity(s.key) || s.challengePassed;
+		const meetsProficientGate =
+			!isRecentRepeat &&
+			s.proficientCredit >= PROFICIENT_CREDIT_TARGET &&
+			s.proficientDistinctItems.length >= PROFICIENT_DISTINCT_TARGET &&
+			s.hasTransferProof &&
+			planGateOk &&
+			cleanRecent &&
+			s.openGaps.length === 0;
 
 		if (assistance === "heavy") {
 			if (stage === "not_started") promote("attempted", "heavy-help");
 			else if (event.mixedContext && stageRank(stage) >= stageRank("proficient")) demote(1, "heavy-help-retest");
+		} else if (guess) {
+			// A lucky guess only logs contact at attempted — never familiar or higher.
+			if (stage === "not_started") promote("attempted", "guess-capped");
+		} else if (isRecentRepeat) {
+			// Verbatim repeat within 14d: gentle freshness nudge only, never promotes.
+			if (stageRank(stage) >= stageRank("familiar") && s.freshnessAnchorAt && s.halfLifeDays) {
+				const nudged = applyImplicitRefresh({ ...s, stage: "proficient" }, event.at);
+				if (nudged) s.freshnessAnchorAt = nudged.freshnessAnchorAt;
+			}
 		} else if (stage === "not_started") {
-			if (strong && s.openGaps.length === 0) promote("proficient", "independent-transfer");
-			else promote("familiar", capped);
+			// Never jump straight from not_started to proficient in a single answer.
+			if (s.familiarEvidence >= FAMILIAR_THRESHOLD) promote("familiar", capped);
+			else promote("attempted", capped);
 		} else if (stage === "attempted") {
-			promote("familiar", capped);
+			if (s.familiarEvidence >= FAMILIAR_THRESHOLD) promote("familiar", capped);
 		} else if (stage === "familiar") {
-			if (strong && s.openGaps.length === 0) promote("proficient", "independent-transfer");
+			if (meetsProficientGate) promote("proficient", "independent-transfer");
 		} else if (stage === "proficient") {
-			if (strong && event.mixedContext && spaced(s.proficientAt)) promote("mastered", "spaced-mixed");
+			if (
+				calibrated &&
+				event.mixedContext &&
+				s.openGaps.length === 0 &&
+				masterySpaced(s.proficientAt)
+			) {
+				if (!s.masteredSpacedItems.includes(itemKey)) {
+					s.masteredSpacedItems.push(itemKey);
+				}
+				const dayKey = dayKeyOf(Date.parse(event.at));
+				if (!s.masteredSpacedDays.includes(dayKey)) {
+					s.masteredSpacedDays.push(dayKey);
+				}
+				if (isStrongMasteredEvidence(event)) s.masteredHasStrong = true;
+				if (s.proficientAt && isDayStrongMasteredEvidence(event, s.proficientAt)) {
+					s.masteredHasDayStrong = true;
+				}
+				const spacingSatisfied = s.masteredSpacedDays.length >= 2 || s.masteredHasDayStrong;
+				if (
+					s.masteredSpacedItems.length >= MASTERED_SPACED_ITEMS_TARGET &&
+					s.masteredHasStrong &&
+					spacingSatisfied
+				) {
+					promote("mastered", "spaced-mixed");
+				}
+			}
 		}
 
 		if (stageRank(stage) > stageRank(from)) {
@@ -265,25 +672,45 @@ export function applyMasteryEvent(
 			}
 		} else if (stageRank(stage) < stageRank(from)) {
 			missCounted();
-		} else if (strong && stageRank(stage) >= stageRank("familiar")) {
-			if (stageRank(stage) >= stageRank("proficient") && s.halfLifeDays && spaced(s.freshnessAnchorAt)) {
-				s.halfLifeDays = Math.min(HALF_LIFE_MAX_DAYS, s.halfLifeDays * HALF_LIFE_GROWTH);
+		} else if (!isRecentRepeat && strongTransfer && stageRank(stage) >= stageRank("familiar")) {
+			if (stageRank(stage) >= stageRank("proficient") && s.halfLifeDays && s.freshnessAnchorAt && spaced(s.freshnessAnchorAt)) {
+				const elapsedDays = Math.max(0, (Date.parse(event.at) - Date.parse(s.freshnessAnchorAt)) / DAY_MS);
+				const nextHalfLife = growHalfLifeDays(s.halfLifeDays, elapsedDays, {
+					regressionCount: s.regressionCount,
+					conceptualMissCount: s.conceptualMissCount,
+				});
+				if (nextHalfLife > s.halfLifeDays) {
+					s.halfLifeDays = nextHalfLife;
+				}
 				reaffirmed = true;
 				reason = "reaffirmed";
 			}
 			s.freshnessAnchorAt = later(s.freshnessAnchorAt, event.at);
 		}
 		refreshesPrerequisites =
-			independent && !guess && ((event.rung ?? 0) >= IMPLICIT_REFRESH_MIN_RUNG || stageRank(stage) >= stageRank("proficient"));
+			!isRecentRepeat &&
+			calibrated &&
+			((event.rung ?? 0) >= IMPLICIT_REFRESH_MIN_RUNG || stageRank(stage) >= stageRank("proficient"));
 		s.consecutiveCareless = 0;
 		s.consecutiveMisses = 0;
 	} else if (event.outcome === "partial") {
 		s.counts.partial += 1;
-		if (stage === "not_started" || stage === "attempted") promote("familiar", "partial");
-		else if (stage === "mastered" && event.mixedContext) demote(1, "partial");
+		if (!isRecentRepeat) {
+			s.familiarEvidence = round2(s.familiarEvidence + 0.3 * entityWeight);
+		}
+		if (stage === "not_started") {
+			promote("attempted", "partial");
+		} else if (stage === "attempted") {
+			if (s.familiarEvidence >= FAMILIAR_THRESHOLD) promote("familiar", "partial");
+		} else if (stage === "mastered" && event.mixedContext) {
+			demote(1, "partial");
+		}
 		if (stageRank(stage) > stageRank(from)) {
-			s.halfLifeDays = Math.max(baseHalfLifeOf(stage) ?? 0, s.halfLifeDays ?? 0);
-			s.freshnessAnchorAt = event.at;
+			const base = baseHalfLifeOf(stage);
+			if (base !== null) {
+				s.halfLifeDays = Math.max(base, s.halfLifeDays ?? 0);
+				s.freshnessAnchorAt = event.at;
+			}
 		} else if (stageRank(stage) < stageRank(from)) {
 			missCounted();
 		}
@@ -292,6 +719,7 @@ export function applyMasteryEvent(
 	} else {
 		// incorrect
 		s.counts.incorrect += 1;
+		s.confidentRecoveryStreak = 0;
 		if (event.dontKnow) s.counts.dontKnow += 1;
 		if (event.missClass) s.missClasses[event.missClass] = (s.missClasses[event.missClass] ?? 0) + 1;
 		overconfident = band === "certain";
@@ -302,6 +730,7 @@ export function applyMasteryEvent(
 		s.consecutiveCareless = event.missClass === "careless" ? s.consecutiveCareless + 1 : 0;
 		s.consecutiveMisses += 1;
 		const conceptual = event.missClass === "cue" || event.missClass === "structural";
+		if (conceptual) s.conceptualMissCount += 1;
 		const carelessSlip = event.missClass === "careless" && s.consecutiveCareless < 2;
 		const why: MasteryTransitionReason = event.dontKnow
 			? "dont-know"
@@ -315,13 +744,20 @@ export function applyMasteryEvent(
 							? "repeated-miss"
 							: "miss";
 
+		if (!carelessSlip) {
+			s.familiarEvidence = round2(Math.min(s.familiarEvidence, 0.35));
+			s.proficientCredit = round2(Math.max(0, s.proficientCredit - 0.8));
+		}
+
 		if (stage === "not_started") {
 			promote("attempted", why);
 		} else if (stage === "attempted") {
-			// Stays: it is already the floor.
+			s.familiarEvidence = 0;
 		} else if (stage === "familiar") {
 			if (!carelessSlip) {
-				if (event.dontKnow || event.missClass === "structural" || overconfident || s.consecutiveMisses >= 2) demote(1, why);
+				if (event.dontKnow || event.missClass === "structural" || overconfident || s.consecutiveMisses >= 2) {
+					demote(1, why);
+				}
 				missCounted();
 			}
 		} else {
@@ -348,9 +784,24 @@ export function applyMasteryEvent(
 		s.stageSince = event.at;
 		// The spacing reference for mastered: reaching proficient, from below
 		// or by a regression (a recovery must be spaced from the miss).
-		if (stage === "proficient") s.proficientAt = event.at;
+		if (stage === "proficient") {
+			s.proficientAt = event.at;
+			resetMasteredProgress();
+		}
 		if (stageRank(stage) > stageRank(s.peakStage)) s.peakStage = stage;
-		if (stageRank(stage) < stageRank(from)) s.regressedAt = event.at;
+		if (stageRank(stage) < stageRank(from)) {
+			s.regressedAt = event.at;
+			s.regressionCount += 1;
+			resetMasteredProgress();
+			if (stageRank(stage) < stageRank("proficient")) {
+				s.proficientCredit = round2(Math.min(s.proficientCredit * 0.5, 1.0));
+				s.proficientDistinctItems = [];
+				if (stage === "attempted") s.familiarEvidence = 0;
+			}
+		} else if (stageRank(stage) >= stageRank(s.peakStage)) {
+			// Recovered back to or past previous peak: clear active regression flag.
+			s.regressedAt = null;
+		}
 	}
 	if (graded) {
 		s.lastGradedAt = later(s.lastGradedAt, event.at);
@@ -406,8 +857,13 @@ export function replayMastery(events: readonly MasteryEvent[], options: MasteryE
 	const retests: MasteryRetest[] = [];
 	const engineOptions: MasteryEngineOptions = { ...options, dayKeyOf: options.dayKeyOf ?? defaultDayKeyOf() };
 	for (const event of [...events].sort(compareMasteryEvents)) {
-		for (const key of event.entityKeys) {
-			const applied = applyMasteryEvent(states.get(key) ?? emptyMasteryState(key), event, engineOptions);
+		const totalEntities = event.entityKeys.length;
+		for (const [index, key] of event.entityKeys.entries()) {
+			const entityWeight = entityWeightFor(index, totalEntities);
+			const applied = applyMasteryEvent(states.get(key) ?? emptyMasteryState(key), event, {
+				...engineOptions,
+				entityWeight,
+			});
 			states.set(key, applied.state);
 			if (applied.transition) transitions.push(applied.transition);
 			if (applied.retest) retests.push(applied.retest);

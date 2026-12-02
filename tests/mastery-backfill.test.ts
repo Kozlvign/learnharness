@@ -130,6 +130,7 @@ describe("mastery fold: teach checks", () => {
 			entityKeys: ["plan:chat_t:limits"],
 			outcome: "correct",
 			mixedContext: true,
+			format: "mcq",
 			rung: 3,
 			hintsRevealed: 1,
 			hintsTotal: 2,

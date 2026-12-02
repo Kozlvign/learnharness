@@ -66,6 +66,7 @@ function cardFromDraft(draft: QuestionRunDraft): CardState {
 		...(draft.confidence ? { confidence: draft.confidence } : {}),
 		hintsRevealed: draft.hintsRevealed,
 		glossaryReveals: draft.glossaryReveals,
+		...(draft.topicRevealed ? { topicRevealed: true } : {}),
 		eliminated: draft.eliminated ?? [],
 	};
 }
@@ -212,7 +213,7 @@ export function QuestionRunner({
 	const patchCard = useCallback((patch: Partial<CardState>) => {
 		if (!question) return;
 		const questionId = question.id;
-		if ("optionId" in patch || "tf" in patch || "text" in patch || "dontKnow" in patch || "confidence" in patch) dirty.current.add(questionId);
+		if ("optionId" in patch || "tf" in patch || "text" in patch || "dontKnow" in patch || "confidence" in patch || "topicRevealed" in patch) dirty.current.add(questionId);
 		setError(null);
 		setCards((prev) => ({ ...prev, [questionId]: { ...(prev[questionId] ?? emptyCardState()), ...patch } }));
 	}, [question]);
@@ -227,6 +228,7 @@ export function QuestionRunner({
 			...(card.confidence && answer.kind !== "dontKnow" ? { confidence: card.confidence } : {}),
 			hintsRevealed: card.hintsRevealed,
 			glossaryReveals: card.glossaryReveals,
+			...(card.topicRevealed ? { topicRevealed: true } : {}),
 			elapsedMs: Math.round(elapsed.current[target.id] ?? 0),
 			...(card.eliminated.length > 0 ? { eliminated: card.eliminated } : {}),
 		};
@@ -397,6 +399,7 @@ export function QuestionRunner({
 				...(card.confidence ? { confidence: card.confidence } : {}),
 				hintsRevealed: card.hintsRevealed,
 				glossaryReveals: card.glossaryReveals,
+				...(card.topicRevealed ? { topicRevealed: true } : {}),
 				elapsedMs: Math.round(elapsed.current[question.id] ?? 0),
 			});
 			if (result.attempt) {
@@ -631,6 +634,7 @@ export function QuestionRunner({
 									onChange={patchCard}
 									{...(attempt ? { attempt } : {})}
 									examPending={examPending}
+									blindContext={run.mixedContext}
 									requireConfidence={requireConfidence}
 									glossary={glossarySurface}
 									{...(view.topicPaths[question.id] ? { topicPath: view.topicPaths[question.id] } : {})}

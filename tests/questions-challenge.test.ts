@@ -17,6 +17,7 @@ import {
 	CHALLENGE_REPEAT_AFTER_MS,
 	interleaveByTopic,
 	primaryKeyOf,
+	questionMixedContext,
 	runMixedContext,
 	sampleExam,
 	seededShuffle,
@@ -249,5 +250,40 @@ describe("run report", () => {
 		assert.equal(report.meanElapsedMs, 2000);
 		assert.deepEqual(report.byTopic.map((topic) => [topic.key, topic.answered, topic.correct]), [["topic:a", 2, 1], ["topic:b", 1, 0]]);
 		assert.deepEqual(report.transitions.map((item) => [item.entityKey, item.title, item.from, item.to, item.questionId]), [["topic:a", "TOPIC:A", "attempted", "familiar", "q1"]]);
+	});
+
+	it("questionMixedContext rejects blocked consecutive drill items and revealed topics", () => {
+		const blocked = [
+			question("q1", { topicId: "a" }),
+			question("q2", { topicId: "a" }),
+			question("q3", { topicId: "b" }),
+			question("q4", { topicId: "c" }),
+		];
+		assert.equal(runMixedContext(blocked.slice(0, 3), "drill"), false, "drill needs >= 3 topics");
+		assert.equal(runMixedContext(blocked, "drill"), true);
+		const drillRun = { mode: "drill" as const, mixedContext: true };
+		assert.equal(questionMixedContext(drillRun, blocked, "q2", false), false, "same topic as previous question in drill");
+		assert.equal(questionMixedContext(drillRun, blocked, "q3", false), true, "topic switched from previous question");
+		assert.equal(questionMixedContext(drillRun, blocked, "q3", true), false, "topic revealed disables mixed context");
+		const examRun = { mode: "exam" as const, mixedContext: true };
+		assert.equal(questionMixedContext(examRun, blocked, "q2", false), true);
+		assert.equal(questionMixedContext(examRun, blocked, "q2", true), false);
+	});
+
+	it("mastery challenge skips questions answered right within the 14-day repeat window", () => {
+		const q1 = question("q_recent_ok", { topicId: "a" });
+		const q2 = question("q_recent_miss", { topicId: "b" });
+		const states = new Map<string, MasteryEntityState>([
+			["topic:a", { ...emptyMasteryState("topic:a"), stage: "familiar", lastGradedAt: iso(-48) }],
+			["topic:b", { ...emptyMasteryState("topic:b"), stage: "familiar", lastGradedAt: iso(-48) }],
+		]);
+		const stats = questionStatsOf([
+			attempt("q_recent_ok", -72, "correct"),
+			attempt("q_recent_miss", -72, "incorrect"),
+		]);
+		const res = buildMasteryChallenge({ questions: [q1, q2], stats, states, nowMs: T0, dayKeyOf });
+		// q_recent_ok was credited 3 days ago (< 14 days), so skipped; q_recent_miss was missed (> 24h ago), so eligible!
+		assert.deepEqual(res.picks.map((p) => p.questionId), ["q_recent_miss"]);
+		assert.ok(res.gaps.some((g) => g.entityKey === "topic:a" && g.reason === "no-unseen-questions"));
 	});
 });
