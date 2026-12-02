@@ -5,7 +5,7 @@
  *
  * Mounted once inside AppShell. Owns:
  *   - server-backed timer state + live 1s/15s ticking
- *   - automatic route context detection (chat / flashcards / general)
+ *   - automatic route context detection (chat / flashcards / question bank / general)
  *   - automatic start on session interaction (when enabled)
  *   - desktop focus guard (window blur + OS idle + lock/suspend)
  *   - strictly silent OS notifications (plus opt-in gentle low tone)
@@ -268,6 +268,17 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 				pluginId: "flashcards",
 			};
 		}
+		// Fork: question bank (docs/questions-and-mastery.md).
+		if (pathname === "/questions" || pathname.startsWith("/questions/")) {
+			return {
+				kind: "questions",
+				chatId: null,
+				chatTitle: "Question bank",
+				folderId: null,
+				folderName: null,
+				pluginId: null,
+			};
+		}
 		return { ...GENERAL_STUDY_CONTEXT };
 	}, [activeChatId, pathname, resolveChatContext]);
 
@@ -369,6 +380,20 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 		window.addEventListener("lh:turn-state", onTurnState);
 		return () => window.removeEventListener("lh:turn-state", onTurnState);
 	}, [maybeAutoStart]);
+
+	// Fork: answering in the question bank is study too
+	// (docs/questions-and-mastery.md): `lh:study-activity` starts the timer
+	// in the page's context, like a tutor turn does in a session.
+	useEffect(() => {
+		const onActivity = () => {
+			lastActivityAtRef.current = Date.now();
+			if (!settingsRef.current.autoStartOnInteraction) return;
+			if (timerRef.current.status !== "idle") return;
+			void runAction({ action: "start", source: "auto", context: routeContextRef.current }).catch(() => undefined);
+		};
+		window.addEventListener("lh:study-activity", onActivity);
+		return () => window.removeEventListener("lh:study-activity", onActivity);
+	}, [runAction]);
 
 	// ── Focus, power, and in-app activity listeners ──────────────────────────
 	useEffect(() => {

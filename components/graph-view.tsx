@@ -91,6 +91,8 @@ import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 // Fork: practice evidence (docs/evidence.md).
 import { PropositionEvidence } from "@/components/proposition-evidence";
+// Fork: mastery badge & question bank action (docs/questions-and-mastery.md — M5).
+import { PropositionMasteryBadge } from "@/components/mastery/proposition-mastery-badge";
 // Fork: study sheets (docs/study-sheets.md).
 import { kbdEventForAction, type StudySheetsOverview } from "@/src/core";
 import { StudySheetPanel } from "@/components/study-sheets/study-sheet-panel";
@@ -1914,6 +1916,8 @@ export function GraphView({
 					)}
 					{/* Fork: practice evidence (docs/evidence.md). */}
 					<PropositionEvidence nodeId={selected.node.id} />
+					{/* Fork: mastery stage & question bank link (docs/questions-and-mastery.md — M5). */}
+					<PropositionMasteryBadge nodeId={selected.node.id} nodeName={selected.node.name} />
 					{/* Fork: study sheets (docs/study-sheets.md). */}
 					{studySheetSlot && (
 						<div className="mt-3 flex justify-end">

@@ -33,6 +33,8 @@ import { createShowImageTool } from "./tools/show-image.ts";
 import { workedExampleTool } from "./tools/worked-example.ts";
 import { healToolRecord } from "./tools/heal.ts";
 import { sessionTitleTools } from "./tools/session-title.ts";
+// Fork: silent verdict tool for free-response teach checks (docs/questions-and-mastery.md — M5).
+import { checkVerdictTools } from "./tools/check-verdict.ts";
 import type { GraphStore } from "../core/ports.ts";
 
 export { jobTools };
@@ -546,5 +548,7 @@ export function createTeacherTools(
 		// Fork (docs/session-titles.md): always on, outside the toggles —
 		// plan_init refuses until the session is named.
 		...sessionTitleTools(ctx),
+		// Fork (docs/questions-and-mastery.md — M5): silent verdict recorder for free-response explain checks.
+		...checkVerdictTools(ctx),
 	});
 }

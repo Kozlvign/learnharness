@@ -113,3 +113,45 @@ export {
 } from "./glossary/http.ts";
 // Fork: multi-plan Atlas (docs/atlas.md).
 export { patchChatAtlas, type AtlasPatchResult } from "./atlas.ts";
+// Fork: mastery ledger (docs/questions-and-mastery.md).
+export {
+	masteryBackfillResponse,
+	masteryEntityResponse,
+	masteryOverviewResponse,
+	masteryResetResponse,
+	masterySettingsResponse,
+	masteryTimelineResponse,
+} from "./mastery/http.ts";
+// Fork: question bank (docs/questions-and-mastery.md).
+export {
+	questionsAiGradeResponse,
+	questionsAnswerResponse,
+	questionsAttemptResponse,
+	questionsCaptureResponse,
+	questionsExtractPreflightResponse,
+	questionsExtractResponse,
+	questionsFinishResponse,
+	questionsGeneratePreflightResponse,
+	questionsGenerateResponse,
+	questionsGenerateSourcesResponse,
+	questionsGradeResponse,
+	questionsItemAnkiResponse,
+	questionsItemPracticeResponse,
+	questionsItemResponse,
+	questionsItemSideChatResponse,
+	questionsJobCancelResponse,
+	questionsJobResponse,
+	questionsJobRetryResponse,
+	questionsJobsResponse,
+	questionsLinksResponse,
+	questionsNotebookResponse,
+	questionsNotebooksResponse,
+	questionsQueryResponse,
+	questionsRootResponse,
+	questionsRunResponse,
+	questionsRunsResponse,
+	questionsSettingsResponse,
+	questionsSourcesResponse,
+	questionsTopicResponse,
+	questionsTopicsResponse,
+} from "./questions/http.ts";

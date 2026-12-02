@@ -23,6 +23,7 @@ import { makeQuestionNudge, questionNudgeApplies } from "./question-nudge.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { ANKI_CARD_TOOL } from "../core/anki/contract.ts";
 import { GLOSSARY_TOOL } from "../core/glossary/contract.ts";
+import { CHECK_VERDICT_TOOL } from "../core/mastery/contract.ts";
 import { CREATE_COURSE_TOOL } from "../core/course.ts";
 import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasNodeIndex } from "../core/atlas.ts";
 import { atlasContextNote } from "../core/atlas-context.ts";
@@ -76,6 +77,8 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL,
 	// Fork: living glossary (docs/glossary.md).
 	GLOSSARY_TOOL,
+	// Fork: silent explain verdict recorder (docs/questions-and-mastery.md — M5).
+	CHECK_VERDICT_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -176,6 +179,9 @@ export interface AgentBuildOptions {
 	 *  <chatId>.jsonl via providerEventObserver — the GLM-truncation /
 	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
 	chatId?: string;
+	// Fork (docs/questions-and-mastery.md — M5): compaction-proof `<learner_mastery>`
+	// digest injected into the Teacher and Practice system prompt tails.
+	masteryNote?: string;
 }
 
 /**
@@ -407,20 +413,23 @@ export function createTeacherAgent(
 			if (record?.tree?.nodes.some((node) => node.id === nodeId)) return true;
 			return record?.atlas ? atlasNodeIndex(record.atlas).has(nodeId) : false;
 		}
-		: undefined, undefined, opts.tools === undefined ? teacherSessionNote(ctx) : undefined);
+		: undefined, undefined, opts.tools === undefined ? teacherSessionNote(ctx, opts.masteryNote) : undefined);
 }
 
-/** Fork (docs/reading-flow.md, docs/atlas.md): the teacher's tail notes —
- *  `<teaching_pace>`, compaction-proof `<course_atlas>` (when present), then
- *  the title note (docs/session-titles.md), which stays last. */
-function teacherSessionNote(ctx: TeacherToolContext | undefined): string | undefined {
+/** Fork (docs/reading-flow.md, docs/atlas.md, docs/questions-and-mastery.md):
+ *  the teacher's tail notes — `<teaching_pace>`, compaction-proof `<course_atlas>`
+ *  and `<learner_mastery>` (when present), then the title note (last). */
+function teacherSessionNote(ctx: TeacherToolContext | undefined, masteryNote?: string): string | undefined {
 	const title = sessionNoteOf(ctx);
-	if (!ctx?.chatId || typeof ctx.chatStore?.getChat !== "function") return title;
+	if (!ctx?.chatId || typeof ctx.chatStore?.getChat !== "function") {
+		return [masteryNote, title].filter(Boolean).join("\n\n---\n\n") || undefined;
+	}
 	const record = ctx.chatStore.getChat(ctx.chatId);
 	const atlasNote = record ? atlasContextNote(record) : undefined;
 	return [
 		teachingPaceContextNote(ctx.chatId),
 		...(atlasNote ? [atlasNote] : []),
+		...(masteryNote ? [masteryNote] : []),
 		...(title ? [title] : []),
 	].join("\n\n---\n\n");
 }
@@ -470,7 +479,9 @@ export function createPracticeAgent(ctx: PracticeToolContext, opts: AgentBuildOp
 	// Fork: Anki cards (docs/anki.md) ride on top of either registry.
 	if (opts.tools !== undefined) return baseAgentOptions("practice", opts, withExtraTools(opts.tools, opts));
 	const gate = createPracticeGate(ctx);
-	return baseAgentOptions("practice", opts, withExtraTools(practiceTools(ctx, gate), opts), undefined, { gate, graphNodes: ctx.graphNodes }, sessionNoteOf(ctx));
+	const titleNote = sessionNoteOf(ctx);
+	const practiceTail = [opts.masteryNote, titleNote].filter(Boolean).join("\n\n---\n\n") || undefined;
+	return baseAgentOptions("practice", opts, withExtraTools(practiceTools(ctx, gate), opts), undefined, { gate, graphNodes: ctx.graphNodes }, practiceTail);
 }
 
 // Fork: Anki cards (docs/anki.md).

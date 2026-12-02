@@ -1,0 +1,82 @@
+/**
+ * Grading a bank answer and turning it into mastery evidence (fork feature,
+ * docs/questions-and-mastery.md). Pure and browser-safe: the runner shows
+ * the same verdict the server records.
+ *
+ *  - Multiple choice and true/false grade themselves; a wrong option's
+ *    diagnostic miss class becomes the attempt's.
+ *  - An open answer is graded by the learner against the solution
+ *    (correct, partial or incorrect, with an optional miss class).
+ *  - "I don't know" is a miss.
+ */
+
+import { clipMasteryLabel, type MasteryEventDraft } from "../mastery/contract.ts";
+import type { MissClass } from "../evidence.ts";
+import {
+	questionEntityKeys,
+	type QuestionAnswer,
+	type QuestionAttempt,
+	type QuestionOutcome,
+	type QuestionRecord,
+	type QuestionSelfGrade,
+} from "./contract.ts";
+
+export type GradeResult =
+	| { ok: true; outcome: QuestionOutcome; gradedBy: "auto" | "self"; missClass?: MissClass }
+	| { ok: false; error: string };
+
+/** The verdict on an answer; open answers need the learner's grade. */
+export function gradeAnswer(question: QuestionRecord, answer: QuestionAnswer, selfGrade?: QuestionSelfGrade): GradeResult {
+	if (answer.kind === "dontKnow") return { ok: true, outcome: "incorrect", gradedBy: "auto" };
+	if (answer.kind !== question.kind) return { ok: false, error: "The answer does not match the question's type." };
+	if (answer.kind === "mcq") {
+		const option = question.options?.find((candidate) => candidate.id === answer.optionId);
+		if (!option) return { ok: false, error: "No such option." };
+		if (option.correct) return { ok: true, outcome: "correct", gradedBy: "auto" };
+		return { ok: true, outcome: "incorrect", gradedBy: "auto", ...(option.missClass ? { missClass: option.missClass } : {}) };
+	}
+	if (answer.kind === "tf") {
+		if (!question.tf) return { ok: false, error: "The question has no answer key." };
+		if (answer.value === question.tf.answer) return { ok: true, outcome: "correct", gradedBy: "auto" };
+		return { ok: true, outcome: "incorrect", gradedBy: "auto", ...(question.tf.missClass ? { missClass: question.tf.missClass } : {}) };
+	}
+	if (!selfGrade) return { ok: false, error: "Grade your answer against the solution." };
+	return {
+		ok: true,
+		outcome: selfGrade.outcome,
+		gradedBy: "self",
+		...(selfGrade.missClass && selfGrade.outcome !== "correct" ? { missClass: selfGrade.missClass } : {}),
+	};
+}
+
+/** The right option's id (multiple choice). */
+export function correctOptionId(question: QuestionRecord): string | undefined {
+	return question.options?.find((option) => option.correct)?.id;
+}
+
+/** The ledger evidence for an attempt, or null when the question counts
+ *  for no topic or link. The dedupe key is the attempt's: a regrade
+ *  replaces the evidence. */
+export function masteryDraftOfAttempt(question: QuestionRecord, attempt: QuestionAttempt): MasteryEventDraft | null {
+	const entityKeys = questionEntityKeys(question);
+	if (entityKeys.length === 0) return null;
+	const dontKnow = attempt.answer.kind === "dontKnow";
+	const label = clipMasteryLabel(question.stem);
+	const hintsTotal = question.hints.length;
+	return {
+		dedupeKey: `questions:${attempt.id}`,
+		at: attempt.at,
+		source: "questions",
+		entityKeys,
+		outcome: attempt.outcome,
+		mixedContext: attempt.mixedContext,
+		...(question.rung ? { rung: question.rung } : {}),
+		...(attempt.hintsRevealed > 0 ? { hintsRevealed: attempt.hintsRevealed } : {}),
+		...(hintsTotal > 0 ? { hintsTotal } : {}),
+		...(attempt.confidence && !dontKnow ? { confidenceBand: attempt.confidence } : {}),
+		...(dontKnow ? { dontKnow: true } : {}),
+		...(attempt.missClass ? { missClass: attempt.missClass } : {}),
+		ref: { questionId: question.id, attemptId: attempt.id, runId: attempt.runId },
+		...(label ? { label } : {}),
+	};
+}

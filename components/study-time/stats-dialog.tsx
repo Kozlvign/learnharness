@@ -61,6 +61,7 @@ const KIND_LABELS: Record<StudyKind, string> = {
 	teach: "Teaching",
 	practice: "Practice",
 	flashcards: "Flashcards",
+	questions: "Questions",
 	general: "General",
 };
 
@@ -68,6 +69,7 @@ const KIND_COLORS: Record<StudyKind, string> = {
 	teach: "var(--primary)",
 	practice: "var(--lh-success)",
 	flashcards: "var(--lh-warning)",
+	questions: "#bb9af7",
 	general: "var(--muted-foreground)",
 };
 
@@ -1218,7 +1220,7 @@ export function StudyStatsDialogBody({
 													<p className="mt-1 truncate text-foreground">
 														{block.folderName && <span data-lh-i18n="off">{block.folderName} · </span>}
 														<span data-lh-i18n={block.chatTitle ? "off" : undefined}>
-															{block.chatTitle ?? (block.kind === "flashcards" ? "Flashcards" : "General study")}
+															{block.chatTitle ?? (block.kind === "flashcards" ? "Flashcards" : block.kind === "questions" ? "Question bank" : "General study")}
 														</span>
 													</p>
 													{block.note && (

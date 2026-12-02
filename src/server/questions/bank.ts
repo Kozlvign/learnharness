@@ -1,0 +1,939 @@
+/**
+ * The question bank's operations (fork feature, docs/questions-and-mastery.md):
+ * questions, topics and notebooks; finding questions; runs and answers.
+ *
+ * Every answer becomes ledger evidence at once (while mastery recording is
+ * on) for the question's topic and links, so the mastery stages, the smart
+ * notebooks and the challenges move with each answer. Nothing here calls a
+ * model.
+ */
+
+import type { MasteryEvent, MasteryEventDraft, MasteryEntity } from "../../core/mastery/contract.ts";
+import { parseEntityKey } from "../../core/mastery/contract.ts";
+import { MISS_CLASSES } from "../../core/evidence.ts";
+import { graphMasteryEntity, type MasteryEntityDraft } from "../../core/mastery/backfill.ts";
+import type { MasteryLedgerView } from "../../core/mastery/views.ts";
+import { defaultDayKeyOf } from "../../core/mastery/freshness.ts";
+import {
+	isQuestionId,
+	newQuestionBankId,
+	parseNotebookName,
+	parseQuestionAnswerInput,
+	parseQuestionDraft,
+	parseSelfGrade,
+	parseTopicName,
+	QUESTION_RUN_MAX,
+	QUESTION_RUN_MODES,
+	topicMasteryKey,
+	type BankQuestionDraft,
+	type QuestionAiFeedback,
+	type QuestionAttempt,
+	type QuestionBankSettings,
+	type QuestionNotebook,
+	type QuestionRecord,
+	type QuestionRun,
+	type QuestionRunMode,
+	type QuestionTopic,
+} from "../../core/questions/contract.ts";
+import {
+	filterQuestions,
+	parseQuestionFilter,
+	QUESTION_SORTS,
+	questionCounts,
+	questionStatsOf,
+	smartNotebookCounts,
+	sortQuestions,
+	tagsInUse,
+	topicPath,
+	topicWithDescendants,
+	normalizeSearch,
+	type QuestionCounts,
+	type QuestionFilterContext,
+	type QuestionSort,
+	type QuestionStats,
+	type SmartNotebookId,
+} from "../../core/questions/filter.ts";
+import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
+import { gradeAnswer, masteryDraftOfAttempt } from "../../core/questions/grading.ts";
+import { buildRunReport, runAttempts, type QuestionRunReport } from "../../core/questions/report.ts";
+import {
+	DEFAULT_MASTERY_SOURCES,
+	masterySnapshot,
+	readMasterySettings,
+	recordMasteryEvents,
+	syncMastery,
+	upsertMasteryEntities,
+} from "../mastery/store.ts";
+import { announceQuestions, appendAttempts, mutateBank, readAttempts, readBank, readQuestionBankSettings } from "./store.ts";
+
+export class QuestionBankError extends Error {
+	constructor(message: string, readonly status: number) {
+		super(message);
+	}
+}
+
+/** The ledger and the graph, as the bank reaches them (swappable in tests). */
+export interface QuestionBankDeps {
+	now(): number;
+	masteryEnabled(): boolean;
+	recordMastery(drafts: MasteryEventDraft[]): MasteryEvent[];
+	/** Fold what changed in the sessions, then replay. */
+	masteryView(options?: { sync?: boolean }): MasteryLedgerView;
+	upsertEntities(drafts: MasteryEntityDraft[], retire?: string[]): void;
+	dayKeyOf(): (ms: number) => string;
+	graphNodes(): Array<{ id: string; name: string; statement?: string }>;
+}
+
+export const DEFAULT_QUESTION_BANK_DEPS: QuestionBankDeps = {
+	now: () => Date.now(),
+	masteryEnabled: () => readMasterySettings().enabled,
+	recordMastery: (drafts) => recordMasteryEvents(drafts),
+	masteryView: (options) => {
+		if (options?.sync) {
+			try {
+				syncMastery();
+			} catch (err) {
+				console.error("[questions] the mastery sync failed; using the ledger as it is:", err);
+			}
+		}
+		return masterySnapshot();
+	},
+	upsertEntities: (drafts, retire) => {
+		upsertMasteryEntities(drafts, retire && retire.length > 0 ? { retire, missing: "topic-deleted" } : {});
+	},
+	dayKeyOf: () => defaultDayKeyOf(DEFAULT_MASTERY_SOURCES.dayStartHour()),
+	graphNodes: () => DEFAULT_MASTERY_SOURCES.readGraph().nodes,
+};
+
+function nowIso(deps: QuestionBankDeps): string {
+	return new Date(deps.now()).toISOString();
+}
+
+// ─── topics ─────────────────────────────────────────────────────────────────
+
+function topicEntityDrafts(topics: readonly QuestionTopic[]): MasteryEntityDraft[] {
+	return topics.map((topic) => {
+		const path = topicPath(topics, topic.id);
+		return {
+			key: topicMasteryKey(topic.id),
+			kind: "topic" as const,
+			title: topic.name,
+			...(path.length > 1 ? { detail: path.join(" › ") } : {}),
+			topicId: topic.id,
+		};
+	});
+}
+
+/** Keep the ledger's titles for the bank's topics current. */
+export function syncTopicEntities(deps: QuestionBankDeps, retire: string[] = []): void {
+	try {
+		deps.upsertEntities(topicEntityDrafts(readBank().topics), retire.map(topicMasteryKey));
+	} catch (err) {
+		console.error("[questions] could not update the topics in the mastery ledger:", err);
+	}
+}
+
+function assertTopic(bank: { topics: readonly QuestionTopic[] }, id: string | undefined): void {
+	if (id && !bank.topics.some((topic) => topic.id === id)) throw new QuestionBankError("No such topic.", 400);
+}
+
+export function createTopic(raw: unknown, deps: QuestionBankDeps): QuestionTopic {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const name = parseTopicName(r.name);
+	if (!name.ok) throw new QuestionBankError(name.error, 400);
+	const parentId = typeof r.parentId === "string" && r.parentId ? r.parentId : null;
+	const at = nowIso(deps);
+	const topic = mutateBank((bank) => {
+		assertTopic(bank, parentId ?? undefined);
+		const siblings = bank.topics.filter((other) => other.parentId === parentId);
+		const existing = siblings.find((other) => normalizeSearch(other.name) === normalizeSearch(name.value));
+		if (existing) return existing;
+		const created: QuestionTopic = { id: newQuestionBankId("t"), name: name.value, parentId, createdAt: at, updatedAt: at };
+		bank.topics.push(created);
+		return created;
+	});
+	syncTopicEntities(deps);
+	return topic;
+}
+
+export function updateTopic(id: string, raw: unknown, deps: QuestionBankDeps): QuestionTopic {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const topic = mutateBank((bank) => {
+		const topic = bank.topics.find((candidate) => candidate.id === id);
+		if (!topic) throw new QuestionBankError("No such topic.", 404);
+		if (r.name !== undefined) {
+			const name = parseTopicName(r.name);
+			if (!name.ok) throw new QuestionBankError(name.error, 400);
+			topic.name = name.value;
+		}
+		if (r.parentId !== undefined) {
+			const parentId = typeof r.parentId === "string" && r.parentId ? r.parentId : null;
+			assertTopic(bank, parentId ?? undefined);
+			if (parentId && topicWithDescendants(bank.topics, [id]).has(parentId)) throw new QuestionBankError("A topic cannot move under itself.", 400);
+			topic.parentId = parentId;
+		}
+		topic.updatedAt = nowIso(deps);
+		return topic;
+	});
+	syncTopicEntities(deps);
+	return topic;
+}
+
+/** Delete a topic: its subtopics and questions move up to its parent. */
+export function deleteTopic(id: string, deps: QuestionBankDeps): void {
+	mutateBank((bank) => {
+		const topic = bank.topics.find((candidate) => candidate.id === id);
+		if (!topic) throw new QuestionBankError("No such topic.", 404);
+		const at = nowIso(deps);
+		for (const child of bank.topics) if (child.parentId === id) {
+			child.parentId = topic.parentId;
+			child.updatedAt = at;
+		}
+		for (const question of bank.questions) if (question.topicId === id) {
+			if (topic.parentId) question.topicId = topic.parentId;
+			else delete question.topicId;
+			question.updatedAt = at;
+		}
+		bank.topics = bank.topics.filter((candidate) => candidate.id !== id);
+	});
+	syncTopicEntities(deps, [id]);
+}
+
+// ─── questions ──────────────────────────────────────────────────────────────
+
+export function createQuestion(raw: unknown, deps: QuestionBankDeps): QuestionRecord {
+	const draft = parseQuestionDraft(raw);
+	if (!draft.ok) throw new QuestionBankError(draft.error, 400);
+	const at = nowIso(deps);
+	return mutateBank((bank) => {
+		assertTopic(bank, draft.value.topicId);
+		const question: QuestionRecord = { ...draft.value, id: newQuestionBankId("q"), createdAt: at, updatedAt: at };
+		bank.questions.push(question);
+		return question;
+	});
+}
+
+/** Atomically insert a batch of already-validated drafts (optionally attaching to a notebook). */
+export function createQuestionsBatch(
+	drafts: readonly BankQuestionDraft[],
+	deps: QuestionBankDeps,
+	opts: { notebookId?: string } = {},
+): QuestionRecord[] {
+	if (drafts.length === 0) return [];
+	const at = nowIso(deps);
+	return mutateBank((bank) => {
+		const created: QuestionRecord[] = [];
+		for (const draft of drafts) {
+			assertTopic(bank, draft.topicId);
+			const question: QuestionRecord = { ...draft, id: newQuestionBankId("q"), createdAt: at, updatedAt: at };
+			bank.questions.push(question);
+			created.push(question);
+		}
+		if (opts.notebookId) {
+			const notebook = bank.notebooks.find((n) => n.id === opts.notebookId);
+			if (notebook) {
+				const known = new Set(notebook.questionIds);
+				for (const q of created) {
+					if (!known.has(q.id)) {
+						notebook.questionIds.push(q.id);
+						known.add(q.id);
+					}
+				}
+				notebook.updatedAt = at;
+			}
+		}
+		return created;
+	});
+}
+
+/** Change a question: the patch's fields replace the stored ones (null
+ *  clears an optional field). */
+export function updateQuestion(id: string, raw: unknown, deps: QuestionBankDeps): QuestionRecord {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new QuestionBankError("Expected a question object.", 400);
+	return mutateBank((bank) => {
+		const index = bank.questions.findIndex((question) => question.id === id);
+		if (index < 0) throw new QuestionBankError("No such question.", 404);
+		const existing = bank.questions[index]!;
+		const draft = parseQuestionDraft({ ...existing, ...(raw as Record<string, unknown>) });
+		if (!draft.ok) throw new QuestionBankError(draft.error, 400);
+		assertTopic(bank, draft.value.topicId);
+		const next: QuestionRecord = {
+			...draft.value,
+			id,
+			createdAt: existing.createdAt,
+			updatedAt: nowIso(deps),
+			...(existing.ankiCardId ? { ankiCardId: existing.ankiCardId } : {}),
+		};
+		bank.questions[index] = next;
+		return next;
+	});
+}
+
+export function deleteQuestion(id: string): void {
+	mutateBank((bank) => {
+		if (!bank.questions.some((question) => question.id === id)) throw new QuestionBankError("No such question.", 404);
+		bank.questions = bank.questions.filter((question) => question.id !== id);
+		for (const notebook of bank.notebooks) notebook.questionIds = notebook.questionIds.filter((questionId) => questionId !== id);
+	});
+}
+
+// ─── notebooks ──────────────────────────────────────────────────────────────
+
+function questionIdList(raw: unknown, known: ReadonlySet<string>): string[] {
+	if (!Array.isArray(raw)) return [];
+	return [...new Set(raw.filter((id): id is string => isQuestionId(id) && known.has(id)))];
+}
+
+/** A notebook from a list of questions, or from what a filter matches now
+ *  ({ filter, sort }: a snapshot, not a live search). */
+export function createNotebook(raw: unknown, deps: QuestionBankDeps): QuestionNotebook {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const name = parseNotebookName(r.name);
+	if (!name.ok) throw new QuestionBankError(name.error, 400);
+	const at = nowIso(deps);
+	let matched: string[] | null = null;
+	if (r.questionIds === undefined && r.filter !== undefined) {
+		const filter = parseQuestionFilter(r.filter);
+		const sort = (QUESTION_SORTS as readonly string[]).includes(r.sort as string) ? (r.sort as QuestionSort) : "newest";
+		const stats = questionStatsOf(readAttempts());
+		const context = filterContext(deps, stats, filter.smart === "ready" || filter.smart === "aging");
+		matched = sortQuestions(filterQuestions(readBank().questions, filter, context), sort, stats).map((question) => question.id);
+	}
+	return mutateBank((bank) => {
+		const known = new Set(bank.questions.map((question) => question.id));
+		const notebook: QuestionNotebook = { id: newQuestionBankId("nb"), name: name.value, questionIds: questionIdList(matched ?? r.questionIds, known), createdAt: at, updatedAt: at };
+		bank.notebooks.push(notebook);
+		return notebook;
+	});
+}
+
+/** Rename, add or remove questions, or replace the list. */
+export function updateNotebook(id: string, raw: unknown, deps: QuestionBankDeps): QuestionNotebook {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	return mutateBank((bank) => {
+		const notebook = bank.notebooks.find((candidate) => candidate.id === id);
+		if (!notebook) throw new QuestionBankError("No such notebook.", 404);
+		const known = new Set(bank.questions.map((question) => question.id));
+		if (r.name !== undefined) {
+			const name = parseNotebookName(r.name);
+			if (!name.ok) throw new QuestionBankError(name.error, 400);
+			notebook.name = name.value;
+		}
+		if (r.questionIds !== undefined) notebook.questionIds = questionIdList(r.questionIds, known);
+		for (const added of questionIdList(r.add, known)) if (!notebook.questionIds.includes(added)) notebook.questionIds.push(added);
+		const removed = new Set(questionIdList(r.remove, known));
+		notebook.questionIds = notebook.questionIds.filter((questionId) => !removed.has(questionId));
+		notebook.updatedAt = nowIso(deps);
+		return notebook;
+	});
+}
+
+export function deleteNotebook(id: string): void {
+	mutateBank((bank) => {
+		if (!bank.notebooks.some((notebook) => notebook.id === id)) throw new QuestionBankError("No such notebook.", 404);
+		bank.notebooks = bank.notebooks.filter((notebook) => notebook.id !== id);
+	});
+}
+
+// ─── reading ────────────────────────────────────────────────────────────────
+
+function filterContext(deps: QuestionBankDeps, stats: ReadonlyMap<string, QuestionStats>, withMastery: boolean): QuestionFilterContext {
+	const bank = readBank();
+	const context: QuestionFilterContext = { stats, topics: bank.topics, notebooks: bank.notebooks };
+	if (withMastery) {
+		try {
+			context.mastery = { states: deps.masteryView({ sync: true }).states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf() };
+		} catch (err) {
+			console.error("[questions] could not read the mastery ledger:", err);
+		}
+	}
+	return context;
+}
+
+/** Display titles for mastery keys: the ledger's snapshot, else the topic. */
+function titleResolver(deps: QuestionBankDeps, view?: MasteryLedgerView): (key: string) => string {
+	const topics = new Map(readBank().topics.map((topic) => [topicMasteryKey(topic.id), topic.name]));
+	let entities: Readonly<Record<string, MasteryEntity>> = {};
+	try {
+		entities = (view ?? deps.masteryView()).entities;
+	} catch {
+		entities = {};
+	}
+	let graph: Map<string, string> | null = null;
+	return (key) => {
+		const own = topics.get(key) ?? entities[key]?.title;
+		if (own) return own;
+		const parsed = parseEntityKey(key);
+		if (parsed?.kind === "plan") return parsed.nodeId;
+		if (parsed?.kind === "graph") {
+			graph ??= new Map(safe(() => deps.graphNodes(), []).map((node) => [node.id, node.name]));
+			return graph.get(parsed.propositionId) || parsed.propositionId;
+		}
+		if (parsed?.kind === "topic") return parsed.topicId;
+		return key.startsWith("question:") ? "No topic" : key;
+	};
+}
+
+export interface QuestionListItem {
+	question: QuestionRecord;
+	stats: QuestionStats;
+	topicPath: string[];
+	linkTitles: Record<string, string>;
+}
+
+export interface QuestionQueryResult {
+	items: QuestionListItem[];
+	total: number;
+	counts: QuestionCounts;
+	offset: number;
+}
+
+export function queryQuestions(raw: unknown, deps: QuestionBankDeps): QuestionQueryResult {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const filter = parseQuestionFilter(r.filter);
+	const sort = (QUESTION_SORTS as readonly string[]).includes(r.sort as string) ? (r.sort as QuestionSort) : "newest";
+	const offset = typeof r.offset === "number" && Number.isInteger(r.offset) && r.offset >= 0 ? r.offset : 0;
+	const limit = typeof r.limit === "number" && Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= 200 ? r.limit : 50;
+	const bank = readBank();
+	const stats = questionStatsOf(readAttempts());
+	const context = filterContext(deps, stats, filter.smart === "ready" || filter.smart === "aging");
+	const matched = sortQuestions(filterQuestions(bank.questions, filter, context), sort, stats);
+	const titleOf = titleResolver(deps);
+	return {
+		items: matched.slice(offset, offset + limit).map((question) => listItem(question, stats, bank.topics, titleOf)),
+		total: matched.length,
+		counts: questionCounts(matched, stats),
+		offset,
+	};
+}
+
+function listItem(question: QuestionRecord, stats: ReadonlyMap<string, QuestionStats>, topics: readonly QuestionTopic[], titleOf: (key: string) => string): QuestionListItem {
+	return {
+		question,
+		stats: stats.get(question.id) ?? { attempts: 0, correct: 0, partial: 0, incorrect: 0, lucky: false, overconfident: false },
+		topicPath: question.topicId ? topicPath(topics, question.topicId) : [],
+		linkTitles: Object.fromEntries(question.links.map((key) => [key, titleOf(key)])),
+	};
+}
+
+export interface QuestionBankOverview {
+	settings: QuestionBankSettings;
+	masteryEnabled: boolean;
+	totals: { questions: number; archived: number; attempts: number };
+	topics: Array<QuestionTopic & { count: number }>;
+	notebooks: Array<{ id: string; name: string; count: number; updatedAt: string }>;
+	smart: Record<SmartNotebookId, number>;
+	tags: Array<{ tag: string; count: number }>;
+	runs: Array<{ id: string; mode: QuestionRunMode; title: string; total: number; answered: number; createdAt: string; finishedAt?: string }>;
+}
+
+export function bankOverview(deps: QuestionBankDeps): QuestionBankOverview {
+	const bank = readBank();
+	const attempts = readAttempts();
+	const stats = questionStatsOf(attempts);
+	const live = bank.questions.filter((question) => !question.archived);
+	const direct = new Map<string, number>();
+	for (const question of live) if (question.topicId) direct.set(question.topicId, (direct.get(question.topicId) ?? 0) + 1);
+	const answeredByRun = new Map<string, Set<string>>();
+	for (const attempt of attempts) {
+		const set = answeredByRun.get(attempt.runId) ?? new Set<string>();
+		set.add(attempt.questionId);
+		answeredByRun.set(attempt.runId, set);
+	}
+	return {
+		settings: readQuestionBankSettings(),
+		masteryEnabled: safe(() => deps.masteryEnabled(), false),
+		totals: { questions: live.length, archived: bank.questions.length - live.length, attempts: attempts.length },
+		topics: bank.topics.map((topic) => ({
+			...topic,
+			count: [...topicWithDescendants(bank.topics, [topic.id])].reduce((sum, id) => sum + (direct.get(id) ?? 0), 0),
+		})),
+		notebooks: bank.notebooks.map((notebook) => ({ id: notebook.id, name: notebook.name, count: notebook.questionIds.length, updatedAt: notebook.updatedAt })),
+		smart: smartNotebookCounts(bank.questions, filterContext(deps, stats, true)),
+		tags: tagsInUse(bank.questions),
+		runs: [...bank.runs]
+			.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+			.slice(0, 10)
+			.map((run) => ({
+				id: run.id,
+				mode: run.mode,
+				title: run.title,
+				total: run.questionIds.length,
+				answered: answeredByRun.get(run.id)?.size ?? 0,
+				createdAt: run.createdAt,
+				...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+			})),
+	};
+}
+
+function safe<T>(fn: () => T, fallback: T): T {
+	try {
+		return fn();
+	} catch {
+		return fallback;
+	}
+}
+
+export interface QuestionDetail extends QuestionListItem {
+	/** Newest first. */
+	attempts: QuestionAttempt[];
+	notebooks: Array<{ id: string; name: string }>;
+}
+
+export function questionDetail(id: string, deps: QuestionBankDeps): QuestionDetail {
+	const bank = readBank();
+	const question = bank.questions.find((candidate) => candidate.id === id);
+	if (!question) throw new QuestionBankError("No such question.", 404);
+	const attempts = readAttempts().filter((attempt) => attempt.questionId === id);
+	const stats = questionStatsOf(attempts);
+	return {
+		...listItem(question, stats, bank.topics, titleResolver(deps)),
+		attempts: attempts.sort((a, b) => b.at.localeCompare(a.at)),
+		notebooks: bank.notebooks.filter((notebook) => notebook.questionIds.includes(id)).map((notebook) => ({ id: notebook.id, name: notebook.name })),
+	};
+}
+
+export interface MasteryLinkOption {
+	key: string;
+	kind: "plan" | "graph";
+	title: string;
+	/** The course or session (plan nodes), or the statement (propositions). */
+	context?: string;
+}
+
+/** Plan nodes and propositions to link a question to. */
+export function searchLinkTargets(query: string, deps: QuestionBankDeps, limit = 30): MasteryLinkOption[] {
+	const words = normalizeSearch(query).split(" ").filter(Boolean);
+	const matches = (text: string) => {
+		const haystack = normalizeSearch(text);
+		return words.every((word) => haystack.includes(word));
+	};
+	const out: MasteryLinkOption[] = [];
+	const seen = new Set<string>();
+	for (const entity of Object.values(safe(() => deps.masteryView().entities, {} as Record<string, MasteryEntity>))) {
+		if (entity.kind !== "plan" || entity.missing) continue;
+		const context = [entity.courseTitle ?? entity.chatTitle, entity.planTitle].filter(Boolean).join(" › ");
+		if (!matches(`${entity.title} ${context}`)) continue;
+		seen.add(entity.key);
+		out.push({ key: entity.key, kind: "plan", title: entity.title, ...(context ? { context } : {}) });
+	}
+	for (const node of safe(() => deps.graphNodes(), [])) {
+		const key = `graph:${node.id}`;
+		if (seen.has(key) || !parseEntityKey(key) || !matches(`${node.name} ${node.statement ?? ""}`)) continue;
+		out.push({ key, kind: "graph", title: node.name, ...(node.statement ? { context: node.statement.slice(0, 160) } : {}) });
+	}
+	return out.slice(0, limit);
+}
+
+// ─── runs ───────────────────────────────────────────────────────────────────
+
+export interface QuestionRunView {
+	run: QuestionRun;
+	questions: QuestionRecord[];
+	/** The run's attempts, by question id. */
+	attempts: Record<string, QuestionAttempt>;
+	report: QuestionRunReport | null;
+	topicPaths: Record<string, string[]>;
+	titles: Record<string, string>;
+}
+
+const RUN_TITLES: Record<QuestionRunMode, string> = {
+	drill: "Practice",
+	exam: "Exam",
+	challenge: "Mastery challenge",
+	root_cause: "Prerequisite check",
+};
+
+/**
+ * Start a run.
+ *  drill  { filter, sort, questionIds?, startAt? }  every matching question, in
+ *         order (from startAt on)
+ *  exam   { filter, size, timeLimitMinutes? }  a seeded sample, graded at the end
+ *  challenge { size? }  what most needs consolidating
+ *  root_cause { entityKey, size? }  the prerequisites behind a topic's misses
+ * Returns the run, or null with the gaps when nothing could be picked.
+ */
+export function createRun(raw: unknown, deps: QuestionBankDeps): { run: QuestionRun | null; gaps: NonNullable<QuestionRun["gaps"]> } {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const mode = (QUESTION_RUN_MODES as readonly string[]).includes(r.mode as string) ? (r.mode as QuestionRunMode) : null;
+	if (!mode) throw new QuestionBankError(`mode must be one of ${QUESTION_RUN_MODES.join(", ")}.`, 400);
+	const bank = readBank();
+	const stats = questionStatsOf(readAttempts());
+	const id = newQuestionBankId("run");
+	const size = typeof r.size === "number" && Number.isInteger(r.size) && r.size >= 1 && r.size <= 200 ? r.size : undefined;
+	let questions: QuestionRecord[];
+	let reasons: QuestionRun["reasons"];
+	let gaps: NonNullable<QuestionRun["gaps"]> = [];
+	let entityKey: string | undefined;
+
+	if (mode === "drill" || mode === "exam") {
+		const live = new Map(bank.questions.map((question) => [question.id, question]));
+		if (Array.isArray(r.questionIds)) {
+			questions = r.questionIds.filter(isQuestionId).map((questionId) => live.get(questionId)).filter((question): question is QuestionRecord => Boolean(question));
+		} else {
+			const filter = parseQuestionFilter(r.filter);
+			const sort = (QUESTION_SORTS as readonly string[]).includes(r.sort as string) ? (r.sort as QuestionSort) : "newest";
+			const context = filterContext(deps, stats, filter.smart === "ready" || filter.smart === "aging");
+			questions = sortQuestions(filterQuestions(bank.questions, filter, context), sort, stats);
+		}
+		// "Practice from here": the drill starts at that question.
+		if (mode === "drill" && typeof r.startAt === "string") {
+			const start = questions.findIndex((question) => question.id === r.startAt);
+			if (start > 0) questions = questions.slice(start);
+		}
+		if (mode === "exam") questions = sampleExam(questions, size ?? 10, id);
+	} else {
+		const view = deps.masteryView({ sync: true });
+		const input = { questions: bank.questions, stats, states: view.states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf(), size: size ?? CHALLENGE_DEFAULT_SIZE };
+		let result;
+		if (mode === "challenge") {
+			result = buildMasteryChallenge(input);
+		} else {
+			if (typeof r.entityKey !== "string" || !parseEntityKey(r.entityKey)) throw new QuestionBankError("A root-cause battery needs the topic's mastery key.", 400);
+			entityKey = r.entityKey;
+			result = buildRootCauseBattery({ ...input, dag: view.dag, entityKey });
+		}
+		const byId = new Map(bank.questions.map((question) => [question.id, question]));
+		questions = result.picks.map((pick) => byId.get(pick.questionId)!).filter(Boolean);
+		reasons = Object.fromEntries(result.picks.map((pick) => [pick.questionId, { entityKey: pick.entityKey, category: pick.category }]));
+		gaps = result.gaps;
+	}
+
+	questions = questions.slice(0, QUESTION_RUN_MAX);
+	if (questions.length === 0) return { run: null, gaps };
+	if (mode === "exam" || mode === "challenge") questions = interleaveByTopic(questions);
+	const title = typeof r.title === "string" && r.title.trim() ? r.title.trim().slice(0, 120) : RUN_TITLES[mode];
+	const minutes = typeof r.timeLimitMinutes === "number" && Number.isInteger(r.timeLimitMinutes) && r.timeLimitMinutes >= 1 && r.timeLimitMinutes <= 600 ? r.timeLimitMinutes : undefined;
+	const run: QuestionRun = {
+		id,
+		mode,
+		title,
+		questionIds: questions.map((question) => question.id),
+		feedback: mode === "exam" ? "end" : "immediate",
+		mixedContext: runMixedContext(questions),
+		...(mode === "exam" && minutes ? { timeLimitMs: minutes * 60_000 } : {}),
+		...(entityKey ? { entityKey } : {}),
+		...(reasons && Object.keys(reasons).length > 0 ? { reasons } : {}),
+		...(gaps.length > 0 ? { gaps } : {}),
+		...(mode === "exam" ? { drafts: {} } : {}),
+		createdAt: nowIso(deps),
+	};
+	mutateBank((store) => {
+		store.runs.push(run);
+	});
+	return { run, gaps };
+}
+
+export function runView(id: string, deps: QuestionBankDeps): QuestionRunView {
+	const bank = readBank();
+	const run = bank.runs.find((candidate) => candidate.id === id);
+	if (!run) throw new QuestionBankError("No such run.", 404);
+	const byId = new Map(bank.questions.map((question) => [question.id, question]));
+	const questions = run.questionIds.map((questionId) => byId.get(questionId)).filter((question): question is QuestionRecord => Boolean(question));
+	const attempts = readAttempts();
+	const own = runAttempts(run, attempts);
+	let report: QuestionRunReport | null = null;
+	const view = run.finishedAt ? safe(() => deps.masteryView(), null) : null;
+	const titleOf = titleResolver(deps, view ?? undefined);
+	if (run.finishedAt) report = buildRunReport(run, byId, attempts, view?.transitions ?? [], titleOf);
+	const titles: Record<string, string> = {};
+	for (const question of questions) for (const key of [...(question.topicId ? [topicMasteryKey(question.topicId)] : []), ...question.links]) titles[key] = titleOf(key);
+	if (run.entityKey) titles[run.entityKey] = titleOf(run.entityKey);
+	for (const gap of run.gaps ?? []) titles[gap.entityKey] = titleOf(gap.entityKey);
+	return {
+		run,
+		questions,
+		attempts: Object.fromEntries(own),
+		report,
+		topicPaths: Object.fromEntries(questions.filter((question) => question.topicId).map((question) => [question.id, topicPath(bank.topics, question.topicId!)])),
+		titles,
+	};
+}
+
+/** Snapshots (titles) for the topics and propositions the evidence names:
+ *  a reset clears them, and a proposition never practised has none. Only a
+ *  changed snapshot is written. */
+function keepEvidenceSnapshots(questions: readonly QuestionRecord[], deps: QuestionBankDeps): void {
+	const propositions = new Set(questions.flatMap((question) => question.links).filter((key) => key.startsWith("graph:")));
+	try {
+		const nodes = propositions.size > 0 ? safe(() => deps.graphNodes(), []) : [];
+		const drafts = [...topicEntityDrafts(readBank().topics), ...nodes.filter((node) => propositions.has(`graph:${node.id}`)).map(graphMasteryEntity)];
+		deps.upsertEntities(drafts);
+	} catch (err) {
+		console.error("[questions] could not update the mastery ledger's titles:", err);
+	}
+}
+
+/** Record attempts and their ledger evidence (while recording is on). */
+function commitAttempts(pairs: Array<{ question: QuestionRecord; attempt: QuestionAttempt }>, deps: QuestionBankDeps): void {
+	if (pairs.length === 0) return;
+	if (safe(() => deps.masteryEnabled(), false)) {
+		keepEvidenceSnapshots(pairs.map((pair) => pair.question), deps);
+		const drafts: MasteryEventDraft[] = [];
+		const owners: QuestionAttempt[] = [];
+		for (const { question, attempt } of pairs) {
+			const draft = masteryDraftOfAttempt(question, attempt);
+			if (!draft) continue;
+			drafts.push(draft);
+			owners.push(attempt);
+		}
+		try {
+			const events = deps.recordMastery(drafts);
+			const byDedupe = new Map(events.map((event) => [event.dedupeKey, event.id]));
+			for (const attempt of owners) {
+				const eventId = byDedupe.get(`questions:${attempt.id}`);
+				if (eventId) attempt.masteryEventId = eventId;
+			}
+		} catch (err) {
+			console.error("[questions] could not record the answers in the mastery ledger:", err);
+		}
+	}
+	appendAttempts(pairs.map((pair) => pair.attempt));
+	announceQuestions();
+}
+
+export interface AnswerResult {
+	/** Present once graded (always in a drill; after the end in an exam). */
+	attempt?: QuestionAttempt;
+	/** The exam's saved answer. */
+	saved?: boolean;
+	transitions: QuestionRunReport["transitions"];
+}
+
+function transitionsOf(attempts: readonly QuestionAttempt[], deps: QuestionBankDeps): QuestionRunReport["transitions"] {
+	const ids = new Map(attempts.filter((attempt) => attempt.masteryEventId).map((attempt) => [attempt.masteryEventId!, attempt.questionId]));
+	if (ids.size === 0) return [];
+	const view = safe(() => deps.masteryView(), null);
+	if (!view) return [];
+	const titleOf = titleResolver(deps, view);
+	return view.transitions
+		.filter((transition) => ids.has(transition.eventId))
+		.map((transition) => ({
+			entityKey: transition.entityKey,
+			title: titleOf(transition.entityKey),
+			from: transition.from,
+			to: transition.to,
+			direction: transition.direction,
+			reason: transition.reason,
+			questionId: ids.get(transition.eventId),
+		}));
+}
+
+/** Answer a question in a run: graded at once in a drill or challenge; an
+ *  exam keeps the answer (changeable) until it is finished. */
+export function answerInRun(runId: string, raw: unknown, deps: QuestionBankDeps): AnswerResult {
+	const input = parseQuestionAnswerInput(raw);
+	if (!input.ok) throw new QuestionBankError(input.error, 400);
+	const bank = readBank();
+	const run = bank.runs.find((candidate) => candidate.id === runId);
+	if (!run) throw new QuestionBankError("No such run.", 404);
+	if (run.finishedAt) throw new QuestionBankError("This run is finished.", 409);
+	if (!run.questionIds.includes(input.value.questionId)) throw new QuestionBankError("The question is not in this run.", 400);
+	const question = bank.questions.find((candidate) => candidate.id === input.value.questionId);
+	if (!question) throw new QuestionBankError("The question was deleted.", 409);
+	if (readQuestionBankSettings().requireConfidence && !input.value.confidence && input.value.answer.kind !== "dontKnow") {
+		throw new QuestionBankError("Say how sure you are: guess, unsure or certain.", 400);
+	}
+	const at = nowIso(deps);
+
+	if (run.feedback === "end") {
+		if (run.timeLimitMs && deps.now() > Date.parse(run.createdAt) + run.timeLimitMs + 30_000) throw new QuestionBankError("Time is up for this exam.", 409);
+		if (input.value.answer.kind !== "dontKnow" && input.value.answer.kind !== question.kind) throw new QuestionBankError("The answer does not match the question's type.", 400);
+		mutateBank((store) => {
+			const target = store.runs.find((candidate) => candidate.id === runId)!;
+			target.drafts ??= {};
+			const { questionId: _questionId, ...rest } = input.value;
+			target.drafts[question.id] = { ...rest, at };
+		});
+		return { saved: true, transitions: [] };
+	}
+
+	if (runAttempts(run, readAttempts()).has(question.id)) throw new QuestionBankError("Already answered in this run.", 409);
+	const grade = gradeAnswer(question, input.value.answer, input.value.selfGrade);
+	if (!grade.ok) throw new QuestionBankError(grade.error, 400);
+	const attempt = attemptOf(run, question, input.value, grade, at);
+	commitAttempts([{ question, attempt }], deps);
+	return { attempt, transitions: transitionsOf([attempt], deps) };
+}
+
+function attemptOf(
+	run: QuestionRun,
+	question: QuestionRecord,
+	input: { answer: QuestionAttempt["answer"]; confidence?: QuestionAttempt["confidence"]; hintsRevealed: number; glossaryReveals: number; elapsedMs: number; eliminated?: string[] },
+	grade: { outcome: QuestionAttempt["outcome"]; gradedBy: QuestionAttempt["gradedBy"]; missClass?: QuestionAttempt["missClass"] },
+	at: string,
+): QuestionAttempt {
+	return {
+		id: newQuestionBankId("qa"),
+		questionId: question.id,
+		runId: run.id,
+		mode: run.mode,
+		at,
+		mixedContext: run.mixedContext,
+		answer: input.answer,
+		outcome: grade.outcome,
+		gradedBy: grade.gradedBy,
+		...(input.confidence && input.answer.kind !== "dontKnow" ? { confidence: input.confidence } : {}),
+		hintsRevealed: Math.min(input.hintsRevealed, question.hints.length),
+		hintsTotal: question.hints.length,
+		glossaryReveals: input.glossaryReveals,
+		elapsedMs: input.elapsedMs,
+		...(input.eliminated && input.eliminated.length > 0 ? { eliminated: input.eliminated } : {}),
+		...(grade.missClass ? { missClass: grade.missClass } : {}),
+	};
+}
+
+/** Finish a run. An exam's answers are graded now; open ones wait for the
+ *  learner's grade (`gradeOpenAnswer`). */
+export function finishRun(runId: string, deps: QuestionBankDeps): QuestionRunView {
+	const bank = readBank();
+	const run = bank.runs.find((candidate) => candidate.id === runId);
+	if (!run) throw new QuestionBankError("No such run.", 404);
+	if (!run.finishedAt) {
+		const pairs: Array<{ question: QuestionRecord; attempt: QuestionAttempt }> = [];
+		const pending: NonNullable<QuestionRun["drafts"]> = {};
+		const byId = new Map(bank.questions.map((question) => [question.id, question]));
+		for (const [questionId, draft] of Object.entries(run.drafts ?? {})) {
+			const question = byId.get(questionId);
+			if (!question) continue;
+			const grade = gradeAnswer(question, draft.answer, draft.selfGrade);
+			if (!grade.ok) {
+				pending[questionId] = draft;
+				continue;
+			}
+			pairs.push({ question, attempt: attemptOf(run, question, draft, grade, draft.at) });
+		}
+		commitAttempts(pairs, deps);
+		mutateBank((store) => {
+			const target = store.runs.find((candidate) => candidate.id === runId)!;
+			target.finishedAt = nowIso(deps);
+			if (target.feedback === "end") target.drafts = pending;
+		});
+	}
+	return runView(runId, deps);
+}
+
+/** Grade an open exam answer after the exam, against the solution. */
+export function gradeOpenAnswer(runId: string, raw: unknown, deps: QuestionBankDeps): AnswerResult {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const grade = parseSelfGrade(r.selfGrade);
+	if (!grade.ok) throw new QuestionBankError(grade.error, 400);
+	const bank = readBank();
+	const run = bank.runs.find((candidate) => candidate.id === runId);
+	if (!run) throw new QuestionBankError("No such run.", 404);
+	const questionId = typeof r.questionId === "string" ? r.questionId : "";
+	const draft = run.drafts?.[questionId];
+	if (!run.finishedAt || !draft) throw new QuestionBankError("No answer is waiting for a grade.", 409);
+	const question = bank.questions.find((candidate) => candidate.id === questionId);
+	if (!question) throw new QuestionBankError("The question was deleted.", 409);
+	const result = gradeAnswer(question, draft.answer, grade.value);
+	if (!result.ok) throw new QuestionBankError(result.error, 400);
+	const attempt = attemptOf(run, question, draft, result, draft.at);
+	commitAttempts([{ question, attempt }], deps);
+	mutateBank((store) => {
+		const target = store.runs.find((candidate) => candidate.id === runId)!;
+		if (target.drafts) delete target.drafts[questionId];
+	});
+	return { attempt, transitions: transitionsOf([attempt], deps) };
+}
+
+/** Change a graded answer: an open answer's grade, or the miss class. The
+ *  ledger evidence is replaced (same dedupe key). */
+export function regradeAttempt(attemptId: string, raw: unknown, deps: QuestionBankDeps): AnswerResult {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const attempt = readAttempts().find((candidate) => candidate.id === attemptId);
+	if (!attempt) throw new QuestionBankError("No such answer.", 404);
+	const question = readBank().questions.find((candidate) => candidate.id === attempt.questionId);
+	if (!question) throw new QuestionBankError("The question was deleted.", 409);
+	// The ledger event keeps its dedupe key; a re-recorded one replaces it.
+	const next: QuestionAttempt = { ...attempt, regradedAt: nowIso(deps) };
+	if (r.selfGrade !== undefined) {
+		if (attempt.gradedBy !== "self" && attempt.gradedBy !== "ai") throw new QuestionBankError("Only an open answer can be graded again.", 400);
+		const grade = parseSelfGrade(r.selfGrade);
+		if (!grade.ok) throw new QuestionBankError(grade.error, 400);
+		next.outcome = grade.value.outcome;
+		next.gradedBy = "self";
+		if (grade.value.missClass) next.missClass = grade.value.missClass;
+		else delete next.missClass;
+	} else if (r.missClass !== undefined) {
+		if (r.missClass !== null && !(MISS_CLASSES as readonly unknown[]).includes(r.missClass)) throw new QuestionBankError(`missClass must be one of ${MISS_CLASSES.join(", ")}, or null.`, 400);
+		const parsed = parseSelfGrade({ outcome: attempt.outcome, missClass: r.missClass });
+		if (!parsed.ok || attempt.outcome === "correct") throw new QuestionBankError("Only a miss has a miss class.", 400);
+		if (parsed.value.missClass) next.missClass = parsed.value.missClass;
+		else delete next.missClass;
+	} else {
+		throw new QuestionBankError("Nothing to change.", 400);
+	}
+	commitAttempts([{ question, attempt: next }], deps);
+	return { attempt: next, transitions: transitionsOf([next], deps) };
+}
+
+/** Record an AI-graded open-ended attempt in a run (creates a new attempt or regrades an existing one). */
+export function commitAiOpenGrade(
+	runId: string,
+	questionId: string,
+	input: {
+		answerText: string;
+		attachments?: string[];
+		confidence?: QuestionAttempt["confidence"];
+		hintsRevealed: number;
+		glossaryReveals: number;
+		elapsedMs: number;
+		outcome: QuestionAttempt["outcome"];
+		missClass?: QuestionAttempt["missClass"];
+		aiFeedback: QuestionAiFeedback;
+	},
+	deps: QuestionBankDeps,
+): AnswerResult {
+	const bank = readBank();
+	const run = bank.runs.find((candidate) => candidate.id === runId);
+	if (!run) throw new QuestionBankError("No such run.", 404);
+	if (!run.questionIds.includes(questionId)) throw new QuestionBankError("The question is not in this run.", 400);
+	const question = bank.questions.find((candidate) => candidate.id === questionId);
+	if (!question) throw new QuestionBankError("The question was deleted.", 409);
+	if (question.kind !== "open") throw new QuestionBankError("AI grading is only for open-ended questions.", 400);
+
+	const at = nowIso(deps);
+	const existing = runAttempts(run, readAttempts()).get(questionId);
+	const base = existing
+		? { ...existing, regradedAt: at }
+		: attemptOf(
+			run,
+			question,
+			{
+				answer: { kind: "open", text: input.answerText },
+				confidence: input.confidence,
+				hintsRevealed: input.hintsRevealed,
+				glossaryReveals: input.glossaryReveals,
+				elapsedMs: input.elapsedMs,
+			},
+			{ outcome: input.outcome, gradedBy: "ai", missClass: input.missClass },
+			at,
+		);
+	const attempt: QuestionAttempt = {
+		...base,
+		answer: { kind: "open", text: input.answerText },
+		outcome: input.outcome,
+		gradedBy: "ai",
+		aiFeedback: input.aiFeedback,
+		...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+	};
+	if (input.outcome !== "correct" && input.missClass) attempt.missClass = input.missClass;
+	else delete attempt.missClass;
+
+	commitAttempts([{ question, attempt }], deps);
+	if (run.drafts?.[questionId]) {
+		mutateBank((store) => {
+			const target = store.runs.find((candidate) => candidate.id === runId);
+			if (target?.drafts) delete target.drafts[questionId];
+		});
+	}
+	return { attempt, transitions: transitionsOf([attempt], deps) };
+}
+
+/** A question's answers, oldest first (for its history). */
+export function attemptsOf(questionId: string): QuestionAttempt[] {
+	return readAttempts().filter((attempt) => attempt.questionId === questionId).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+export { normalizeSearch };

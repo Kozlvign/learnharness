@@ -11,6 +11,8 @@ export async function register() {
 		await registerStudyTime();
 		await registerStudySheets();
 		await registerGlossary();
+		await registerMastery();
+		await registerQuestionCapture();
 	}
 }
 
@@ -94,5 +96,37 @@ async function registerGlossary(): Promise<void> {
 	} catch (err) {
 		// A broken fork feature must never keep the server from starting.
 		console.error("[glossary] the trigger could not start:", err);
+	}
+}
+
+// Fork: mastery ledger (docs/questions-and-mastery.md).
+/**
+ * The mastery ledger's light trigger: after turns and record changes it
+ * folds the sessions that changed into the ledger, loading the ledger only
+ * on the first sync. Node runtime only; never under tests.
+ */
+async function registerMastery(): Promise<void> {
+	if (process.env.NODE_ENV === "test") return;
+	try {
+		if (process.env.NEXT_RUNTIME === "nodejs") {
+			const { registerMasteryTrigger } = await import("./src/server/mastery/trigger.ts");
+			registerMasteryTrigger();
+		}
+	} catch (err) {
+		// A broken fork feature must never keep the server from starting.
+		console.error("[mastery] the trigger could not start:", err);
+	}
+}
+
+// Fork: question bank mistake auto-capture (docs/questions-and-mastery.md).
+async function registerQuestionCapture(): Promise<void> {
+	if (process.env.NODE_ENV === "test") return;
+	try {
+		if (process.env.NEXT_RUNTIME === "nodejs") {
+			const { registerQuestionCaptureTrigger } = await import("./src/server/questions/trigger.ts");
+			registerQuestionCaptureTrigger();
+		}
+	} catch (err) {
+		console.error("[questions/capture] the trigger could not start:", err);
 	}
 }

@@ -132,6 +132,9 @@ import { ReadingThinkingField } from "@/components/reading-thinking";
 import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/thinking-block";
 // Fork: Anki cards (docs/anki.md).
 import { AnkiQuestionCard } from "@/components/anki/anki-question-card";
+// Fork: question bank capture (docs/questions-and-mastery.md).
+import { SaveToBankButton } from "@/components/questions/save-to-bank-button";
+import { fetchCapturedCallsApi } from "@/components/questions/api";
 // Fork: the course's classes and proposed courses (docs/rigor.md).
 import { CourseSeedCard, CourseSeedEmptyState } from "@/components/course-cards";
 import { useLanguage } from "@/components/i18n/language-provider";
@@ -418,6 +421,14 @@ export function Chat({
 	const [renaming, setRenaming] = useState(false);
 	const [titleDraft, setTitleDraft] = useState("");
 	const titleInputRef = useRef<HTMLInputElement | null>(null);
+	// Fork: question bank capture (docs/questions-and-mastery.md): tracks
+	// which teach/practice calls in this session are already saved in the bank.
+	const [capturedCalls, setCapturedCalls] = useState<Record<string, string>>({});
+	const refreshCapturedCalls = useCallback(() => {
+		fetchCapturedCallsApi(chatId).then(setCapturedCalls).catch(() => {});
+	}, [chatId]);
+	useEffect(() => { refreshCapturedCalls(); }, [refreshCapturedCalls]);
+	useServerEvent("questions-changed", refreshCapturedCalls);
 
 	const commitRename = useCallback(
 		async (next: string) => {
@@ -2317,17 +2328,30 @@ export function Chat({
 														// Pending/streaming questions live in the dock, not the
 														// transcript; answered ones render as graded records.
 														if (part.state === "output-available") {
+															const canCapture = (part.type === "tool-quiz" || part.type === "tool-explain") && Boolean(part.toolCallId);
+															const hasAnkiFooter = (part.type === "tool-probe" || part.type === "tool-recall") && Boolean(part.toolCallId);
+															const cardFooter = hasAnkiFooter && part.toolCallId
+																? <AnkiQuestionCard chatId={chatId} toolCallId={part.toolCallId} />
+																: canCapture && part.toolCallId
+																	? (
+																		<div className="mt-2 flex justify-end">
+																			<SaveToBankButton
+																				chatId={chatId}
+																				callId={part.toolCallId}
+																				savedQuestionId={capturedCalls[part.toolCallId]}
+																				onSaved={(qId) => setCapturedCalls((prev) => ({ ...prev, [part.toolCallId!]: qId }))}
+																			/>
+																		</div>
+																	)
+																	: undefined;
 															return (
 																<AnsweredCard
 																	key={pi}
 																	answer={part.output as QuestionAnswerData}
 																	input={part.input}
 																	toolCallId={part.toolCallId}
-																	// Fork: Anki cards (docs/anki.md): a probe mistake's card,
-																	// written right after the answer.
-																	footer={(part.type === "tool-probe" || part.type === "tool-recall") && part.toolCallId
-																		? <AnkiQuestionCard chatId={chatId} toolCallId={part.toolCallId} />
-																		: undefined}
+																	// Fork: Anki cards (docs/anki.md) + Question bank capture (docs/questions-and-mastery.md).
+																	footer={cardFooter}
 																/>
 															);
 														}
@@ -2343,6 +2367,20 @@ export function Chat({
 														// Fork (docs/worked-examples.md): a worked example's anchor.
 														if (part.type === "tool-worked_example" && part.toolCallId) return (
 															<div key={pi} data-material-id={workedExampleMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
+														);
+														// Fork: question bank capture on concluded practice problems (docs/questions-and-mastery.md).
+														if (part.type === "tool-conclude" && part.toolCallId && (part.input as { outcome?: unknown } | undefined)?.outcome !== "dismissed") return (
+															<div key={pi}>
+																<ToolPartRenderer part={part} />
+																<div className="mt-1 flex justify-end px-1">
+																	<SaveToBankButton
+																		chatId={chatId}
+																		callId={part.toolCallId}
+																		savedQuestionId={capturedCalls[part.toolCallId]}
+																		onSaved={(qId) => setCapturedCalls((prev) => ({ ...prev, [part.toolCallId!]: qId }))}
+																	/>
+																</div>
+															</div>
 														);
 														if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
 														return null;

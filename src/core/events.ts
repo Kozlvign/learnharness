@@ -62,6 +62,12 @@ export interface ServerEvents {
 	 *  settings changed (chatId when one session's view changed); open
 	 *  views re-read. */
 	"glossary-changed": { chatId?: string };
+	/** Fork: mastery ledger (docs/questions-and-mastery.md). Evidence,
+	 *  entity snapshots or settings changed; open views re-read. */
+	"mastery-changed": Record<string, never>;
+	/** Fork: question bank (docs/questions-and-mastery.md). Questions,
+	 *  topics, notebooks, runs, answers or settings changed. */
+	"questions-changed": Record<string, never>;
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -93,6 +99,10 @@ export const SERVER_EVENT_TYPES = [
 	"study-sheets-changed",
 	// Fork: living glossary (docs/glossary.md).
 	"glossary-changed",
+	// Fork: mastery ledger (docs/questions-and-mastery.md).
+	"mastery-changed",
+	// Fork: question bank (docs/questions-and-mastery.md).
+	"questions-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`

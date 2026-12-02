@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, GLOSSARY_TOOL, QUESTION_TOOLS, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
+import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, CHECK_VERDICT_TOOL, GLOSSARY_TOOL, QUESTION_TOOLS, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL, type ArtifactPartProps, type LhViewPart, type PluginCodeBlockProps, type PluginToolRenderProps } from "@/src/core";
 import { usePlugins } from "@/components/plugins";
 import { type CodeBlockRegistration, type ToolRendererRegistration, type PluginMount } from "@/components/plugin-manager";
 import { artifactRenderers } from "@/components/artifacts";
@@ -17,7 +17,7 @@ export const BUILTIN_MERMAID_LANGUAGE = "mermaid";
  * A function avoids eager access across the existing artifact/chat module cycle.
  * Fork (docs/session-titles.md): rename_session claims its slot to show nothing. */
 export function reservedToolRendererNames(): string[] {
-	return [...new Set([...Object.keys(artifactRenderers), ...QUESTION_TOOLS, "plan_init", ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, RENAME_SESSION_TOOL])];
+	return [...new Set([...Object.keys(artifactRenderers), ...QUESTION_TOOLS, "plan_init", ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, RENAME_SESSION_TOOL, CHECK_VERDICT_TOOL])];
 }
 
 function RendererMount({ registration, mount, label, fallback }: {
@@ -117,6 +117,8 @@ export function ToolPartRenderer({ part }: { part: LhViewPart }) {
 	// Fork (docs/glossary.md): a glossary entry shows as the marks in the
 	// tutor's text and in the Glossary tab, never as a card.
 	if (toolName === GLOSSARY_TOOL) return null;
+	// Fork (docs/questions-and-mastery.md — M5): silent verdict recorder for explain checks.
+	if (toolName === CHECK_VERDICT_TOOL) return null;
 	const Builtin = Object.hasOwn(artifactRenderers, toolName) ? artifactRenderers[toolName] : undefined;
 	const reserved = Builtin || toolName === "plan_init" || toolName === ATLAS_INIT_TOOL || toolName === ATLAS_MUTATE_TOOL || (QUESTION_TOOLS as readonly string[]).includes(toolName);
 	// Fork (docs/worked-examples.md): a worked example's live card would show

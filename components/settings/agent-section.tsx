@@ -94,6 +94,8 @@ import { AntigravityBackgroundAccess } from "./antigravity-connection";
 import { StudySheetModelRow } from "@/components/study-sheets/study-sheet-model-row";
 // Fork: living glossary (docs/glossary.md).
 import { GlossaryModelRow, GlossarySettingsGroup } from "@/components/glossary/glossary-settings-rows";
+// Fork: question bank (docs/questions-and-mastery.md).
+import { QuestionBankModelRow, QuestionBankSettingsGroup } from "@/components/questions/question-settings-rows";
 
 /** The slots this section shows (owner, 2026-11-27): the helpers follow
  *  the session's model, so the unused Cheap slot is not offered. */
@@ -769,6 +771,7 @@ export function AgentSection({
 				<StudySheetModelRow />
 				{/* Fork: living glossary (docs/glossary.md). */}
 				<GlossaryModelRow />
+				<QuestionBankModelRow />
 				<ModelCatalogRefreshRow />
 				<SettingsRow
 					label="Concurrent worker requests"
@@ -957,6 +960,7 @@ export function AgentSection({
 
 			{/* Fork: living glossary (docs/glossary.md). */}
 			<GlossarySettingsGroup />
+			<QuestionBankSettingsGroup />
 
 			<SettingsGroup label="Context" testid="group-context">
 				<SettingsRow

@@ -1,0 +1,442 @@
+# Question bank and mastery (fork)
+
+Two sibling screens share one record of what you know:
+
+- the **Question bank** (`/questions`): practice questions quickly and find where your knowledge fails;
+- **Mastery** (`/mastery`): where each topic stands, how it changed over time, and why.
+
+Both read and write the **mastery ledger**, a persistent record of every answer you give anywhere in LearnHarness. The ledger is built in milestones:
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M1 | Mastery engine, persistent ledger, automatic backfill, API | **Done** |
+| M2 | Bank core and quick solving | **Done** ([Question bank](#question-bank-m2)) |
+| M3 | PDF extraction, commit-and-check generation, AI escalation | **Done** ([Acquisition and AI escalation](#acquisition-and-ai-escalation-m3)) |
+| M4 | Mastery screen, mastery challenges, evolution | **Done** ([Mastery and evolution screen](#mastery-and-evolution-screen-m4)) |
+| M5 | Atlas, graph, explain verdict, tutor prompt | **Done** ([Deep ecosystem integration](#deep-ecosystem-integration-m5)) |
+
+All five milestones are complete. Both screens, the Atlas, the Knowledge Graph, Teaching and Practice read and write the shared mastery ledger.
+
+## What is tracked
+
+An **entity** is something you can know:
+
+- `plan:<chatId>:<nodeId>`: a node of a teaching session's plan (every plan of an Atlas, or the single plan);
+- `graph:<propositionId>`: a proposition of the knowledge graph (practice targets);
+- `topic:<topicId>`: a topic of the question bank.
+
+An **event** is one piece of evidence about one or more entities: an answered teach check, a concluded practice problem, a bank answer, and later a flashcard review. Events are kept forever; the stages are recomputed from them.
+
+## Stages
+
+`not_started → attempted → familiar → proficient → mastered`
+
+The stage says how much evidence you have shown. It is not a score.
+
+| Stage | How you get there |
+|---|---|
+| attempted | Any answer, including a correct one given with heavy help (R3+ hints in practice, two or more hints in teaching). |
+| familiar | A correct answer that is not yet strong: a guess (confidence below 40), light help, or a low rung. |
+| proficient | A **strong** answer: independent (no help, not given away, not "I don't know"), applied (any practice problem, or a teach check at rung 3+), not a guess, with no gap left open on the entity. |
+| mastered | Another strong answer **in a mixed context** (review, exam or a practice session where the target is not given away), **spaced** from the answer that reached proficient (12 hours apart, or 3 hours on another study day; the study day starts at study time's rollover hour, 04:00 by default). |
+
+Misses lower the stage by what they show:
+
+- A first **careless** slip changes nothing; a second one in a row counts.
+- On **familiar**, a miss lowers the stage only when it is serious: "I don't know", a structural miss, a confident miss, or a second miss in a row.
+- On **proficient or mastered**, a miss counts only when it is at a level you have already shown: out of context, or at a rung no higher than your highest. Struggling with a harder climb is not a regression.
+- It lowers the stage **two levels** when it is both confident (certainty 80+) and conceptual (a cue or structural miss), or, on mastered, when it is either.
+- "I don't know" is a miss, never a guess.
+
+Help on a mastered topic in a mixed context ("heavy help retest") moves it down one level. A **partial** answer moves a new topic to familiar and a mastered one in a mixed context down one level.
+
+Gaps: a teach check with intent `repair` and a `gap` slug opens that gap on the entity. A proficient or mastered entity drops one level; while any gap is open, nothing reaches proficient. A correct answer in a `review` or `exam` check closes the gap.
+
+Each change is a **transition** with a direction: `up`, `down`, `recovered` (back up after a regression, not past the previous peak) or `reaffirmed` (a spaced success at the same stage).
+
+## Freshness
+
+Time never lowers a stage. Freshness says when to recheck, independently of the stage:
+
+- `fresh` until 0.7 of the topic's half-life has passed since its last success;
+- `aging` until 1.3 of it;
+- `due` after that.
+
+The half-life starts at 3 days for familiar, 7 for proficient and 14 for mastered. Each spaced success at proficient or above multiplies it by 1.8, up to 180 days. A counted miss sets it back to 3 days.
+
+**Implicit refresh.** An independent success that is not a guess, at rung 4+ or on a topic already proficient, also refreshes the topic's direct prerequisites that are proficient or mastered. Their last-success mark moves forward by 35% of their half-life, never past the success itself. Their stage does not change.
+
+**Retests.** A graded answer on a proficient or mastered topic, spaced from its last success, is a retest. It "held" when it was correct without heavy help. Retention reports group retests by how long it had been (up to 3, 7, 30 days, and longer).
+
+## Root-cause radar
+
+When a topic shows two misses within 30 days, or one cue or structural miss, the radar walks its prerequisites up to three levels and lists the suspects, nearest first:
+
+- `unverified`: no evidence at all;
+- `fragile`: only attempted;
+- `familiar-only`: never strong;
+- `due`: not checked for too long;
+- `open-gap`: a gap is still open.
+
+Prerequisites come from:
+
+- the plan trees' edges;
+- the Atlas's `requires` edges, from the last nodes of the required plan to the first nodes of the plan that needs it;
+- the graph's chains (each premise is a prerequisite of the conclusion).
+
+## Sources of evidence
+
+**Teaching.** Every answered teach check tagged with a plan node:
+
+- quiz checks, explain checks and teach-variant plugin questions;
+- a quiz answer is graded by its option; "I don't know" is a miss; an explain answer the tutor grades only in prose is `ungraded` (it counts but moves nothing until M5's explain verdict);
+- the check's intent (`review` and `exam` are a mixed context), rung, gap, opened hints and stated confidence are kept.
+
+Predictions are left out (they come before the step is taught), and so are dismissed, unanswered and failed checks.
+
+**Practice.** Every concluded practice problem with targets:
+
+- solved (with or without hints) is correct; moved on or surrendered is incorrect;
+- the hint rung and the type of miss are kept;
+- when the session was started from the target alone, the target was given away: the answer is not independent and not a mixed context.
+
+Dismissed problems are no practice.
+
+**Question bank.** Every graded answer to a question with a topic or links ([below](#answers-as-evidence)).
+
+**Not yet:** flashcard reviews. The engine already handles flashcards (a correct review moves a new topic to familiar and refreshes freshness; a miss resets the half-life) but none are recorded yet.
+
+## Backfill and sync
+
+The first read of `/api/mastery/*` folds every existing session into the ledger, so old work counts from day one. After that, a light trigger (started in `instrumentation.ts`) listens for settled turns, record writes and session-list changes and syncs 1.5 seconds after the last one. Each sync folds only the session files whose signature (modification time and size) changed.
+
+The ledger is **independent of the sessions**:
+
+- deleting a session keeps its evidence (its touched topics stay, marked `chat-deleted`; untouched ones go);
+- a node removed from a plan keeps its history (`node-removed`);
+- a deleted proposition keeps its history (`proposition-deleted`).
+
+Evidence is final once stored, with one exception: an `ungraded` answer graded later replaces its earlier record.
+
+**Turning it off** (`PATCH /api/mastery/settings {"enabled": false}`) stops recording; the ledger is kept and stays readable.
+
+**Reset** (`DELETE /api/mastery/reset`) clears the ledger and records only work done from then on. **Rebuild** (`POST /api/mastery/backfill {"rebuild": true}`) clears it and re-imports every live session; the history of deleted sessions is lost.
+
+## Storage
+
+Everything lives under `<data>/mastery/`:
+
+| File | Content |
+|---|---|
+| `events.jsonl` | Append-only evidence, one event per line. A later line with the same dedupe key replaces an earlier one (regrades). A torn line is skipped. |
+| `entities.json` | Entity snapshots (titles survive deletion) and each teaching session's plan edges. |
+| `sync.json` | Each session file's last folded signature, the reset cutoff, backfill and sync dates. |
+| `snapshot.json` | The last replay (a cache, rebuilt freely). |
+| `settings.json` | On/off. |
+
+## API
+
+Reads follow the same-origin rule. Writes also need the header `x-learnharness-mastery: 1`. Errors carry `{ error }`.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/mastery/overview[?kind=&chatId=]` | Every entity with its stage and freshness, counts per kind and freshness, the root-cause radar. |
+| `GET /api/mastery/entity/<key>[?limit=]` | One entity: its events and transitions (newest first), prerequisites, dependents, root cause. |
+| `GET /api/mastery/timeline[?days=&direction=&overconfident=1&kind=&chatId=&limit=&weeks=]` | Transitions, weekly stage distribution, calibration, miss profile, retention. |
+| `POST /api/mastery/backfill` | `{ force?, rebuild? }`: fold now (refused with 409 while off). |
+| `GET`/`PATCH /api/mastery/settings` | `{ enabled }`. |
+| `DELETE /api/mastery/reset` | Clear the ledger; record only new work. |
+
+Every change is announced on the server event bus as `mastery-changed`.
+
+## Question bank (M2)
+
+The **Questions** door in the sidebar opens `/questions`. Study time counts the time spent there under its own kind, `questions` ("Question bank"), and starts the timer on the first answer when auto-start is on.
+
+### Questions
+
+A question is one of three kinds:
+
+- **Multiple choice:** 2 to 6 options, exactly one right. Each option may explain why it is right, or why it tempts and fails, and a wrong option may name the miss it usually reveals.
+- **True or false:** the verdict, its explanation and the miss a wrong verdict usually reveals.
+- **Open-ended:** a reference to compare against: a final answer, solution steps (up to 20, revealed one at a time) or a commented solution.
+
+Every question may also have:
+
+- up to 3 hints, least revealing first;
+- a commentary, shown after answering;
+- a topic and up to 12 links to plan nodes or propositions;
+- a rung (1 Recognize to 6 Construct; new questions start at 3);
+- a difficulty, tags and a source (book, exam, board, year, page);
+- a personal note and a flag for review.
+
+Statements, options and solutions are Markdown with math and code. The Living Glossary works on them, but it does not give away what is being asked before the answer.
+
+The editor creates and changes questions by hand. Questions from material, generation and sessions come with M3.
+
+### Topics and notebooks
+
+**Topics** are a tree of subjects and subtopics. Each topic is a mastery entity (`topic:<id>`), so every answer moves its stage. Deleting a topic moves its subtopics and questions up a level; its mastery history is kept (`topic-deleted`).
+
+**Notebooks** are lists of questions:
+
+- A notebook you make is a fixed list. "Save as notebook" keeps what the filter matches at that moment; questions are added or removed from their menu.
+- A **smart notebook** is recomputed on every read:
+
+| Smart notebook | A question belongs when |
+|---|---|
+| Misses to recover | Its last answer was wrong or partly right. |
+| Sure and wrong | It was missed while certain and not answered right since. |
+| Right by guessing | Its last answer was right, but a guess. |
+| Ready to consolidate | A topic of it is proficient and spaced: one more strong answer in a mixed context can make it mastered. |
+| Fading | A topic of it is aging or due. |
+
+### Finding questions
+
+The filter bar combines a search over statements, options, commentary and tags with chips for topics (each includes its subtopics), status, kind, difficulty, rung range, origin and tags. Counts update as you filter. Sorting is by newest, oldest, most missed, longest unseen or rung.
+
+From what matches, you can:
+
+- **practice these** (all of them, in order);
+- **start an exam** (a random sample of a chosen size, mixed across topics, with an optional time limit);
+- **save it as a notebook**;
+- start practice from one question ("Practice from here").
+
+The panel on the left lists all questions, the smart notebooks, your notebooks, the topic tree and the last 10 runs. Its settings box turns on **Ask how sure I am before every answer**.
+
+### Runs
+
+Each practice session is a **run**, with one of four modes:
+
+| Mode | Questions | Feedback |
+|---|---|---|
+| Practice (`drill`) | What you chose, in order | After each answer |
+| Exam | A seeded random sample, topics interleaved | At the end |
+| Mastery challenge | One question per topic, by priority (below) | After each answer |
+| Prerequisite check (`root_cause`) | Two questions per prerequisite the radar suspects behind a topic's misses, nearest first | After each answer |
+
+A **mastery challenge** takes 8 topics by default, in this order:
+
+1. topics that regressed;
+2. fragile ones (attempted or familiar);
+3. proficient ones ready to become mastered;
+4. mastered or proficient ones that are aging or due.
+
+For each topic it prefers a question never answered, then the one answered longest ago (not within the last day). Topics with no usable question are listed at the top of the run, so you can write questions for them. The prerequisite check is available in the API; its button comes with the Mastery screen (M4).
+
+A run holds up to 500 questions. A run is a **mixed context** when its questions span more than one topic.
+
+### Answering
+
+| Key | Action |
+|---|---|
+| A–F or 1–6 | Pick an option (Shift+click or right-click strikes one out) |
+| C / T, E / F | True (Certo) or false (Errado) |
+| 7 / 8 / 9 | Confidence: guess, unsure, certain |
+| 0 | I don't know |
+| H | Next hint |
+| Enter | Confirm (on an open-ended question, first show the solution), or go to the next question once answered |
+| Ctrl+Enter | Confirm from the open answer box |
+| ← / P, → / N | Previous or next question |
+
+An open-ended question has a draft box (dictation and the shared notebook can send text to it). **Compare with the solution** shows the reference and the solution steps one at a time. You then grade yourself as right, partly right or wrong, and name what went wrong when you missed.
+
+After answering you see:
+
+- whether you were right;
+- every option's explanation, with your choice and the right one marked;
+- a warning after a confident miss or a lucky guess;
+- the commentary;
+- how your mastery changed.
+
+You can name or change the type of miss, write a note and flag the question.
+
+In an exam, answers are saved as drafts you can change until you finish. The timer is calm and can be hidden; when time runs out the exam finishes on its own (the server accepts answers for 30 more seconds). Open-ended answers are graded by you after the exam, from the report.
+
+The **report** shows accuracy, answered and skipped, mean and total time, the stage changes, accuracy by topic, the topics left without questions and every question with its outcome. From it you can practice the misses again or start a new mastery challenge.
+
+The notebook shared by the bank's runs is the pseudo-session `question-bank`.
+
+### Answers as evidence
+
+Each graded answer is one ledger event (`source: "questions"`) for the question's topic and links:
+
+- **Outcome:** right, partly right or wrong as graded. "I don't know" is a miss.
+- **Context:** mixed when the run spans more than one topic.
+- **Rung:** the question's.
+- **Help:** the hints opened, out of the question's hints.
+- **Confidence:** guess, unsure or certain, when given.
+- **Miss type:** the option's or verdict's own, or the one you named.
+
+Changing a self-grade or the type of miss replaces the event (same dedupe key). Skipped questions record nothing. Glossary lookups are kept with the answer but do not count toward mastery. With mastery recording off, answers are kept in the bank but no evidence is recorded.
+
+Time on a question counts while you are on it, up to 30 minutes per visit.
+
+### Storage
+
+Everything lives under `<data>/questions/`:
+
+| File | Content |
+|---|---|
+| `store.json` | Questions, topics, notebooks and runs (the last 200 finished runs; unfinished ones are always kept). |
+| `attempts.jsonl` | Append-only answers, one per line. A later line with the same id is a regrade. A torn line is skipped. |
+| `settings.json` | `requireConfidence`, `autoCaptureMistakes`, optional `model` and `thinkingLevel`. |
+| `jobs.json` | Extraction and generation batch jobs (last 40 finished jobs + all running). |
+| `sources/<id>.json` | Converted Markdown of uploaded PDFs/text files kept out of `store.json`. |
+| `side-chats/<questionId>.json` | Persisted side-chat thread for a question. |
+
+Deleting a question removes it from notebooks; its answers and its ledger evidence stay.
+
+### API
+
+Reads follow the same-origin rule. Writes also need the header `x-learnharness-questions: 1`. Errors carry `{ error }`.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/questions` | The bank: settings, totals, topics with counts, notebooks, smart notebook counts, tags, recent runs. |
+| `POST /api/questions` | Create a question. |
+| `POST /api/questions/query` | `{ filter, sort, offset, limit }`: matching questions with their stats, topic path and link titles; total and counts. |
+| `GET`/`PATCH`/`DELETE /api/questions/item/<id>` | One question with its answers; change it (sent fields replace, `null` clears); delete it. |
+| `POST /api/questions/topics`, `PATCH`/`DELETE /api/questions/topics/<id>` | `{ name, parentId? }`. A topic cannot move under itself. |
+| `POST /api/questions/notebooks` | `{ name, questionIds? }` or `{ name, filter, sort? }` (what matches now). |
+| `PATCH`/`DELETE /api/questions/notebooks/<id>` | `{ name?, questionIds?, add?, remove? }`. |
+| `POST /api/questions/runs` | Start a run: `{ mode: "drill" \| "exam", questionIds? \| filter, sort?, startAt?, size?, timeLimitMinutes? }`, `{ mode: "challenge", size? }` or `{ mode: "root_cause", entityKey }`. Returns `{ run, gaps }`; `run` is null when nothing fits. |
+| `GET /api/questions/runs/<id>` | The run, its questions and answers, the report, topic paths and titles. |
+| `POST /api/questions/runs/<id>/answer` | `{ questionId, answer, confidence?, hintsRevealed, glossaryReveals, elapsedMs, selfGrade? }`. |
+| `POST /api/questions/runs/<id>/finish` | Finish; an exam is graded now. |
+| `POST /api/questions/runs/<id>/grade` | `{ questionId, selfGrade }`: an open-ended exam answer. |
+| `PATCH /api/questions/attempts/<id>` | `{ selfGrade }` or `{ missClass }`. |
+| `GET`/`PATCH /api/questions/settings` | `{ requireConfidence }`. |
+| `GET /api/questions/links?q=` | Plan nodes and propositions to link. |
+
+Every change is announced on the server event bus as `questions-changed`.
+
+## Acquisition and AI escalation (M3)
+
+Solving questions in the bank stays local and costs zero model tokens. Model work runs only when you explicitly request it (or when you opt into auto-capture, which itself is deterministic and makes no model calls).
+
+### Import PDF / text extraction
+- Click **Import PDF** in `/questions` and choose a PDF (up to 25 MiB / 1,000 pages) or UTF-8 text/Markdown file. The host's shared `pdf-ops` / `pdf-markdown` converter extracts text pages and reports notices for image-only pages.
+- Choose an optional page range (`Start page`–`End page`), source label, exam board, year, topic, notebook, and whether to generate commented solutions/hints when the file lacks them.
+- **Preflight** shows the exact chunk count and estimated input tokens before any model call begins.
+- Extraction runs in background chunks (concurrency 2); accepted chunks save immediately so partial progress survives cancellation or errors. Failed/cancelled chunks can be retried individually without re-running completed chunks.
+
+### Commit & Check generation
+- Click **Generate** in `/questions` (or **Generate missing questions** on a Mastery Challenge gap) and pick one of three grounding sources:
+  1. **By study request** (free prompt + optional exam board/style);
+  2. **From Atlas / course** (select crystallized plan nodes, inheriting plan goals, dependencies and course symbols);
+  3. **From Knowledge Graph** (select propositions, preserving direct reasoning chains and joint premises).
+- Every generated question passes the **Commit & Check** worker (`src/agent/subagents/question-worker.ts`): the model must commit a full worked verification (`commitProof`), run a `shortcutCheck` and `uniquenessCheck`, attach diagnostic `missClass` + explanations to every MCQ distractor, include progressive hints, and pass `parseQuestionDraft` + duplicate-stem checks at the submit seam (repairing in the same turn on rejection).
+- Batches run sequentially (up to 6 questions per call) so later batches never repeat earlier stems, with preflight token estimation before starting.
+
+### Capturing from sessions
+- **1-click capture:** every answered `quiz` / `explain` card in Teaching and every concluded (non-dismissed) practice problem has a **Save to bank** button. Capture is deterministic (zero model calls) and idempotent by `(chatId, callId)`, preserving plan/graph links, rung, hints, options, and solutions.
+- **Optional auto-capture:** turning on **Auto-capture mistakes from lessons and practice** (in the bank panel or **Settings → Agent → Question bank**) listens to `turn-settled` and automatically saves missed teach checks and struggled practice problems into the **Session mistakes** notebook.
+
+### Surgical AI escalation
+- **Open-ended AI grading:** open-ended questions accept optional photos of handwritten/notebook work (uploaded via `/api/attachments`) alongside typed text. Click **Grade with AI** to get a structured verdict (`correct | partial | incorrect`), `missClass`, localized `firstBreak`, and a minimal next `hint`, recorded in the Mastery Ledger (`gradedBy: "ai"`). You can override the grade manually at any time.
+- **Question side-chat:** click **Ask for a nudge** (spoiler-guarded before answering) or **Ask about this question** (after answering) to open a persisted streaming side-chat grounded on the question, options/solution, your attempt, and linked graph/plan concepts.
+- **Send to Anki:** when Anki is enabled, 1 click queues a retrieval card (`question:<id>`) carrying the question stem, answer key, commentary, and missed distractor pitfall.
+- **Practice this gap:** 1 click creates a focused Practice session pre-loaded with the question's linked graph propositions and an opening prompt describing what broke.
+
+### Model override & Settings
+Under **Settings → Agent → Models → Question bank**, you can optionally pick a dedicated model and thinking level for extraction, generation, AI grading and question side-chat; unset follows the **Strong** slot.
+
+### M3 API routes
+| Route | Purpose |
+|---|---|
+| `POST /api/questions/sources` | Multipart upload and PDF/text-to-Markdown conversion. |
+| `POST /api/questions/extract/preflight` | Page-range chunk & token estimate before extraction. |
+| `POST /api/questions/extract` | Start background extraction job. |
+| `GET /api/questions/generate/sources` | Courses/plans/nodes and graph propositions available for generation. |
+| `POST /api/questions/generate/preflight` | Batch & token estimate before generation. |
+| `POST /api/questions/generate` | Start background Commit & Check generation job. |
+| `GET /api/questions/jobs`, `DELETE /api/questions/jobs/<id>` | List or dismiss jobs. |
+| `POST /api/questions/jobs/<id>/cancel`, `POST /api/questions/jobs/<id>/retry` | Cancel a running job or retry only failed/cancelled chunks. |
+| `GET`/`POST /api/questions/capture` | List saved session call IDs or 1-click capture a teach/practice call. |
+| `POST /api/questions/runs/<id>/ai-grade` | Optional AI grading for an open-ended answer (text + optional images). |
+| `GET`/`POST`/`DELETE /api/questions/item/<id>/side-chat` | Persisted streaming NDJSON side-chat for a question. |
+| `POST /api/questions/item/<id>/anki` | 1-click Send to Anki. |
+| `POST /api/questions/item/<id>/practice` | Prepare focused Practice session escalation payload. |
+
+## Mastery and evolution screen (M4)
+
+The **Mastery** door in the sidebar opens `/mastery` (sibling to `/questions`), backed by the persistent mastery ledger with live `mastery-changed` and `questions-changed` updates.
+
+### Three views
+1. **Mastery map (`?tab=map`):**
+   - **Mastery challenge banner:** summarizes today's actionable topics (slipped, fragile, ready to master after 12h+ spacing, fading) with a 1-click **Start mastery challenge** button that launches a mixed run in `/questions`.
+   - **Root-cause radar:** highlights topics failing recently alongside their suspected DAG prerequisites (`unverified`, `fragile`, `familiar-only`, `due`, `open-gap`) with a 1-click **Check prerequisites** button (`mode: "root_cause"`).
+   - **Khan-inspired Mastery Strips:** compact stage blocks (`not_started` → `attempted` → `familiar` → `proficient` → `mastered` with crown), orthogonal freshness dots (`aging`/`due`), and regression/overconfidence markers, grouped by **Courses / Atlas → Plans**, **Bank topics**, or **Knowledge Graph propositions**, with instant search, quick filters, and a **Strips / Labels** toggle.
+   - **Entity detail drawer (`?entity=<key>`):** clicking any block opens its full stage/freshness/gap summary, navigable DAG prerequisites & dependents, suspected root causes, direct links to **Practice in bank** (`/questions?topic=` or `?link=`), **Generate questions** (`/questions?generate=`), **Check prerequisites**, **Open course**, and full chronological transitions and evidence events.
+2. **Evolution (`?tab=evolution`):**
+   - Chronological feed grouped by day showing every stage transition (`Moved up`, `Slipped back`, `Recovered`, `Reaffirmed`) with reason, source, rung, miss class, and `Sure and wrong` markers, filterable by direction and window (`14d` / `30d` / `90d` / `1y`).
+3. **Diagnosis & trends (`?tab=diagnosis`):**
+   - Weekly stacked SVG progression chart across the 5 stages.
+   - **Confidence calibration** (Guess / Unsure / Certain bands + Teaching slider bins) comparing stated certainty against actual accuracy.
+   - **Why mistakes happen** breakdown by `missClass`, `"I don't know"`, and `Sure and wrong`.
+   - **Spaced retention & study effort:** retest hold rates across elapsed buckets (`≤3d`, `4–7d`, `8–30d`, `>30d`) paired with monthly study time from `/api/study-time/stats`.
+
+### Ledger controls
+The top-bar settings strip toggles automatic mastery recording, triggers manual sync or full rebuild from live sessions, and offers a confirmed ledger reset.
+
+## Deep ecosystem integration (M5)
+
+### Silent verdict for free-response `explain` checks
+- `src/agent/tools/check-verdict.ts` provides the silent `record_check_verdict` tool (`{ toolCallId, verdict: "correct" | "partial" | "incorrect", missClass?, note? }`) in the teacher registry.
+- It renders nothing in the chat transcript (`components/plugin-renderers.tsx`) and is omitted from session markdown exports (`src/core/session-markdown.ts`).
+- `src/core/atlas.ts` (`collectTeachSignalsLh` and `collectTeachSignalsView`) reads the real verdict when present while preserving full backward compatibility with older chats that have no verdict call.
+- `src/core/mastery/backfill.ts` (`teachMasteryEvents`) folds the verdict and optional `missClass` directly into the mastery ledger.
+
+### Compaction-proof `<learner_mastery>` digest
+- `src/core/mastery/context.ts` (`masteryContextNote`) builds a compact, bounded `<learner_mastery>` digest summarizing recently slipped topics, recent illusions of competence (sure and wrong), spaced proficient topics ready for `C3` consolidation, due mastered topics, and suspected DAG root causes.
+- `src/server/mastery/store.ts` (`readMasteryContextNote`) computes it per Teaching or Practice turn and injects it into the system prompt tail alongside `<course_atlas>` via `src/server/chat-handler.ts` and `src/agent/teacher-agent.ts`.
+
+### Atlas & Knowledge Graph integration
+- **Macro Atlas (`components/atlas-view.tsx`)**: each plan card displays a compact `MasteryStrip` for its nodes plus review/gap counts.
+- **Micro Plan (`components/atlas-view.tsx`, `components/atlas-mastery-tabs.tsx`)**: adds a `Graph | Mastery | Questions` switcher grouping nodes by mastery stage and listing linked bank questions with 1-click practice/generate links.
+- **Knowledge Graph (`components/graph-view.tsx`, `components/mastery/proposition-mastery-badge.tsx`)**: proposition cards show a discrete Stage + Freshness badge, linked bank question count, and a direct **Practice in bank** / **Generate questions** action.
+
+### Settings & global shortcuts
+- **Settings → Agent → Questions & Mastery** (`components/questions/question-settings-rows.tsx`) adds the automatic mastery tracking toggle plus explicit **Resync history** and confirmed **Reset history** controls.
+- Global shortcuts (`src/core/keyboard.ts`, `components/keyboard-shortcuts.tsx`): **Ctrl+Shift+Q** opens `/questions` and **Ctrl+Shift+M** opens `/mastery`.
+
+## Architecture
+
+- **Core (`src/core/mastery/`, browser-safe, pure):**
+  - `contract.ts`: types, keys, parsers, settings;
+  - `engine.ts`: the deterministic replay;
+  - `freshness.ts`: half-lives, spacing, study days;
+  - `dag.ts`: prerequisite edges, ancestors, implicit refresh, root-cause radar;
+  - `backfill.ts`: the fold of a session record into evidence, entities and edges;
+  - `analytics.ts`: timeline filter, stage series, calibration, miss profile, retention;
+  - `views.ts`: the overview, entity detail and timeline payloads.
+- **Server (`src/server/mastery/`):**
+  - `store.ts`: the ledger files, sync, replay cache, reset, `recordMasteryEvents` for the bank;
+  - `settings.ts`;
+  - `trigger.ts`: the debounced event-bus trigger;
+  - `http.ts`: the route handlers, wired under `app/api/mastery/`.
+- **Bank core (`src/core/questions/`, browser-safe, pure):**
+  - `contract.ts`: types, limits, keys, parsers, settings;
+  - `grading.ts`: grading an answer and turning it into ledger evidence;
+  - `filter.ts`: per-question stats, statuses, smart notebooks, filters, sorting, counts;
+  - `challenge.ts`: mixed context, interleaving, the seeded exam, the mastery challenge, the prerequisite check;
+  - `report.ts`: a run's report.
+- **Bank server (`src/server/questions/`):**
+  - `store.ts`: the bank files, caches and `questions-changed`;
+  - `bank.ts`: topics, questions, notebooks, queries, runs, answers and regrades, with the ledger behind injectable dependencies;
+  - `http.ts`: the route handlers, wired under `app/api/questions/`.
+- **Bank screen:** `app/questions/page.tsx` and `components/questions/`:
+  - `questions-screen.tsx`: the page, its panel and the editor;
+  - `question-browser.tsx`: filters, list and run bar;
+  - `question-runner.tsx`: a run, its keys, timer and notebook;
+  - `question-card.tsx`: one question before and after answering;
+  - `run-report.tsx`, `question-editor.tsx`, `api.ts`, `labels.ts`, `topics.ts`.
+- **Upstream hooks** (marked `Fork`):
+  - the `mastery-changed` and `questions-changed` events in `src/core/events.ts`;
+  - the core and server barrels, and `instrumentation.ts`;
+  - the sidebar's Questions door (`components/sidebar.tsx`);
+  - the `questions` study kind (`src/core/study-time/`, `components/study-time/`).
+- **Tests:**
+  - `tests/mastery-engine.test.ts`, `mastery-dag.test.ts`, `mastery-backfill.test.ts`, `mastery-analytics.test.ts`, `mastery-store.test.ts` (golden sessions, sync, reset, HTTP, trigger);
+  - `tests/questions-filter.test.ts` (contract, grading, stats, filters, smart notebooks), `questions-challenge.test.ts` (runs), `questions-attempts.test.ts` (the bank against a temporary data folder, the ledger, HTTP), `questions-ui.test.tsx` (the card's states, page helpers).

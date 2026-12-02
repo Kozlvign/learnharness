@@ -59,7 +59,7 @@ export interface StudyAnalyticsInput {
 }
 
 function emptyByKind(): Record<StudyKind, number> {
-	return { teach: 0, practice: 0, flashcards: 0, general: 0 };
+	return { teach: 0, practice: 0, flashcards: 0, questions: 0, general: 0 };
 }
 
 function resolveBlock(
@@ -78,7 +78,7 @@ function resolveBlock(
 	const folderLabel = liveFolderName ?? record.folderName ?? "Unfiled";
 
 	const sessionKey = record.chatId ?? null;
-	const sessionLabel = liveChat?.title ?? record.chatTitle ?? (record.kind === "flashcards" ? "Flashcards" : null);
+	const sessionLabel = liveChat?.title ?? record.chatTitle ?? (record.kind === "flashcards" ? "Flashcards" : record.kind === "questions" ? "Question bank" : null);
 
 	return {
 		record,
@@ -228,9 +228,9 @@ export function computeStudyStats(input: StudyAnalyticsInput): StudyTimeStatsRes
 		fEntry.blockCount += 1;
 		folderMap.set(b.folderKey, fEntry);
 
-		// Session aggregation (named chats + flashcards + general bucket)
+		// Session aggregation (named chats + flashcards + question bank + general bucket)
 		const sKey = b.sessionKey ?? `__kind_${b.record.kind}`;
-		const sLabel = b.sessionLabel ?? (b.record.kind === "flashcards" ? "Flashcards" : "General study");
+		const sLabel = b.sessionLabel ?? (b.record.kind === "flashcards" ? "Flashcards" : b.record.kind === "questions" ? "Question bank" : "General study");
 		const sEntry = sessionMap.get(sKey) ?? {
 			key: sKey,
 			label: sLabel,

@@ -77,6 +77,7 @@ function contextDisplayLabel(context: StudyContext): string {
 		return context.folderName ? `${context.folderName} · ${context.chatTitle}` : context.chatTitle;
 	}
 	if (context.kind === "flashcards") return "Flashcards";
+	if (context.kind === "questions") return "Question bank";
 	if (context.folderName) return context.folderName;
 	return "General study";
 }
@@ -143,7 +144,7 @@ export function StudyTimerPillView({
 	const showReconcileCard = Boolean(pendingAway) && !popoverOpen;
 
 	const activeContext = isIdle ? routeContext : timer.context;
-	const canPickFolder = activeContext.chatId === null && activeContext.kind !== "flashcards" && folders.length > 0;
+	const canPickFolder = activeContext.chatId === null && activeContext.kind !== "flashcards" && activeContext.kind !== "questions" && folders.length > 0;
 
 	const alignRight = variant === "topbar";
 
