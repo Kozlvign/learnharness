@@ -23,6 +23,7 @@ import {
 	ensureAntigravityStatus, markAntigravitySignedOut, rememberAntigravityContextWindow,
 } from "./connection.ts";
 import { dropSession, findLive, findRecord, openSession, pauseSession, rememberSession, SessionError, type LiveSession, type SessionConfig } from "./session.ts";
+import { LeakedToolCallFilter, leakedToolRetryPrompt } from "./leaked-tool-call.ts";
 import { attachedUserContent, conversation, fingerprint, pausedResultsBlocks, replayBlocks, requestShape, toolResultContent, userBlocks, type AcpContent, type ConversationMessage } from "./transcript.ts";
 
 type ErrorKind = "missing" | "outdated" | "signed-out" | "background" | "limit" | "auth" | "unavailable" | "cancelled" | "failed";
@@ -233,6 +234,8 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /** How long calls the model made together may take to reach the endpoint. */
 const GROUP_MS = 150;
+/** At most one internal recovery prompt when agy leaks a tool call as plain text. */
+const MAX_LEAK_RETRIES = 1;
 
 /** Streams agy's next response into pi events, up to its first tool call
  * or the end of its turn. */
@@ -260,6 +263,12 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 		else (block as ThinkingContent).thinking += text;
 		push({ type: kind === "text" ? "text_delta" : "thinking_delta", contentIndex: open.index, delta: text, partial: message });
 	};
+	const toolNames = session.config.tools.map((tool) => tool.name);
+	let filter = new LeakedToolCallFilter(toolNames);
+	let leakRetries = 0;
+	let suppressRetryText = false;
+	const hasNonEmptyText = () => message.content.some((block) => block.type === "text" && block.text.trim().length > 0);
+	const emitText = (text: string) => { if (text && !suppressRetryText) append("text", text); };
 	const usage = message.usage;
 	const settle = () => { usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite; };
 	let spanUsed = 0;
@@ -273,10 +282,11 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 		if (next.done) throw new BridgeError("failed", session.failure ?? "Antigravity stopped unexpectedly");
 		const event = next.value;
 		switch (event.type) {
-			case "text": append("text", event.text); break;
+			case "text": emitText(filter.push(event.text)); break;
 			case "thought": append("thinking", event.text); break;
 			case "usage": sized(event); break;
 			case "tool": {
+				emitText(filter.flush());
 				start();
 				close();
 				const calls = [event];
@@ -303,6 +313,23 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				return;
 			}
 			case "end": {
+				emitText(filter.flush());
+				if (event.stopReason === "cancelled") throw new BridgeError(signal.aborted ? "cancelled" : "failed", "Antigravity stopped the turn");
+				if (event.stopReason === "refusal") throw new BridgeError("failed", "the model declined to answer");
+				if (filter.leaked && leakRetries < MAX_LEAK_RETRIES) {
+					const leakedTool = filter.toolName;
+					const alreadyWroteProse = hasNonEmptyText();
+					leakRetries++;
+					suppressRetryText = alreadyWroteProse;
+					close();
+					spanUsed = 0;
+					filter = new LeakedToolCallFilter(toolNames);
+					session.send([{ type: "text", text: leakedToolRetryPrompt(leakedTool, alreadyWroteProse) }]);
+					break;
+				}
+				if (leakRetries > 0 && !hasNonEmptyText()) {
+					throw new BridgeError("failed", "Antigravity emitted a malformed tool call as text");
+				}
 				start();
 				close();
 				const totals = event.usage;
@@ -314,8 +341,6 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 					if (totals.thoughtTokens) usage.reasoning = totals.thoughtTokens;
 				} else usage.input = spanUsed;
 				settle();
-				if (event.stopReason === "cancelled") throw new BridgeError(signal.aborted ? "cancelled" : "failed", "Antigravity stopped the turn");
-				if (event.stopReason === "refusal") throw new BridgeError("failed", "the model declined to answer");
 				message.stopReason = event.stopReason === "max_tokens" ? "length" : "stop";
 				push({ type: "done", reason: message.stopReason as "stop" | "length", message });
 				return;
