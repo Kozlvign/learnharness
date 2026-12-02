@@ -75,7 +75,7 @@ import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/comp
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
 import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
-import { QuestionDock } from "@/components/question-dock";
+import { QuestionDock, questionCardLabel } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
 import { PluginQuestionPart } from "./plugin-question-part";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
@@ -147,7 +147,8 @@ import { MessageReadAloud } from "@/components/reading/message-read-aloud";
 import { messageSpeechMarkdown, SessionReading } from "@/components/reading/session-reading";
 import { SidePanelContext, type SidePanelControls } from "@/components/side-panel-context";
 // Fork: notebook (docs/notebook.md).
-import { NOTEBOOK_HINT_REQUEST, NotebookDrawer, notebookHintContent, notebookShowsWork, type NotebookHintRequest, type NotebookPeek, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
+import { NOTEBOOK_HINT_REQUEST, NotebookDrawer, notebookHintContent, notebookShowsWork, type NotebookHintRequest, type NotebookPeek, type NotebookPeekOptions, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
+import { displayedOptionLetter, emptyDockSelection, normalizeQuizType, parseAskInput, parseExplainInput, parseQuizInput, questionDisplayOptions, toggleOption, type AskToolInput, type DockSelection, type QuizToolInput, type SelectMode } from "@/src/core";
 import { NotebookDockButton } from "@/components/notebook/notebook-button";
 import { useNotebookDock } from "@/components/notebook/use-notebook";
 import { uploadImageFile } from "@/components/attachments/use-composer-images";
@@ -3073,6 +3074,42 @@ export function DockOverlay({
 	// Fork: progressive hints (docs/rigor.md): one count per question, shared by
 	// the question dock and the notebook's peek strip, sent with the answer.
 	const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
+	// Fork: notebook (docs/notebook.md): selection shared live between QuestionDock
+	// and the notebook's options panel, plus local visual strikeout per question.
+	const [dockSelections, setDockSelections] = useState<Record<string, DockSelection>>({});
+	const [eliminatedByQuestion, setEliminatedByQuestion] = useState<Record<string, string[]>>({});
+	const pendingKey = pending && !pluginQuestion ? pending.key : null;
+	const pendingSelection = useMemo(
+		() => (pendingKey ? (dockSelections[pendingKey] ?? initialQuestionDraft?.selection ?? emptyDockSelection()) : emptyDockSelection()),
+		[pendingKey, dockSelections, initialQuestionDraft],
+	);
+	const setPendingSelection = useCallback((next: DockSelection | ((prev: DockSelection) => DockSelection)) => {
+		if (!pendingKey) return;
+		setDockSelections((all) => {
+			const base = all[pendingKey] ?? initialQuestionDraft?.selection ?? emptyDockSelection();
+			const updated = typeof next === "function" ? next(base) : next;
+			return { ...all, [pendingKey]: updated };
+		});
+	}, [pendingKey, initialQuestionDraft]);
+	const toggleEliminatedOption = useCallback((optionId: string) => {
+		if (!pendingKey) return;
+		const current = eliminatedByQuestion[pendingKey] ?? [];
+		const striking = !current.includes(optionId);
+		setEliminatedByQuestion((all) => {
+			const list = all[pendingKey] ?? [];
+			const exists = list.includes(optionId);
+			return { ...all, [pendingKey]: exists ? list.filter((id) => id !== optionId) : [...list, optionId] };
+		});
+		const idx = Number(optionId);
+		if (striking && Number.isInteger(idx)) {
+			setPendingSelection((prev) => {
+				if (!prev.selected.has(idx)) return prev;
+				const selected = new Set(prev.selected);
+				selected.delete(idx);
+				return { ...prev, selected };
+			});
+		}
+	}, [pendingKey, eliminatedByQuestion, setPendingSelection]);
 	const nativeQuestionId = pending && !pluginQuestion ? pending.toolCallId : null;
 	const pendingHints = useMemo(() => (pending && !pluginQuestion ? questionHints(pending.input) : []), [pending, pluginQuestion]);
 	const hintsOpen = nativeQuestionId ? Math.min(revealedHints[nativeQuestionId] ?? 0, pendingHints.length) : 0;
@@ -3438,15 +3475,82 @@ export function DockOverlay({
 	// Fork: notebook (docs/notebook.md): what the peek strip may show (never a
 	// check still behind its invitation) and where "Send to …" puts the notes:
 	// the field dictation reaches with the notebook closed.
+	const parsedPendingForNotebook = useMemo(() => {
+		if (!pending || pluginQuestion) return null;
+		const canonical = pending.tool === "probe" ? "quiz" : pending.tool === "recall" ? "explain" : pending.tool;
+		const parsed = canonical === "quiz"
+			? parseQuizInput(pending.input)
+			: canonical === "explain"
+				? parseExplainInput(pending.input)
+				: parseAskInput(pending.input);
+		if (!parsed) return null;
+		const kind = toolQuestionKind(pending.tool);
+		const questionType = kind === "quiz" ? normalizeQuizType((parsed as { type?: unknown }).type) : undefined;
+		const multiSelect = "multiSelect" in parsed && parsed.multiSelect === true;
+		const rawOptions = kind === "quiz"
+			? (parsed as QuizToolInput).options
+			: kind === "ask"
+				? (parsed as AskToolInput).options
+				: undefined;
+		const ordered = rawOptions?.length
+			? questionDisplayOptions(rawOptions, kind, multiSelect, pending.toolCallId)
+			: null;
+		return {
+			id: pending.key,
+			kind,
+			label: questionCardLabel(pending.tool, kind, questionType),
+			question: parsed.question,
+			details: typeof parsed.details === "string" && parsed.details.trim() ? parsed.details : undefined,
+			multiSelect,
+			ordered,
+		};
+	}, [pending, pluginQuestion]);
 	const notebookQuestion = pending && !pluginQuestion ? (pending.input as { question?: unknown } | undefined)?.question : undefined;
 	const notebookProblem = practice && !pluginPractice ? (practice.input as { statement?: unknown } | undefined)?.statement : undefined;
+	const notebookPeekOptions: NotebookPeekOptions | undefined = useMemo(() => {
+		const info = parsedPendingForNotebook;
+		if (!info || !info.ordered || info.ordered.options.length === 0) return undefined;
+		const selectMode: SelectMode = info.multiSelect ? "multi-select" : "single-select";
+		const eliminated = new Set(eliminatedByQuestion[info.id] ?? []);
+		return {
+			multiSelect: info.multiSelect,
+			items: info.ordered.options.map((opt, idx) => ({
+				id: String(idx),
+				letter: displayedOptionLetter(info.ordered!.optionOrder, idx + 1),
+				label: opt.label,
+				description: info.kind !== "quiz" ? opt.description : undefined,
+				selected: pendingSelection.selected.has(idx),
+				eliminated: eliminated.has(String(idx)),
+			})),
+			onToggle: (id) => {
+				const idx = Number(id);
+				if (Number.isInteger(idx)) setPendingSelection((prev) => toggleOption(selectMode, prev, idx));
+			},
+			onEliminate: toggleEliminatedOption,
+			dontKnow: info.kind === "quiz"
+				? {
+					selected: pendingSelection.dontKnow,
+					onToggle: () => setPendingSelection((prev) => ({ ...prev, selected: new Set(), otherSelected: false, dontKnow: !prev.dontKnow })),
+				}
+				: undefined,
+		};
+	}, [parsedPendingForNotebook, eliminatedByQuestion, pendingSelection, setPendingSelection, toggleEliminatedOption]);
 	const notebookPeek: NotebookPeek | null = (pending || pluginQuestion || unreadablePlugin) && revealPending
 		? { kind: "waiting" }
-		: typeof notebookQuestion === "string" && notebookQuestion.trim()
-			? { kind: "question", text: notebookQuestion }
-			: typeof notebookProblem === "string" && notebookProblem.trim()
-				? { kind: "practice", text: notebookProblem }
-				: null;
+		: parsedPendingForNotebook && parsedPendingForNotebook.question.trim()
+			? {
+				kind: "question",
+				id: parsedPendingForNotebook.id,
+				label: parsedPendingForNotebook.label,
+				text: parsedPendingForNotebook.question,
+				details: parsedPendingForNotebook.details,
+				options: notebookPeekOptions,
+			}
+			: typeof notebookQuestion === "string" && notebookQuestion.trim()
+				? { kind: "question", id: pending?.key, text: notebookQuestion }
+				: typeof notebookProblem === "string" && notebookProblem.trim()
+					? { kind: "practice", id: practice?.toolCallId, text: notebookProblem }
+					: null;
 	const notebookSend: NotebookSendTarget | null = unreadablePlugin || pluginPractice
 		? null
 		: pluginQuestion
@@ -3563,6 +3667,8 @@ export function DockOverlay({
 									hintsRevealed={hintsOpen}
 									onRevealHint={hintsState ? revealHint : undefined}
 									nudge={notebookOpen ? null : nudgeBanner}
+									selection={pendingSelection}
+									onSelectionChange={setPendingSelection}
 								/>
 							) : pluginPractice ? (
 								<PluginProblemDock {...pluginPractice} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
