@@ -1,13 +1,14 @@
 /** The Agent Client Protocol over stdio: newline-delimited JSON-RPC 2.0 with
  * one `agy acp` process. LearnHarness is the client; agy is the agent.
  *
- * Every agy process starts through `startAgy`, one at a time: agy reads the
- * profile's MCP config once, when `authenticate` signs it in, so the file is
- * written for this process, and the next process waits until this one has
- * signed in (and, with tools, connected to its endpoint). */
+ * Every agy process starts through `startAgy` with its own per-process
+ * `--gemini-dir` (its own `config/mcp_config.json` and agent definition, plus a
+ * link to the shared `antigravity-acp` app-data folder for sign-in and saved
+ * conversations). Processes never overwrite each other's MCP config, even when
+ * agy hot-reloads `mcp_config.json` while multiple sessions run concurrently. */
 import { spawn } from "node:child_process";
 import packageJson from "../../../package.json";
-import { AGENT_NAME, antigravityEnv, APP_DATA_DIR, prepareProfile, processTempDir, profileDir, writeMcpConfig, type McpEntry } from "./environment.ts";
+import { AGENT_NAME, antigravityEnv, APP_DATA_DIR, processRunDir, profileDir, type McpEntry } from "./environment.ts";
 import type { AntigravityExecutable } from "./executable.ts";
 
 export class AcpError extends Error {
@@ -139,40 +140,38 @@ export type Spawner = (file: string, args: string[], options: { cwd: string; env
 let spawner: Spawner | undefined;
 export function setAntigravitySpawnerForTests(next: Spawner | undefined): void { spawner = next; }
 
-let chain: Promise<unknown> = Promise.resolve();
 const CONNECT_WAIT_MS = 20_000;
 
-export function agyArgs(login = false): string[] {
-	return ["acp", "--gemini-dir", profileDir(), "--app-data-dir", APP_DATA_DIR, ...(login ? ["--login"] : ["--agent", AGENT_NAME])];
+export function agyArgs(login = false, geminiDir: string = profileDir()): string[] {
+	return ["acp", "--gemini-dir", geminiDir, "--app-data-dir", APP_DATA_DIR, ...(login ? ["--login"] : ["--agent", AGENT_NAME])];
 }
 
-/** Starts one agy process and runs `ready` on it (the handshake), one process
- * at a time (see the module comment). A failed `ready` stops the process. */
-export function startAgy<T = undefined>(options: StartOptions, ready?: (process: AcpProcess) => Promise<T>): Promise<{ process: AcpProcess; value: T }> {
-	const run = async (): Promise<{ process: AcpProcess; value: T }> => {
-		prepareProfile();
-		writeMcpConfig(options.mcp);
-		const temp = processTempDir();
-		const env = antigravityEnv(temp.dir);
-		if (options.login) {
-			// Without a display it prints the link instead of opening a browser here.
-			delete env.DISPLAY; delete env.WAYLAND_DISPLAY;
-		}
-		const args = agyArgs(options.login);
-		const [file, argv] = options.executable.script ? [process.execPath, [options.executable.path, ...args]] : [options.executable.path, args];
-		const child = spawner ? spawner(file, argv, { cwd: options.cwd, env }) : spawn(file, argv, { cwd: options.cwd, env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-		const process_ = new AcpProcess(child, temp.remove);
-		try {
-			const value = ready ? await ready(process_) : undefined as T;
-			return { process: process_, value };
-		} catch (error) {
-			process_.kill();
-			throw error;
-		}
-	};
-	const result = chain.then(run, run);
-	chain = result.catch(() => {});
-	return result;
+/** Starts one agy process with its own isolated `--gemini-dir` and runs `ready`
+ * on it (the handshake). A failed `ready` stops the process. */
+export async function startAgy<T = undefined>(options: StartOptions, ready?: (process: AcpProcess) => Promise<T>): Promise<{ process: AcpProcess; value: T }> {
+	const run = processRunDir(options.mcp);
+	const env = antigravityEnv(run.dir, process.env, process.platform, run.geminiDir);
+	if (options.login) {
+		// Without a display it prints the link instead of opening a browser here.
+		delete env.DISPLAY; delete env.WAYLAND_DISPLAY;
+	}
+	const args = agyArgs(options.login, run.geminiDir);
+	const [file, argv] = options.executable.script ? [process.execPath, [options.executable.path, ...args]] : [options.executable.path, args];
+	let child: ReturnType<typeof spawn>;
+	try {
+		child = spawner ? spawner(file, argv, { cwd: options.cwd, env }) : spawn(file, argv, { cwd: options.cwd, env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+	} catch (error) {
+		run.remove();
+		throw error;
+	}
+	const process_ = new AcpProcess(child, run.remove);
+	try {
+		const value = ready ? await ready(process_) : undefined as T;
+		return { process: process_, value };
+	} catch (error) {
+		process_.kill();
+		throw error;
+	}
 }
 
 /** Waits until a signed-in process has connected to its tool endpoint. */
