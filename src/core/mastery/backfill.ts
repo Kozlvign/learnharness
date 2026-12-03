@@ -145,8 +145,20 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 				block.name === "explain" || (typeof details.correct !== "boolean" && Boolean(text(details.text) ?? text(details.other)))
 					? "open"
 					: "mcq";
-			const hasThinking = Boolean(text(details.thinking) ?? text(details.note));
-			const reasoning = format === "open" ? Boolean(text(details.text) ?? text(details.other)) : hasThinking;
+			const hasImageBlocks =
+				Array.isArray(result.content) && result.content.some((block) => block.type === "image");
+			const attachments = record(details.attachments);
+			const hasAnswerImages =
+				(Array.isArray(attachments?.answer) && attachments.answer.length > 0) ||
+				(Array.isArray(record(details.images)?.answer) && (record(details.images)!.answer as unknown[]).length > 0);
+			const hasThinkingImages =
+				(Array.isArray(attachments?.thinking) && attachments.thinking.length > 0) ||
+				(Array.isArray(record(details.images)?.thinking) && (record(details.images)!.thinking as unknown[]).length > 0);
+			const hasThinking = Boolean(text(details.thinking) ?? text(details.note)) || hasThinkingImages || (format === "mcq" && hasImageBlocks);
+			const reasoning =
+				format === "open"
+					? Boolean(text(details.text) ?? text(details.other)) || hasAnswerImages || hasImageBlocks
+					: hasThinking;
 			const label = clipMasteryLabel(text(args.question));
 			drafts.push({
 				// Stable dedupeKey without `:verdict` suffix so a later `record_check_verdict`

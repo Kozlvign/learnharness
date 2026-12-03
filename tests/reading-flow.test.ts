@@ -35,9 +35,32 @@ function req(opts: { method?: string; body?: unknown; header?: boolean; origin?:
 // ─── the record ───────────────────────────────────────────────────────────────
 
 describe("reading preferences record", () => {
-	it("defaults: concise, math left, focus off, a calm voice, the stuck nudge on at 4 minutes", () => {
+	it("defaults: concise, math left, focus off, a calm voice, the stuck nudge on at 4 minutes, focus & calculation aids on", () => {
 		const prefs = core.sanitizeReadingPrefs(undefined);
-		assert.deepEqual(prefs, { defaultPace: "concise", sessionPaces: {}, leftAlignMath: true, focusMode: false, tts: { voiceURI: "", rate: 1.2, pitch: 0.92 }, stuckNudge: { enabled: true, minutes: 4 } });
+		assert.deepEqual(prefs, {
+			defaultPace: "concise",
+			sessionPaces: {},
+			leftAlignMath: true,
+			focusMode: false,
+			tts: { voiceURI: "", rate: 1.2, pitch: 0.92 },
+			stuckNudge: { enabled: true, minutes: 4 },
+			preSubmitChecklist: true,
+			calcBlocksGuide: true,
+		});
+	});
+
+	it("focus & calculation aids default on, sanitize invalid values, and patch cleanly", () => {
+		const base = core.sanitizeReadingPrefs(undefined);
+		assert.equal(base.preSubmitChecklist, true);
+		assert.equal(base.calcBlocksGuide, true);
+		const sanitized = core.sanitizeReadingPrefs({ preSubmitChecklist: "nope", calcBlocksGuide: false });
+		assert.equal(sanitized.preSubmitChecklist, true);
+		assert.equal(sanitized.calcBlocksGuide, false);
+		const patched = core.applyReadingPrefsPatch(base, { preSubmitChecklist: false, calcBlocksGuide: false })!;
+		assert.equal(patched.preSubmitChecklist, false);
+		assert.equal(patched.calcBlocksGuide, false);
+		assert.equal(core.applyReadingPrefsPatch(base, { preSubmitChecklist: 0 }), null);
+		assert.equal(core.applyReadingPrefsPatch(base, { calcBlocksGuide: "yes" }), null);
 	});
 
 	// Fork: the stuck nudge (docs/reading-flow.md).

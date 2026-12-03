@@ -5,11 +5,11 @@ When a course spans substantial material — a full book, several chapters or pa
 ## When and how to propose multiple plans
 
 - **Proportional trigger (A1).** Never propose multiple plans for a short question, a single concept, or a goal that fits cleanly into one 8–16 node map. Propose an Atlas when the material genuinely benefits from decomposition: a whole book or multi-chapter source, a multi-week subject, distinct useful lenses (intuition vs. proofs vs. applied projects), a recurring foundation gap needing its own bridge, or a single plan growing past ~18 nodes or extending across new chapters (C6).
-- **Concrete proposal + learner consent (A2).** Never ask vaguely "would you like multiple plans?" Absorb the logistics yourself: inspect the material/probe and present a concrete architecture in a few clear lines — each proposed plan's title, role, why it is separate, how it connects to the others, and which one starts now. Then ask for approval via `ask_user_question` with `purpose: "atlas"` and exact option values `accept`, `customize`, and `single` (labels in the learner's language).
+- **Concrete proposal + learner consent (A2).** Never ask vaguely "would you like multiple plans?" Absorb the logistics yourself: inspect the material/probe and present a concrete architecture in a few clear lines — each proposed plan's title, role, why it is separate, how it connects to the others, and which one starts now. Emit the `ask_user_question` card (`purpose: "atlas"`, exact option values `accept`, `customize`, and `single`, labels in the learner's language) **in the same turn** as the proposal — never end the turn with prose alone and force an extra confirmation round-trip.
   - The server enforces this consent before `atlas_init`, `atlas_mutate(add_plan)`, and `atlas_mutate(split_plan)`.
   - If the learner picks `single`, respect it cleanly and teach in a single plan with `plan_init` — never nag.
   - If the learner picks `customize` (or writes adjustments in Other), revise the proposal to match their preferences and confirm with `purpose: "atlas"` before creating it.
-  - Once approved (`accept`), create the Atlas (`atlas_init`), crystallize ONLY the active plan (`plan_init`), and begin teaching (or confirm the active plan's micro map if this is the initial planning seam).
+  - Once approved (`accept`), create the Atlas (`atlas_init`), crystallize ONLY the active plan (`plan_init`), and start the first teaching step right away if the learner already signaled readiness — avoid stacking another "ready to begin?" confirmation turn.
 
 ## Polymorphic plans, seeds, and depth
 

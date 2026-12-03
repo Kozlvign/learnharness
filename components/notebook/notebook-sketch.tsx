@@ -43,7 +43,13 @@ const TOOLS: { id: NotebookTool; label: string; icon: typeof PenLineIcon }[] = [
 const INK_LABELS: Record<NotebookInk, string> = { auto: "Theme ink", blue: "Blue", red: "Red", green: "Green", amber: "Amber" };
 const SIZE_LABELS: Record<NotebookSize, string> = { fine: "Fine", medium: "Medium", bold: "Bold" };
 const SIZE_DOTS: Record<NotebookSize, string> = { fine: "size-1", medium: "size-1.5", bold: "size-2.5" };
-const PAPER_LABELS: Record<NotebookPaper, string> = { plain: "Plain", dotted: "Dotted", grid: "Grid", ruled: "Ruled" };
+const PAPER_LABELS: Record<NotebookPaper, string> = {
+	plain: "Plain",
+	dotted: "Dotted",
+	grid: "Grid",
+	ruled: "Ruled",
+	blocks: "Calculation blocks",
+};
 /** The smallest pointer travel that adds a point. */
 const MIN_STEP = 0.75;
 
@@ -53,6 +59,7 @@ export function notebookPaperStyle(paper: NotebookPaper, pan: XY): CSSProperties
 	const dot = "color-mix(in oklab, var(--foreground) 24%, transparent)";
 	switch (paper) {
 		case "dotted":
+		case "blocks":
 			return { backgroundImage: `radial-gradient(circle, ${dot} 1px, transparent 1.4px)`, backgroundSize: "20px 20px", backgroundPosition: `${pan.x - 10}px ${pan.y - 10}px` };
 		case "grid":
 			return {
@@ -86,9 +93,11 @@ export interface NotebookSketchProps {
 	onUndo(): void;
 	onRedo(): void;
 	onClear(): void;
+	/** Whether the "Calculation blocks" paper layout is offered. */
+	calcBlocksGuide?: boolean;
 }
 
-export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo, canRedo, onPrefs, onPan, onCommit, onUndo, onRedo, onClear }: NotebookSketchProps) {
+export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo, canRedo, onPrefs, onPan, onCommit, onUndo, onRedo, onClear, calcBlocksGuide = true }: NotebookSketchProps) {
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const layerRef = useRef<HTMLCanvasElement | null>(null);
@@ -293,6 +302,8 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 		schedule(true);
 	};
 	const panned = Math.abs(pan.x) > 0.5 || Math.abs(pan.y) > 0.5;
+	const availablePapers = calcBlocksGuide ? NOTEBOOK_PAPERS : NOTEBOOK_PAPERS.filter((paper) => paper !== "blocks");
+	const effectivePaper: NotebookPaper = !calcBlocksGuide && prefs.paper === "blocks" ? "grid" : prefs.paper;
 
 	return (
 		<div data-testid="notebook-sketch" className="flex h-full min-h-0 flex-col">
@@ -348,11 +359,11 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 				<select
 					aria-label="Paper"
 					data-testid="notebook-paper"
-					value={prefs.paper}
+					value={effectivePaper}
 					onChange={(e) => onPrefs({ paper: e.target.value as NotebookPaper })}
 					className="h-6 rounded-md border border-border/60 bg-card px-1 text-xs text-muted-foreground outline-none hover:text-foreground"
 				>
-					{NOTEBOOK_PAPERS.map((paper) => <option key={paper} value={paper}>{PAPER_LABELS[paper]}</option>)}
+					{availablePapers.map((paper) => <option key={paper} value={paper}>{PAPER_LABELS[paper]}</option>)}
 				</select>
 				<span className="flex-1" />
 				<Hint label="Undo" binding="mod+z" side="top">
@@ -381,8 +392,32 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 				data-testid="notebook-canvas"
 				onKeyDown={onKeyDown}
 				className="relative min-h-0 flex-1 overflow-hidden text-foreground outline-none"
-				style={notebookPaperStyle(prefs.paper, pan)}
+				style={notebookPaperStyle(effectivePaper, pan)}
 			>
+				{effectivePaper === "blocks" && (
+					<div
+						aria-hidden
+						data-testid="notebook-blocks-guide"
+						style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}
+						className="pointer-events-none absolute left-3 top-3 grid w-[680px] select-none grid-cols-2 gap-3"
+					>
+						<div className="min-h-[150px] rounded-lg border border-dashed border-border/55 bg-background/20 p-2">
+							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/65">
+								1 · Part 1 / Numerator
+							</span>
+						</div>
+						<div className="min-h-[150px] rounded-lg border border-dashed border-border/55 bg-background/20 p-2">
+							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/65">
+								2 · Part 2 / Denominator
+							</span>
+						</div>
+						<div className="col-span-2 min-h-[115px] rounded-lg border border-dashed border-border/55 bg-background/20 p-2">
+							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/65">
+								3 · Combine + Size / sign check
+							</span>
+						</div>
+					</div>
+				)}
 				<canvas
 					ref={canvasRef}
 					className={cn("absolute inset-0 size-full touch-none", prefs.tool === "hand" ? "cursor-grab" : prefs.tool === "eraser" ? "cursor-cell" : "cursor-crosshair")}
@@ -393,7 +428,12 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 					onContextMenu={(e) => e.preventDefault()}
 				/>
 				{strokes.length === 0 && (
-					<p className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-xs text-muted-foreground/60">
+					<p
+						className={cn(
+							"pointer-events-none absolute inset-x-0 text-center text-xs text-muted-foreground/60",
+							effectivePaper === "blocks" ? "bottom-2" : "top-1/2 -translate-y-1/2",
+						)}
+					>
 						Draw with the pen or mouse. Right-drag moves the page.
 					</p>
 				)}

@@ -351,10 +351,11 @@ export class NotebookStore {
 
 	// ─── pages ───────────────────────────────────────────────────────────────
 
-	addPage(): void {
+	addPage(title?: string): void {
 		this.mutate((doc) => {
 			if (doc.pages.length >= NOTEBOOK_LIMITS.pages) return null;
-			const page = emptyNotebookPage();
+			const cleanTitle = typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, NOTEBOOK_LIMITS.title) : "";
+			const page = { ...emptyNotebookPage(), title: cleanTitle };
 			return { ...doc, pages: [...doc.pages, page], activePageId: page.id };
 		});
 	}

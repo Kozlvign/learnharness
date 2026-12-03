@@ -93,6 +93,70 @@ export function capturedCallsForChat(chatId: string): Record<string, string> {
 }
 
 /**
+ * Heal previously captured session questions whose MCQ options or correct-answer
+ * key were corrupted by the pre-fix shuffled-index capture bug. Preserves id,
+ * topicId, flagged, archived, and createdAt. Idempotent; no model calls.
+ */
+export function repairCapturedQuestionsForChat(
+	chatId: string,
+	deps: QuestionBankDeps = DEFAULT_QUESTION_BANK_DEPS,
+): number {
+	const chat = stores.chatStore.getChat(chatId);
+	if (!chat) return 0;
+	const graphNodes = stores.graphStore.readNodes();
+	const bank = readBank();
+	const candidates = bank.questions.filter(
+		(q) => q.origin === "captured" && q.source?.chatId === chatId && Boolean(q.source.callId),
+	);
+	if (candidates.length === 0) return 0;
+
+	const fixes = new Map<string, ReturnType<typeof captureDraftFromSession>>();
+	for (const existing of candidates) {
+		const callId = existing.source?.callId;
+		if (!callId) continue;
+		const rebuilt = captureDraftFromSession(chat, callId, graphNodes, {
+			topicId: existing.topicId,
+			extraTags: existing.tags.includes("session-mistake") ? ["session-mistake"] : undefined,
+		});
+		if (!rebuilt.ok) continue;
+		const draft = rebuilt.draft;
+		if (draft.kind !== "mcq" || !draft.options?.length) continue;
+
+		const existingCorrectText = existing.kind === "mcq"
+			? existing.options?.find((o) => o.correct)?.text
+			: undefined;
+		const rebuiltCorrectText = draft.options.find((o) => o.correct)?.text;
+		const needsRepair =
+			existing.kind !== "mcq" ||
+			existingCorrectText !== rebuiltCorrectText ||
+			/\\n(?![a-z])/.test(existing.stem) ||
+			(existing.commentary !== undefined && /\\n(?![a-z])/.test(existing.commentary));
+		if (needsRepair) fixes.set(existing.id, rebuilt);
+	}
+	if (fixes.size === 0) return 0;
+
+	const nowIso = new Date(deps.now()).toISOString();
+	return mutateBank((store) => {
+		let repaired = 0;
+		for (let i = 0; i < store.questions.length; i++) {
+			const q = store.questions[i]!;
+			const built = fixes.get(q.id);
+			if (!built || !built.ok) continue;
+			store.questions[i] = {
+				...q,
+				kind: built.draft.kind,
+				stem: built.draft.stem,
+				options: built.draft.options,
+				commentary: built.draft.commentary ?? q.commentary,
+				updatedAt: nowIso,
+			};
+			repaired += 1;
+		}
+		return repaired;
+	});
+}
+
+/**
  * Capture every newly missed check or struggled practice problem in `chatId`
  * into the bank + "Session mistakes" notebook. Idempotent; makes no model calls.
  */
@@ -102,6 +166,7 @@ export function autoCaptureSessionMistakes(
 ): QuestionRecord[] {
 	const chat = stores.chatStore.getChat(chatId);
 	if (!chat) return [];
+	repairCapturedQuestionsForChat(chatId, deps);
 	const graphNodes = stores.graphStore.readNodes();
 	const callIds = sessionMistakeCallIds(chat, graphNodes);
 	if (callIds.length === 0) return [];

@@ -32,6 +32,9 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import { AUTH_PROVIDER_KEYS } from "./auth-keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
+import { ANTIGRAVITY_LABEL, ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
+import { CLAUDE_LABEL, CLAUDE_PROVIDER } from "./contracts/claude.ts";
+import { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
@@ -172,11 +175,30 @@ export interface ProviderKeyMissing {
 /** The refusal wording's invariant tail — the matcher below keys on it
  * (the label prefix varies by provider). */
 const PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings → Keys";
+const SUBSCRIPTION_UNAVAILABLE_TAIL = "is not connected. Sign in in Settings → Providers.";
 const CLAUDE_CODE_UNAVAILABLE = "Claude Code is unavailable. Enable and set it up in Settings → Providers.";
+const SUBSCRIPTION_PROVIDER_LABELS: Readonly<Record<string, string>> = Object.freeze({
+	[ANTIGRAVITY_PROVIDER]: ANTIGRAVITY_LABEL,
+	[CLAUDE_PROVIDER]: CLAUDE_LABEL,
+	chatgpt: "ChatGPT",
+	...Object.fromEntries(NATIVE_SUBSCRIPTIONS.map((sub) => [sub.providerId, sub.label])),
+});
 export function providerKeyMissing(provider: string, slots: ModelSlotName[]): ProviderKeyMissing {
+	if (provider === CLAUDE_CODE_PROVIDER) {
+		return { error: CLAUDE_CODE_UNAVAILABLE, code: PROVIDER_KEY_MISSING_CODE, provider, slots };
+	}
+	const subscriptionLabel = SUBSCRIPTION_PROVIDER_LABELS[provider];
+	if (subscriptionLabel) {
+		return {
+			error: `${subscriptionLabel} ${SUBSCRIPTION_UNAVAILABLE_TAIL}`,
+			code: PROVIDER_KEY_MISSING_CODE,
+			provider,
+			slots,
+		};
+	}
 	const label = AUTH_PROVIDER_KEYS.find((p) => p.id === provider)?.label ?? provider;
 	return {
-		error: provider === CLAUDE_CODE_PROVIDER ? CLAUDE_CODE_UNAVAILABLE : `No ${label} ${PROVIDER_KEY_MISSING_TAIL}`,
+		error: `No ${label} ${PROVIDER_KEY_MISSING_TAIL}`,
 		code: PROVIDER_KEY_MISSING_CODE,
 		provider,
 		slots,
@@ -187,7 +209,12 @@ export function providerKeyMissing(provider: string, slots: ModelSlotName[]): Pr
  * scary-error) — the envelope's home module owns the string so the
  * writer and the matcher can never drift. */
 export function isProviderKeyRefusal(error: string | undefined): boolean {
-	return !!error && (error.endsWith(PROVIDER_KEY_MISSING_TAIL) || error === CLAUDE_CODE_UNAVAILABLE);
+	return (
+		!!error &&
+		(error.endsWith(PROVIDER_KEY_MISSING_TAIL) ||
+			error.endsWith(SUBSCRIPTION_UNAVAILABLE_TAIL) ||
+			error === CLAUDE_CODE_UNAVAILABLE)
+	);
 }
 /** The typed throw for in-process seams (extraction pipeline) — the
  * ProviderKeyMissing sibling of ModelsNotConfiguredError: callers catch

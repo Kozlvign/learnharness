@@ -141,6 +141,29 @@ export function ReadingSettingsView({ prefs, error, onPatch, speechAvailable, vo
 				)}
 			</SettingsGroup>
 
+			<SettingsGroup label="Focus & calculation">
+				<SettingsRow
+					label="Pre-submit checklist"
+					hint="Shows a quiet, non-blocking 3-item self-check above Submit on multi-step open checks (rung 3+) and practice problems."
+				>
+					<Toggle
+						checked={prefs.preSubmitChecklist}
+						onChange={(on) => onPatch({ preSubmitChecklist: on })}
+						label="Pre-submit checklist"
+					/>
+				</SettingsRow>
+				<SettingsRow
+					label="Notebook calculation guides"
+					hint="Enables the 'Calculation blocks' paper layout in Sketch and a quick 'New page for this question' button in the Notebook."
+				>
+					<Toggle
+						checked={prefs.calcBlocksGuide}
+						onChange={(on) => onPatch({ calcBlocksGuide: on })}
+						label="Notebook calculation guides"
+					/>
+				</SettingsRow>
+			</SettingsGroup>
+
 			<SettingsGroup label="Read aloud">
 				{!speechAvailable ? (
 					<p className="text-xs text-muted-foreground">This browser has no speech voices.</p>

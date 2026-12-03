@@ -20,6 +20,7 @@ import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { makeQuestionNudge, questionNudgeApplies } from "./question-nudge.ts";
+import { makeVerdictGuard, verdictGuardApplies } from "./verdict-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { ANKI_CARD_TOOL } from "../core/anki/contract.ts";
 import { GLOSSARY_TOOL } from "../core/glossary/contract.ts";
@@ -278,6 +279,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// colon and stops without the card continues once to ask for it.
 	const questionNudge = (kind === "teacher" || kind === "prober") && questionNudgeApplies(kind, opts.tools !== undefined, agentTools.map((tool) => tool.name))
 		? makeQuestionNudge(kind) : undefined;
+	const verdictGuard = kind === "teacher" && verdictGuardApplies(kind, opts.tools !== undefined, agentTools.map((tool) => tool.name))
+		? makeVerdictGuard(opts.messages ?? []) : undefined;
 	const agent = new Agent({
 		identity: APP_IDENTITY,
 		sessionId: opts.chatId,
@@ -292,12 +295,18 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// Both policies share the SDK hook: preserve delivered-prose tracking
 		// and exact plugin occurrence binding rather than overwriting either.
-		...(questionLedger || narrationHooks ? {
-			...narrationHooks,
+		...(questionLedger || narrationHooks || verdictGuard ? {
 			beforeToolCall: async (context: import("@earendil-works/pi-agent-core").BeforeToolCallContext) => {
 				const guarded = await narrationHooks?.beforeToolCall?.(context);
 				if (guarded?.block) return guarded;
+				const verdictBlocked = await verdictGuard?.beforeToolCall?.(context);
+				if (verdictBlocked?.block) return verdictBlocked;
 				questionLedger?.validatedCall(context);
+				return undefined;
+			},
+			afterToolCall: async (context: import("@earendil-works/pi-agent-core").AfterToolCallContext) => {
+				await narrationHooks?.afterToolCall?.(context);
+				await verdictGuard?.afterToolCall?.(context);
 				return undefined;
 			},
 		} : {}),
@@ -310,6 +319,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// queued: queued input already continues the run, and comes first.
 		finishTurn: (turn) => {
 			if (turn.toolResults.some(result => questionLedger?.isAcknowledgment(result) || (kind === "practice" && isPluginProblemPoseAcknowledgment(result))) || stopper(turn)) return { action: "end" };
+			if (verdictGuard?.checkFinish(turn, agent.hasQueuedMessages())) return { action: "continue" };
 			if (questionNudge?.check(turn, agent.hasQueuedMessages())) return { action: "continue" };
 			return undefined;
 		},
@@ -329,8 +339,12 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// must never throw (pi's convertToLlm contract).
 		convertToLlm: toLlmMessages,
 		// The nudge goes last: the instruction the next response answers.
-		...(opts.contextUpdates || questionNudge ? { prepareNextTurnWithContext: ({ context }: { context: { messages: AgentMessage[] } }) => {
-			const messages = [...(opts.contextUpdates?.(context.messages) ?? []), ...(questionNudge?.take() ?? [])];
+		...(opts.contextUpdates || questionNudge || verdictGuard ? { prepareNextTurnWithContext: ({ context }: { context: { messages: AgentMessage[] } }) => {
+			const messages = [
+				...(opts.contextUpdates?.(context.messages) ?? []),
+				...(verdictGuard?.takeNudge() ?? []),
+				...(questionNudge?.take() ?? []),
+			];
 			return messages.length ? { messages } : undefined;
 		} } : {}),
 		prepareRequest: (request) => {

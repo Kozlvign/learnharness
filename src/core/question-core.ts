@@ -522,6 +522,7 @@ export const quizDisplayInputSchema = Type.Object({
 	...quizInputBase.properties,
 	options: Type.Array(Type.Object(quizDisplayOptionProps), { minItems: 2 }),
 	type: Type.Optional(Type.String()),
+	rung: Type.Optional(Type.Integer()),
 	// Fork: progressive hints (questionHints sanitizes for display).
 	hints: Type.Optional(Type.Array(Type.String())),
 });
@@ -601,6 +602,7 @@ export const teachExplainInputObject = Type.Object({
 export const explainDisplayInputSchema = Type.Object({
 	...explainInputBase.properties,
 	type: Type.Optional(Type.String()),
+	rung: Type.Optional(Type.Integer()),
 	// Fork: progressive hints (questionHints sanitizes for display).
 	hints: Type.Optional(Type.Array(Type.String())),
 });
