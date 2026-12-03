@@ -16,8 +16,10 @@ export type SubagentEngineRefusal =
 	| { kind: "models"; tier: ModelSlotName }
 	/** The model's provider key or connection is gone. */
 	| { kind: "key"; envelope: ProviderKeyMissing }
-	/** The provider's catalog cannot build the model right now. */
-	| { kind: "unavailable"; tier: ModelSlotName; error: string };
+	/** The provider's catalog cannot build the model right now. `provider`
+	 *  is set when the resolver knew it, so callers can word their own
+	 *  message without echoing `error` (graph extraction, #970). */
+	| { kind: "unavailable"; tier: ModelSlotName; error: string; provider?: string };
 
 /** A resolved role: the engine with the tier it counts against, or why not. */
 export type SubagentEngineChoice = { engine: PiEngine; tier: ModelSlotName } | { refusal: SubagentEngineRefusal };
