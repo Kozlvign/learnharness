@@ -67,7 +67,7 @@ export function probeDoneTool(
 				"don't force a miss once the learner has demonstrated what the lesson needs. The assessment streams to the learner live and " +
 				"becomes the handoff artifact the teacher plans from. Refused while a question is still open, after " +
 				"the probe is already concluded, and while the session still has its automatic title (rename_session first). " +
-				"After it succeeds, say your closing sentence and end your turn.",
+				"Calling it cleanly ends your turn immediately and hands off to the teaching phase — do not send a duplicate closing summary.",
 			// The core-owned schema (contracts/probe.ts) — the SAME schema the UI
 			// parse seam (tool-parts.ts) runs, so boundary-valid ⇔ consumer-parseable.
 			parameters: probeDoneInputSchema,
