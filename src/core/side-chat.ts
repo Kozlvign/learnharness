@@ -430,7 +430,7 @@ function answeredQuestionMarkdown(result: ToolResultMessage, input: Record<strin
 	}
 	if (typeof answer.confidence === "number") lines.push(`The learner's stated confidence: ${answer.confidence}%.`);
 	const thinking = answer.thinking ?? answer.note;
-	if (typeof thinking === "string" && thinking.trim()) lines.push(`*The learner's thinking:* ${thinking.trim()}`);
+	if (typeof thinking === "string" && thinking.trim()) lines.push(`*The learner's notes:* ${thinking.trim()}`);
 	const attached = attachedImagesNote(answer.attachments);
 	if (attached) lines.push(attached);
 	// Fork: progressive hints opened before answering (docs/rigor.md).
@@ -483,7 +483,7 @@ function sidePluginQuestionMarkdown(question: ReturnType<typeof sidePluginQuesti
 	} else {
 		const answer = readPluginQuestionAnswer(question.result.role === "toolResult" ? question.result.details : undefined, snapshot);
 		if (answer?.readingThinking?.trim()) lines.push(`*The learner's notes while reading, before this question:* ${answer.readingThinking.trim()}`);
-		if (answer?.thinking?.trim()) lines.push(`*The learner's thinking:* ${answer.thinking.trim()}`);
+		if (answer?.thinking?.trim()) lines.push(`*The learner's notes:* ${answer.thinking.trim()}`);
 	}
 	return lines.join("\n\n");
 }
@@ -613,7 +613,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 			const marker = m as LhMarkerMessage;
 			if (marker.customType === "plugin-problem-submission") {
 				const submission = sidePluginSubmission(messages, start + offset);
-				if (submission?.thinking.trim()) blocks.push(`### Learner (thinking on the problem)\n\n${submission.thinking.trim()}`);
+				if (submission?.thinking.trim()) blocks.push(`### Learner (notes on the problem)\n\n${submission.thinking.trim()}`);
 			} else if (marker.customType === "practice-thinking") {
 				const text = (marker.details as { text?: unknown } | null)?.text;
 				// Fork: attached images are named, not shown (docs/images.md).
@@ -621,7 +621,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 				const images = Array.isArray(attachments) ? attachments.filter(isAttachmentName).length : 0;
 				const note = images > 0 ? `*The learner attached ${images === 1 ? "an image" : `${images} images`}, not shown to you.*` : "";
 				const body = [typeof text === "string" ? text.trim() : "", note].filter(Boolean).join("\n\n");
-				if (body) blocks.push(`### Learner (thinking on the problem)\n\n${body}`);
+				if (body) blocks.push(`### Learner (notes on the problem)\n\n${body}`);
 			}
 		}
 	}
