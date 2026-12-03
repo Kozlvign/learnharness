@@ -79,12 +79,22 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		.filter((r) => relevantKeys.has(r.entityKey) && r.suspects.length > 0)
 		.slice(0, SECTION_LIMIT);
 
+	const executiveOverload = relevant
+		.filter(
+			(e) =>
+				(e.recentExecutiveSlips ?? 0) >= 2 &&
+				(e.counts.correct >= 1 || e.counts.partial >= 2),
+		)
+		.sort((a, b) => (b.recentExecutiveSlips ?? 0) - (a.recentExecutiveSlips ?? 0))
+		.slice(0, SECTION_LIMIT);
+
 	if (
 		regressed.length === 0 &&
 		overconfident.length === 0 &&
 		readyToMaster.length === 0 &&
 		dueMastered.length === 0 &&
-		rootCauses.length === 0
+		rootCauses.length === 0 &&
+		executiveOverload.length === 0
 	) {
 		return undefined;
 	}
@@ -136,6 +146,19 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 				.map((s) => `${byKey.get(s.key)?.title ?? s.key} (${s.reasons.join(", ")})`)
 				.join("; ");
 			lines.push(`- ${targetTitle} ← ${suspects}`);
+		}
+	}
+
+	if (executiveOverload.length > 0) {
+		lines.push(
+			"",
+			"Repeated execution/careless slips while concept is active (do not stack another long multi-step retry — switch to explicit block separation, a short 1–2 step stitching check, or advance and schedule spaced review):",
+		);
+		for (const e of executiveOverload) {
+			const misses = topMissClasses(e);
+			lines.push(
+				`- ${entityLabel(e)}: ${e.recentExecutiveSlips} recent slips${misses ? ` (${misses})` : ""}`,
+			);
 		}
 	}
 

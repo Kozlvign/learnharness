@@ -335,8 +335,17 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				close();
 				const totals = event.usage;
 				if (totals) {
-					usage.input = Math.max(0, (totals.inputTokens ?? 0) - session.turnReported);
-					usage.cacheRead = totals.cachedReadTokens ?? 0;
+					// Deduct tokens already reported on earlier tool-use steps of this
+					// prompt from uncached input first, then from cachedReadTokens — agy's
+					// `usage_update.used` includes cached reads, so deducting only from
+					// `inputTokens` left cumulative multi-step cachedReadTokens intact and
+					// inflated `totalTokens` (triggering premature compaction).
+					const rawInput = totals.inputTokens ?? 0;
+					const rawCacheRead = totals.cachedReadTokens ?? 0;
+					const inputDeducted = Math.min(rawInput, session.turnReported);
+					const remainingReported = session.turnReported - inputDeducted;
+					usage.input = rawInput - inputDeducted;
+					usage.cacheRead = Math.max(0, rawCacheRead - remainingReported);
 					usage.cacheWrite = totals.cachedWriteTokens ?? 0;
 					usage.output = totals.outputTokens ?? 0;
 					if (totals.thoughtTokens) usage.reasoning = totals.thoughtTokens;

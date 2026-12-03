@@ -1,5 +1,6 @@
 /** The environment the Claude Code process gets. The SDK's `env` option
  * replaces the child environment, so this decides exactly what it sees. */
+import fs from "node:fs";
 import { AUTH_PROVIDER_ENV_VARS } from "../../core/auth-keys.ts";
 
 /** Removed so Claude Code uses its own sign-in (the user's subscription)
@@ -22,6 +23,17 @@ export function claudeCodeEnv(source: Record<string, string | undefined> = proce
 		const upper = name.toUpperCase();
 		// LH_* includes the desktop API secret; provider keys are LearnHarness's.
 		if (upper.startsWith("LH_") || REMOVED.has(upper) || PROVIDER_KEYS.has(upper)) continue;
+		// Drop broken/unreadable NODE_EXTRA_CA_CERTS (e.g. non-ASCII Windows paths
+		// mangled by codepage mismatch) so Claude Code stderr warnings don't abort runs.
+		if (upper === "NODE_EXTRA_CA_CERTS") {
+			const trimmed = value.trim();
+			if (!trimmed) continue;
+			try {
+				fs.accessSync(trimmed, fs.constants.R_OK);
+			} catch {
+				continue;
+			}
+		}
 		env[name] = value;
 	}
 	// Keep sessions to what LearnHarness sends: no claude.ai connectors, no IDE

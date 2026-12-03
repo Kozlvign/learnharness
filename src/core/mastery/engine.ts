@@ -509,8 +509,9 @@ export function applyMasteryEvent(
 
 	// Gaps: a repair opens one (the learner just showed it); a correct review
 	// or exam on the same slug closes it (atlas.ts reads them the same way).
+	// Pure careless slips never open a permanent conceptual gap.
 	if (event.gap) {
-		if (event.intent === "repair") {
+		if (event.intent === "repair" && event.missClass !== "careless") {
 			if (!s.openGaps.includes(event.gap)) {
 				s.openGaps.push(event.gap);
 				if (stage === "not_started") promote("attempted", "gap-opened");
@@ -695,6 +696,7 @@ export function applyMasteryEvent(
 		s.consecutiveMisses = 0;
 	} else if (event.outcome === "partial") {
 		s.counts.partial += 1;
+		if (event.missClass) s.missClasses[event.missClass] = (s.missClasses[event.missClass] ?? 0) + 1;
 		if (!isRecentRepeat) {
 			s.familiarEvidence = round2(s.familiarEvidence + 0.3 * entityWeight);
 		}
@@ -702,7 +704,7 @@ export function applyMasteryEvent(
 			promote("attempted", "partial");
 		} else if (stage === "attempted") {
 			if (s.familiarEvidence >= FAMILIAR_THRESHOLD) promote("familiar", "partial");
-		} else if (stage === "mastered" && event.mixedContext) {
+		} else if (stage === "mastered" && event.mixedContext && event.missClass !== "careless") {
 			demote(1, "partial");
 		}
 		if (stageRank(stage) > stageRank(from)) {
@@ -714,7 +716,7 @@ export function applyMasteryEvent(
 		} else if (stageRank(stage) < stageRank(from)) {
 			missCounted();
 		}
-		s.consecutiveCareless = 0;
+		s.consecutiveCareless = event.missClass === "careless" ? s.consecutiveCareless + 1 : 0;
 		s.consecutiveMisses = 0;
 	} else {
 		// incorrect

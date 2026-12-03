@@ -60,6 +60,8 @@ import { captureReadingPosition, holdAcrossSwitch, restoreReadingPosition, revea
 import { useComposerImages } from "@/components/attachments/use-composer-images";
 import { ComposerImageTray, FieldImagesButton } from "@/components/attachments/composer-images";
 import { QuestionHints } from "@/components/question-hints";
+import { PreSubmitChecklist } from "@/components/reading/pre-submit-checklist";
+import { useReadingPrefs } from "@/components/reading/reading-prefs";
 
 export type { QuestionLayoutRequest } from "@/components/use-question-layout";
 
@@ -432,6 +434,14 @@ function QuestionDockForm({
 	onSelectionChange,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
+	const { prefs: readingPrefs } = useReadingPrefs();
+	const questionRung = typeof (input as { rung?: unknown }).rung === "number" ? (input as { rung: number }).rung : undefined;
+	const showPreSubmitChecklist =
+		readingPrefs.preSubmitChecklist &&
+		kind === "explain" &&
+		toolName !== "recall" &&
+		typeof questionRung === "number" &&
+		questionRung >= 3;
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLDivElement>(null);
 	const questionPartRef = useRef<HTMLDivElement>(null);
@@ -1268,6 +1278,7 @@ function QuestionDockForm({
 						/>
 					)}
 					<ComposerImageTray images={images} className="px-2.5 pb-1" testId="field-images" />
+					{showPreSubmitChecklist && <PreSubmitChecklist questionId={toolCallId} />}
 					<div className="flex items-center justify-between gap-2 p-1">
 						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
 								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}

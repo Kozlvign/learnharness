@@ -24,6 +24,7 @@ import { resolveTargetId } from "../chains.ts";
 import type { ChatRecord } from "../contracts/chat.ts";
 import { derivePlanStatusesLh } from "../contracts/plan.ts";
 import { practiceEvidenceOf, type HintRung, type PracticeEvidence } from "../evidence.ts";
+import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, type CheckVerdictRecord } from "../mastery/contract.ts";
 import {
 	PRACTICE_CONCLUDE_TOOL,
 	PRACTICE_PROBLEM_TOOL,
@@ -266,6 +267,7 @@ function questionMiss(
 	answer: StoredAnswer,
 	message: LhMessage,
 	record: Pick<ChatRecord, "tree">,
+	verdict: CheckVerdictRecord | undefined,
 ): MissBody | null {
 	const args = objectOf(rawArgs);
 	const phase = phaseOf(tool, args);
@@ -310,12 +312,18 @@ function questionMiss(
 		};
 	}
 
+	if (verdict) {
+		// Graded correct answers are not misses; pure careless slips never become flashcards
+		// (same rule as `practiceKindOf` below).
+		if (verdict.verdict === "correct" || verdict.missClass === "careless") return null;
+	}
 	const parsed = parseExplainInput(rawArgs);
 	const text = stringOf(answer.text).trim();
-	const kind: AnkiMissKind | null = dontKnow ? "dontKnow" : text !== "" ? "freeText" : null;
+	const kind: AnkiMissKind | null = dontKnow ? "dontKnow" : text !== "" || verdict ? "freeText" : null;
 	if (kind === null) return null;
 	return {
 		...common,
+		missClass: verdict?.missClass ?? null,
 		kind,
 		question: parsed?.question ?? (stringOf(args?.question).trim() || stringOf(answer.questionText)),
 		options: [],
@@ -328,6 +336,15 @@ function questionMiss(
 
 /** The question candidates, in answer order. */
 function questionMisses(record: Pick<ChatRecord, "messages" | "tree">): Found[] {
+	const verdicts = new Map<string, CheckVerdictRecord>();
+	for (const message of record.messages) {
+		if (roleOf(message) !== "toolResult") continue;
+		const result = message as { toolName?: unknown; isError?: unknown; details?: unknown };
+		if (result.isError === true || result.toolName !== CHECK_VERDICT_TOOL) continue;
+		const parsed = parseCheckVerdictDetails(result.details);
+		if (parsed) verdicts.set(parsed.toolCallId, parsed);
+	}
+
 	const found: Found[] = [];
 	const answersPerCall = new Map<string, number>();
 	// The latest call per id seen so far: a result answers the call before it.
@@ -357,7 +374,7 @@ function questionMisses(record: Pick<ChatRecord, "messages" | "tree">): Found[] 
 		const occurrence = (answersPerCall.get(result.toolCallId) ?? 0) + 1;
 		answersPerCall.set(result.toolCallId, occurrence);
 		if (!answer || answer.dismissed === true) return;
-		const body = questionMiss(result.toolCallId, tool, call?.args, answer, message, record);
+		const body = questionMiss(result.toolCallId, tool, call?.args, answer, message, record, verdicts.get(result.toolCallId));
 		if (body) found.push({ body, messageIndex, occurrence });
 	});
 	return found;

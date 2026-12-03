@@ -32,6 +32,10 @@ export interface ReadingPrefs {
 	tts: ReadAloudPrefs;
 	/** A quiet hint invitation after a while on an open check (no visible timer). */
 	stuckNudge: StuckNudgePrefs;
+	/** Non-blocking 3-item self-check strip above Submit on rung 3+ open checks and practice problems. */
+	preSubmitChecklist: boolean;
+	/** Enables the "Calculation blocks" paper layout and "New page for this question" quick button in the Notebook. */
+	calcBlocksGuide: boolean;
 }
 
 /** The stuck nudge (fork, docs/reading-flow.md): after `minutes` of the tab
@@ -60,6 +64,8 @@ export const DEFAULT_READING_PREFS: Readonly<ReadingPrefs> = Object.freeze({
 	focusMode: false,
 	tts: DEFAULT_READ_ALOUD,
 	stuckNudge: DEFAULT_STUCK_NUDGE,
+	preSubmitChecklist: true,
+	calcBlocksGuide: true,
 });
 
 /** Writes need this header and a same-origin request, like the other fork controls. */
@@ -121,6 +127,8 @@ export function sanitizeReadingPrefs(raw: unknown): ReadingPrefs {
 		focusMode: typeof r.focusMode === "boolean" ? r.focusMode : DEFAULT_READING_PREFS.focusMode,
 		tts: sanitizeTts(r.tts, DEFAULT_READ_ALOUD),
 		stuckNudge: sanitizeStuckNudge(r.stuckNudge, DEFAULT_STUCK_NUDGE),
+		preSubmitChecklist: typeof r.preSubmitChecklist === "boolean" ? r.preSubmitChecklist : DEFAULT_READING_PREFS.preSubmitChecklist,
+		calcBlocksGuide: typeof r.calcBlocksGuide === "boolean" ? r.calcBlocksGuide : DEFAULT_READING_PREFS.calcBlocksGuide,
 	};
 }
 
@@ -132,6 +140,8 @@ export interface ReadingPrefsPatch {
 	focusMode?: boolean;
 	tts?: Partial<ReadAloudPrefs>;
 	stuckNudge?: Partial<StuckNudgePrefs>;
+	preSubmitChecklist?: boolean;
+	calcBlocksGuide?: boolean;
 	session?: { chatId: string; pace: TeachingPace | null };
 }
 
@@ -161,6 +171,14 @@ export function applyReadingPrefsPatch(prefs: ReadingPrefs, raw: unknown): Readi
 		if (nudge.enabled !== undefined && typeof nudge.enabled !== "boolean") return null;
 		if (nudge.minutes !== undefined && (typeof nudge.minutes !== "number" || !Number.isFinite(nudge.minutes))) return null;
 		next.stuckNudge = sanitizeStuckNudge({ ...next.stuckNudge, ...nudge }, next.stuckNudge);
+	}
+	if (raw.preSubmitChecklist !== undefined) {
+		if (typeof raw.preSubmitChecklist !== "boolean") return null;
+		next.preSubmitChecklist = raw.preSubmitChecklist;
+	}
+	if (raw.calcBlocksGuide !== undefined) {
+		if (typeof raw.calcBlocksGuide !== "boolean") return null;
+		next.calcBlocksGuide = raw.calcBlocksGuide;
 	}
 	if (raw.session !== undefined) {
 		const session = raw.session;

@@ -115,6 +115,8 @@ const nextConfig: NextConfig = {
 			"node_modules/gcp-metadata/**/*",
 			"node_modules/json-bigint/**/*",
 			"node_modules/bignumber.js/**/*",
+			// @streamdown/code nests its own shiki + @shikijs/core; keep them together in standalone.
+			"node_modules/@streamdown/code/node_modules/**/*",
 		],
 	},
 	// Framework-free core lives in src/ (plain TS, imported by routes and CLI alike).
@@ -133,6 +135,8 @@ const nextConfig: NextConfig = {
 		"@modelcontextprotocol/sdk",
 		// Fork (local dictation): native binding.
 		"sherpa-onnx-node",
+		// Keep @streamdown/code external so its nested shiki resolves its sibling @shikijs/core.
+		"@streamdown/code",
 	],
 };
 

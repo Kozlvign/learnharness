@@ -15,8 +15,8 @@ import type { GraphNode } from "../contracts/graph.ts";
 import { practiceEvidenceOf } from "../evidence.ts";
 import { PRACTICE_CONCLUDE_TOOL, PRACTICE_PROBLEM_TOOL, type LhMessage } from "../native-messages.ts";
 import { readPluginQuestionMessageAnnotation } from "../plugin-questions.ts";
-import { normalizeQuizType, questionHints, TEACH_INTENTS } from "../question-core.ts";
-import { graphEntityKey, parseEntityKey, planEntityKey } from "../mastery/contract.ts";
+import { normalizeQuizType, optionLetterAt, questionHints, resolveCorrect, TEACH_INTENTS, type QuizOption } from "../question-core.ts";
+import { CHECK_VERDICT_TOOL, graphEntityKey, parseCheckVerdictDetails, parseEntityKey, planEntityKey, type CheckVerdictRecord } from "../mastery/contract.ts";
 import {
 	newQuestionBankId,
 	parseQuestionDraft,
@@ -49,7 +49,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function cleanText(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
-	const trimmed = value.replace(/\r\n?/g, "\n").trim();
+	// Heal double-escaped literal `\n` from models (e.g. `\\n$$\\n`) while preserving
+	// LaTeX commands starting with `\n` (`\neq`, `\neg`, `\nu`, `\nabla`, `\notin`, etc.)
+	// and LaTeX line breaks (`\\`).
+	const unescaped = value.replace(/(?<!\\)\\n(?![a-z])/g, "\n");
+	const trimmed = unescaped.replace(/\r\n?/g, "\n").trim();
 	return trimmed || undefined;
 }
 
@@ -230,41 +234,81 @@ export function captureDraftFromSession(
 			if (block.name === "quiz" || Array.isArray(args.options)) {
 				const rawOptions = Array.isArray(args.options) ? args.options : [];
 				const resultOptions = Array.isArray(resultDetails.options) ? resultDetails.options : [];
-				const correctIndices = new Set<number>();
-				if (Array.isArray(resultDetails.correctIndices)) {
-					for (const idx of resultDetails.correctIndices) {
-						const n = cleanInt(idx);
-						if (n !== undefined) correctIndices.add(n);
-					}
-				}
-				const singleCorrect = cleanInt(args.correctIndex) ?? cleanInt(args.correct);
-				if (correctIndices.size === 0 && singleCorrect !== undefined) correctIndices.add(singleCorrect);
+				const optionOrder = isObject(resultDetails.optionOrder) ? resultDetails.optionOrder : undefined;
 
-				// Build MCQ options only when there is exactly one right option and 2..6 choices.
-				const builtOptions: QuestionOption[] = [];
+				const normalizedForResolve: QuizOption[] = [];
+				const parsedRawOptions: Array<{ oneBased: number; text: string; value: string; explanation?: string; explicitCorrect: boolean }> = [];
 				rawOptions.slice(0, QUESTION_OPTIONS_MAX).forEach((opt, i) => {
 					const oneBased = i + 1;
 					let optText: string | undefined;
+					let optValue: string | undefined;
 					let optExplanation: string | undefined;
-					let isCorrect = correctIndices.has(oneBased) || correctIndices.has(i);
+					let explicitCorrect = false;
 					if (typeof opt === "string") {
 						optText = cleanText(opt);
 					} else if (isObject(opt)) {
 						optText = cleanText(opt.text ?? opt.label);
+						optValue = cleanText(opt.value);
 						optExplanation = cleanText(opt.explanation ?? opt.why);
-						if (opt.correct === true) isCorrect = true;
+						if (opt.correct === true) explicitCorrect = true;
 					}
-					const resOpt = resultOptions.find((ro) => isObject(ro) && (ro.index === oneBased || ro.index === i));
-					if (isObject(resOpt) && !optExplanation) optExplanation = cleanText(resOpt.explanation);
+					if (!optExplanation && resultOptions.length > 0) {
+						// Match result option by unshuffled position when optionOrder exists, or by label.
+						const displayIdx = optionOrder
+							? Object.entries(optionOrder).find(([, pos]) => cleanInt(pos) === oneBased)?.[0]
+							: undefined;
+						const displayOneBased = displayIdx ? displayIdx.charCodeAt(0) - 64 : oneBased;
+						const resOpt = resultOptions.find((ro) =>
+							isObject(ro) && (ro.index === displayOneBased || (optText && cleanText(ro.label) === optText)),
+						);
+						if (isObject(resOpt)) optExplanation = cleanText(resOpt.explanation);
+					}
 					if (optText) {
-						builtOptions.push({
-							id: newQuestionBankId("o"),
-							text: optText,
-							correct: isCorrect,
-							...(optExplanation ? { explanation: optExplanation } : {}),
-						});
+						const value = optValue ?? optText;
+						parsedRawOptions.push({ oneBased, text: optText, value, explanation: optExplanation, explicitCorrect });
+						normalizedForResolve.push({ label: optText, value });
 					}
 				});
+
+				// Resolve correct 1-based indices in AUTHORED (unshuffled) option order:
+				// 1. Canonical: args.correctAnswer matched by option value/label (shuffle-proof).
+				// 2. Fallback: resultDetails.correctIndices unshuffled via resultDetails.optionOrder.
+				// 3. Legacy: args.correctIndex / args.correct (1-based, or 0 for first option).
+				const authoredCorrect = new Set<number>();
+				if (args.correctAnswer !== undefined && normalizedForResolve.length > 0) {
+					const rawAnswer = args.correctAnswer;
+					if (typeof rawAnswer === "string" || (Array.isArray(rawAnswer) && rawAnswer.every((v) => typeof v === "string"))) {
+						const resolved = resolveCorrect(rawAnswer as string | string[], normalizedForResolve);
+						if (!resolved.error) {
+							for (const idx of resolved.indices) authoredCorrect.add(idx);
+						}
+					}
+				}
+				if (authoredCorrect.size === 0 && Array.isArray(resultDetails.correctIndices)) {
+					for (const idx of resultDetails.correctIndices) {
+						const displayIdx = cleanInt(idx);
+						if (displayIdx === undefined) continue;
+						if (optionOrder) {
+							const letter = optionLetterAt(displayIdx);
+							const authoredPos = letter ? cleanInt(optionOrder[letter]) : undefined;
+							if (authoredPos !== undefined) authoredCorrect.add(authoredPos);
+						} else {
+							authoredCorrect.add(displayIdx);
+						}
+					}
+				}
+				const singleCorrect = cleanInt(args.correctIndex) ?? cleanInt(args.correct);
+				if (authoredCorrect.size === 0 && singleCorrect !== undefined) {
+					authoredCorrect.add(singleCorrect === 0 ? 1 : singleCorrect);
+				}
+
+				// Build MCQ options only when there is exactly one right option and 2..6 choices.
+				const builtOptions: QuestionOption[] = parsedRawOptions.map((opt) => ({
+					id: newQuestionBankId("o"),
+					text: opt.text,
+					correct: opt.explicitCorrect || authoredCorrect.has(opt.oneBased),
+					...(opt.explanation ? { explanation: opt.explanation } : {}),
+				}));
 
 				const rightCount = builtOptions.filter((o) => o.correct).length;
 				const commentary = cleanText(args.explanation) ?? (resultInfo ? extractAssistantTextAfter(record.messages, resultInfo.index) : undefined);
@@ -292,7 +336,12 @@ export function captureDraftFromSession(
 
 			// Explain / free-response (or multi-select quiz fallback → open-ended)
 			const followUp = resultInfo ? extractAssistantTextAfter(record.messages, resultInfo.index) : undefined;
-			const commentary = cleanText(args.explanation) ?? cleanText(args.rubric) ?? followUp ?? "Captured from session check.";
+			const commentary =
+				cleanText(args.explanation) ??
+				cleanText(args.correctAnswer) ??
+				cleanText(args.rubric) ??
+				followUp ??
+				"Captured from session check.";
 			const parsed = parseQuestionDraft({
 				kind: "open",
 				origin: "captured",
@@ -337,8 +386,15 @@ export function sessionMistakeCallIds(record: CaptureFoldRecord, graphNodes: rea
 	}
 
 	const results = new Map<string, Extract<LhMessage, { role: "toolResult" }>>();
+	const verdicts = new Map<string, CheckVerdictRecord>();
 	for (const msg of record.messages) {
-		if (msg.role === "toolResult") results.set(msg.toolCallId, msg);
+		if (msg.role === "toolResult") {
+			results.set(msg.toolCallId, msg);
+			if (!msg.isError && msg.toolName === CHECK_VERDICT_TOOL) {
+				const parsed = parseCheckVerdictDetails(msg.details);
+				if (parsed) verdicts.set(parsed.toolCallId, parsed);
+			}
+		}
 	}
 	for (const msg of record.messages) {
 		if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
@@ -350,8 +406,12 @@ export function sessionMistakeCallIds(record: CaptureFoldRecord, graphNodes: rea
 			if (!res || res.isError) continue;
 			const details = isObject(res.details) ? res.details : null;
 			if (!details || details.dismissed === true) continue;
-			const missed = details.correct === false || details.dontKnow === true || (cleanText(args.intent) === "repair" && Boolean(cleanText(args.gap)));
-			if (missed) {
+			const verdict = verdicts.get(block.id);
+			const missedMcq = details.correct === false || details.dontKnow === true;
+			const missedVerdict =
+				verdict !== undefined &&
+				(verdict.verdict === "incorrect" || (verdict.verdict === "partial" && verdict.missClass !== "careless"));
+			if (missedMcq || missedVerdict) {
 				seen.add(block.id);
 				out.push(block.id);
 			}

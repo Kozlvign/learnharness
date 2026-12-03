@@ -12,7 +12,8 @@
 import { Type, type Static } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore } from "../../core/ports.ts";
-import { CHECK_VERDICT_TOOL, type CheckVerdict } from "../../core/mastery/contract.ts";
+import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, type CheckVerdict } from "../../core/mastery/contract.ts";
+import { normalizeQuizType } from "../../core/question-core.ts";
 import type { MissClass } from "../../core/evidence.ts";
 import { readPluginQuestionMessageAnnotation } from "../../core/plugin-questions.ts";
 import { serverExecute } from "../tool-execute.ts";
@@ -35,7 +36,14 @@ export const checkVerdictInputSchema = Type.Object({
 				Type.Literal("careless"),
 				Type.Literal("structural"),
 			],
-			{ description: "Optional miss category when verdict is partial or incorrect." },
+			{
+				description:
+					"Optional miss category when verdict is partial or incorrect: " +
+					"careless = isolated copying/transcription or trivial arithmetic slip when the concept & method are solid (e.g. forgetting to copy a term or writing 2^3=4); " +
+					"execution = recurring multi-step execution slip (dropping signs/exponents/digits across steps while understanding the isolated rule); " +
+					"structural = genuine conceptual gap or wrong mental model; " +
+					"cue = missed which rule/method applies; discrimination = confused two similar concepts.",
+			},
 		),
 	),
 	note: Type.Optional(
@@ -84,6 +92,46 @@ function findTeachCheckCall(
 	return { found, answered: false };
 }
 
+function findNewerUngradedExplain(
+	messages: readonly import("../../core/native-messages.ts").LhMessage[],
+	targetCallId: string,
+): { targetAlreadyGraded: boolean; newerPendingId: string | null } {
+	const gradedIds = new Set<string>();
+	const explainOrder: string[] = [];
+	const answeredExplains = new Set<string>();
+	for (const message of messages) {
+		if (message.role === "assistant" && Array.isArray(message.content)) {
+			for (const block of message.content) {
+				if (block.type !== "toolCall" || block.name !== "explain") continue;
+				const args = block.arguments as { type?: unknown; nodeId?: unknown } | undefined;
+				if (normalizeQuizType(args?.type) === "predict") continue;
+				if (typeof args?.nodeId !== "string" || !args.nodeId.trim()) continue;
+				explainOrder.push(block.id);
+			}
+		} else if (message.role === "toolResult" && !message.isError) {
+			if (message.toolName === CHECK_VERDICT_TOOL) {
+				const parsed = parseCheckVerdictDetails(message.details);
+				if (parsed) gradedIds.add(parsed.toolCallId);
+			} else if (message.toolName === "explain") {
+				const details = message.details as { dismissed?: unknown; dontKnow?: unknown } | null;
+				if (details?.dismissed !== true && details?.dontKnow !== true) {
+					answeredExplains.add(message.toolCallId);
+				}
+			}
+		}
+	}
+	const targetAlreadyGraded = gradedIds.has(targetCallId);
+	if (!targetAlreadyGraded) return { targetAlreadyGraded: false, newerPendingId: null };
+	const targetIdx = explainOrder.lastIndexOf(targetCallId);
+	for (let i = explainOrder.length - 1; i > targetIdx; i--) {
+		const id = explainOrder[i]!;
+		if (answeredExplains.has(id) && !gradedIds.has(id)) {
+			return { targetAlreadyGraded: true, newerPendingId: id };
+		}
+	}
+	return { targetAlreadyGraded: true, newerPendingId: null };
+}
+
 export function checkVerdictTool(ctx: CheckVerdictToolContext): AgentTool<typeof checkVerdictInputSchema> {
 	return {
 		name: CHECK_VERDICT_TOOL,
@@ -107,6 +155,13 @@ export function checkVerdictTool(ctx: CheckVerdictToolContext): AgentTool<typeof
 				return {
 					ok: false,
 					error: `Teach check "${toolCallId}" has not been answered yet (or was dismissed).`,
+				};
+			}
+			const stale = findNewerUngradedExplain(record.messages, toolCallId);
+			if (stale.targetAlreadyGraded && stale.newerPendingId) {
+				return {
+					ok: false,
+					error: `Teach check "${toolCallId}" already has a verdict, while the newer answered explain check "${stale.newerPendingId}" is still ungraded. Call record_check_verdict with toolCallId "${stale.newerPendingId}" instead.`,
 				};
 			}
 			const verdict: CheckVerdict = input.verdict;

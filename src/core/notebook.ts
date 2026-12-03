@@ -16,7 +16,7 @@ export const NOTEBOOK_VERSION = 1;
 
 export const NOTEBOOK_SCOPES = ["session", "global"] as const;
 export const NOTEBOOK_VIEW_MODES = ["notes", "sketch", "split"] as const;
-export const NOTEBOOK_PAPERS = ["plain", "dotted", "grid", "ruled"] as const;
+export const NOTEBOOK_PAPERS = ["plain", "dotted", "grid", "ruled", "blocks"] as const;
 export const NOTEBOOK_INKS = ["auto", "blue", "red", "green", "amber"] as const;
 export const NOTEBOOK_TOOLS = ["pen", "highlighter", "eraser", "hand"] as const;
 export const NOTEBOOK_SIZES = ["fine", "medium", "bold"] as const;

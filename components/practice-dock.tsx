@@ -13,6 +13,8 @@ import { PathInput } from "@/components/path-input";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { useComposerImages } from "@/components/attachments/use-composer-images";
 import { ComposerImageTray, FieldImagesButton } from "@/components/attachments/composer-images";
+import { PreSubmitChecklist } from "@/components/reading/pre-submit-checklist";
+import { useReadingPrefs } from "@/components/reading/reading-prefs";
 import { cn } from "@/lib/utils";
 
 /**
@@ -149,6 +151,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 	if (!expanded && !customInput) return bar;
 
 	/* ── the expanded form ── */
+	const { prefs: readingPrefs } = useReadingPrefs();
 	return (
 		<div ref={element => { rootRef.current = element; }} data-testid="practice-dock" data-problem={problemCallId}>
 			{!expanded && bar}
@@ -208,6 +211,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 					)}
 				/>
 				{!customInput && <ComposerImageTray images={images} className="px-2.5 pb-1" testId="field-images" />}
+				{readingPrefs.preSubmitChecklist && <PreSubmitChecklist questionId={problemCallId} />}
 				{/* The submit row (owner round 4, 2026-10-05): IDENTICAL to the
 				    question dock's — hint left, the SAME Button (h-9, px-3.5),
 				    one p-1 row. Corner radii concentric: shell 16 − m-1.5 (6) =

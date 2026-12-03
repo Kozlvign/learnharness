@@ -65,8 +65,24 @@ export interface MasteryEntityView extends MasteryEntity {
 	overconfidentMissAt: string | null;
 	regressedAt: string | null;
 	challengePassed: boolean;
+	/** Trailing consecutive careless/execution slips in recent graded checks (0 after a clean pass). */
+	recentExecutiveSlips?: number;
 	/** Transparent progress and requirements for reaching the next stage. */
 	nextGate: MasteryNextGate;
+}
+
+function trailingExecutiveSlips(recentGraded: MasteryEntityState["recentGraded"]): number {
+	let count = 0;
+	for (let i = recentGraded.length - 1; i >= 0; i -= 1) {
+		const entry = recentGraded[i]!;
+		if (entry.outcome === "correct") break;
+		if (entry.missClass === "careless" || entry.missClass === "execution") {
+			count += 1;
+		} else {
+			break;
+		}
+	}
+	return count;
 }
 
 /** An entity with no snapshot (its key alone). */
@@ -94,6 +110,7 @@ export function masteryEntityView(
 	dayKeyOf?: (ms: number) => string,
 ): MasteryEntityView {
 	const s = state ?? emptyMasteryState(entity.key);
+	const recentExecutiveSlips = trailingExecutiveSlips(s.recentGraded);
 	return {
 		...entity,
 		stage: s.stage,
@@ -111,6 +128,7 @@ export function masteryEntityView(
 		overconfidentMissAt: s.overconfidentMissAt,
 		regressedAt: s.regressedAt,
 		challengePassed: s.challengePassed,
+		...(recentExecutiveSlips > 0 ? { recentExecutiveSlips } : {}),
 		nextGate: computeNextGate(s, nowMs, dayKeyOf),
 	};
 }

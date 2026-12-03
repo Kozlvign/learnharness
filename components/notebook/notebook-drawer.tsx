@@ -18,7 +18,7 @@
  *   progressive hints open there too, one at a time.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { CheckIcon, ChevronDownIcon, Columns2Icon, FileTextIcon, LightbulbIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, Columns2Icon, FilePlus2Icon, FileTextIcon, LightbulbIcon, Maximize2Icon, Minimize2Icon, PenLineIcon, PlusIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { takeDroppedImages } from "@/components/attachments/drop-target";
 import { appendToUnderlyingPrimaryInput } from "@/components/dictation";
@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import {
 	clampNotebookHeight,
 	isNotebookTall,
+	NOTEBOOK_LIMITS,
 	notebookHeightBounds,
 	shouldDismissNotebookDrag,
 	toggledNotebookHeight,
@@ -36,6 +37,7 @@ import {
 	type NotebookViewMode,
 } from "@/src/core";
 import { QuestionHints, type QuestionHintsState } from "@/components/question-hints";
+import { useReadingPrefs } from "@/components/reading/reading-prefs";
 import { NotebookNotes } from "./notebook-notes";
 import { exportNotebookSketch } from "./notebook-paint";
 import { NotebookSketch } from "./notebook-sketch";
@@ -140,6 +142,15 @@ export function notebookPeekLine(text: string): string {
 	return text.replace(/[`*_#>]+/g, "").replace(/\s+/g, " ").trim();
 }
 
+/** Compact page title derived from the current question or problem. */
+export function notebookQuestionPageTitle(text: string): string {
+	const cleaned = notebookPeekLine(text).replace(/\$+/g, "").replace(/\s+/g, " ").trim();
+	if (!cleaned) return "Question";
+	const max = 36;
+	const snippet = cleaned.length > max ? `${cleaned.slice(0, max - 1).trimEnd()}…` : cleaned;
+	return `Q · ${snippet}`;
+}
+
 export type NotebookOptionsLayout = "grid-4" | "grid-2" | "stack";
 
 /** Chooses a compact grid for short options so the sketch/notes keep room,
@@ -201,6 +212,7 @@ export interface NotebookDrawerProps {
 export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget, onAskHint, hints, nudge }: NotebookDrawerProps) {
 	const snapshot = useNotebookSnapshot(store);
 	const { prefs, status, doc, page } = snapshot;
+	const { prefs: readingPrefs } = useReadingPrefs();
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const notesRef = useRef<HTMLTextAreaElement>(null);
@@ -421,6 +433,7 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget, on
 			onUndo={() => store.undo()}
 			onRedo={() => store.redo()}
 			onClear={() => store.clearSketch()}
+			calcBlocksGuide={readingPrefs.calcBlocksGuide}
 		/>
 	);
 
@@ -657,6 +670,19 @@ export function NotebookDrawer({ store, columnRef, onClose, peek, sendTarget, on
 								</button>
 							) : (
 								<span className="flex-1" />
+							)}
+							{readingPrefs.calcBlocksGuide && doc && doc.pages.length < NOTEBOOK_LIMITS.pages && (
+								<Hint label="Create a clean page named for this question" side="top">
+									<button
+										type="button"
+										data-testid="notebook-new-question-page"
+										onClick={() => store.addPage(notebookQuestionPageTitle(peek.text))}
+										className="flex h-5 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-card/60 px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+									>
+										<FilePlus2Icon className="size-3 shrink-0" />
+										<span>New page for this question</span>
+									</button>
+								</Hint>
 							)}
 							{peekOptions && (
 								<button
