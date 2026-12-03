@@ -2556,15 +2556,22 @@ export function Chat({
 						const activePlan = atlas ? activeAtlasPlan(atlas) : undefined;
 						const activeIndex = atlas && activePlan ? atlas.plans.findIndex((p) => p.id === activePlan.id) + 1 : 0;
 						return (
-							<Hint label={atlas ? "Open course Atlas" : "Open the full plan"} side="bottom">
+							<Hint label={planOpen ? (atlas ? "Close course Atlas" : "Close the plan") : (atlas ? "Open course Atlas" : "Open the full plan")} side="bottom">
 								<button
 									type="button"
 									data-testid="plan-chip"
+									aria-expanded={planOpen}
 									onClick={(e) => {
 										blurAfterPointerClick(e);
-										openPlanOverlay(null);
+										if (planOpen) setPlanOpen(false);
+										else openPlanOverlay(null);
 									}}
-									className="lh-no-drag flex max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+									className={cn(
+										"lh-no-drag flex max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors",
+										planOpen
+											? "border-border bg-accent text-foreground"
+											: "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
+									)}
 								>
 									<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
 									{atlas && activePlan ? (
