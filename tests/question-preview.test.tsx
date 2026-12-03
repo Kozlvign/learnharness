@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
-import { QuestionPreview } from "../components/question-preview.tsx";
+import { QuestionPreview, QuestionSnippet } from "../components/question-preview.tsx";
 import { QuestionDockBar } from "../components/question-dock.tsx";
 import { ProbeDoneCard } from "../components/artifacts/probe-done-card.tsx";
 
@@ -306,6 +306,57 @@ describe("collapsed question inline preview", () => {
 				else Reflect.deleteProperty(globalThis, key);
 			}
 		}
+	});
+});
+
+describe("question bank snippet", () => {
+	const snippet = (source: string, lines: 1 | 2 = 2) => dom(<QuestionSnippet lines={lines}>{source}</QuestionSnippet>);
+
+	it("typesets inline math and keeps emphasis, clamped to its lines, with no controls", () => {
+		for (const lines of [1, 2] as const) {
+			const document = snippet(String.raw`Qual é o valor de $\dfrac{12}{(0{,}2)^2}$ e de \(x_k\) em **notação** científica?`, lines);
+			assert.deepEqual(annotations(document), [String.raw`\dfrac{12}{(0{,}2)^2}`, "x_k"]);
+			assert.ok(!document.body.textContent.includes("$"));
+			assert.equal(document.querySelector("strong")?.textContent, "notação");
+			assert.ok(document.querySelector(`.line-clamp-${lines}`));
+			assert.equal(document.querySelectorAll("a, button, input, [href], img, pre, table, .katex-display").length, 0);
+		}
+	});
+
+	for (const [name, block, tex] of [
+		["display math", "$$\nx^2 = 4\n$$", "x^2 = 4"],
+		["legacy display math", String.raw`\[x^2 = 4\]`, "x^2 = 4"],
+		["nested display math", "> $$\n> x^2 = 4\n> $$", "x^2 = 4"],
+	] as const) it(`shows ${name} inline and goes on after it`, () => {
+		const document = snippet(`Solve $y$:\n\n${block}\n\nAFTER_SENTINEL`);
+		assert.deepEqual(annotations(document), ["y", tex]);
+		assert.ok(document.body.textContent.includes("AFTER_SENTINEL"));
+		assert.equal(document.querySelectorAll("pre, .katex-display").length, 0);
+	});
+
+	for (const [name, block] of [
+		["backtick fence", "```python\nBLOCK_SENTINEL\n```"],
+		["tilde fence", "~~~text\nBLOCK_SENTINEL\n~~~"],
+		["indented code", "    BLOCK_SENTINEL"],
+		["nested code", "> ```text\n> BLOCK_SENTINEL\n> ```"],
+	] as const) it(`marks a ${name} as [code] and goes on after it`, () => {
+		const document = snippet(`Run this:\n\n${block}\n\nAFTER_SENTINEL`);
+		assert.match(document.body.textContent, /Run this: +\[code\] +AFTER_SENTINEL/);
+		assert.ok(!document.body.textContent.includes("BLOCK_SENTINEL"));
+		assert.equal(document.querySelectorAll("pre").length, 0);
+	});
+
+	it("marks images as [image] without media", () => {
+		const document = snippet("See ![a plot](https://example.com/p.png) and ![ref plot][fig] AFTER_SENTINEL\n\n[fig]: https://example.com/f.png");
+		assert.match(document.body.textContent, /See \[image\] and \[image\] AFTER_SENTINEL/);
+		assert.ok(!document.body.textContent.includes("plot"));
+		assert.equal(document.querySelectorAll("img").length, 0);
+	});
+
+	it("leaves the dock's three-line preview stopping at the first block", () => {
+		const document = dom(<QuestionPreview multiline>{"Prefix $x$.\n\n$$\nBLOCK\n$$\n\nAFTER_SENTINEL"}</QuestionPreview>);
+		assert.deepEqual(annotations(document), ["x"]);
+		assert.ok(!document.body.textContent.includes("AFTER_SENTINEL"));
 	});
 });
 

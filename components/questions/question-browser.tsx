@@ -30,13 +30,13 @@ import {
 	type QuestionFilter,
 	type QuestionSort,
 } from "@/src/core";
+import { QuestionSnippet } from "@/components/question-preview";
 import { useServerEvent } from "@/components/server-events";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { queryQuestionsApi, type QuestionBankOverview, type QuestionListItem } from "./api";
 import { DIFFICULTY_LABEL, KIND_LABEL, ORIGIN_LABEL, OUTCOME_LABEL, SMART_LABEL, SORT_LABEL, STATUS_LABEL } from "./labels";
-import { plainSnippet } from "./run-report";
 
 const PAGE = 50;
 
@@ -408,7 +408,7 @@ function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, on
 					{question.source && <span data-lh-i18n="off">{question.source.label}{question.source.year ? ` · ${question.source.year}` : ""}</span>}
 					{question.tags.map((tag) => <span key={tag} data-lh-i18n="off">#{tag}</span>)}
 				</span>
-				<span data-lh-i18n="off" className="line-clamp-2 text-sm">{plainSnippet(question.stem, 320)}</span>
+				<span data-lh-i18n="off" className="block w-full min-w-0 text-sm"><QuestionSnippet lines={2}>{question.stem}</QuestionSnippet></span>
 			</button>
 			<div className="flex shrink-0 items-center gap-2 pt-0.5">
 				{question.flagged && <FlagIcon aria-label="Flagged" className="size-3.5 text-[color:var(--lh-warning)]" />}
