@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import { CheckIcon, CircleHelpIcon, MinusIcon, XIcon } from "lucide-react";
 import { type MissClass, type QuestionOutcome, type QuestionRecord } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
+import { QuestionSnippet } from "@/components/question-preview";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { createRunApi, gradeOpenApi, type QuestionRunView } from "./api";
@@ -121,7 +122,7 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 							<li key={questionId} className="flex items-start gap-2 text-sm">
 								<span className="w-6 shrink-0 tabular-nums text-muted-foreground">{position + 1}.</span>
 								<OutcomeIcon outcome={attempt?.outcome} dontKnow={attempt?.answer.kind === "dontKnow"} />
-								<span data-lh-i18n="off" className="min-w-0 flex-1 truncate">{question ? plainSnippet(question.stem) : "Deleted question"}</span>
+								<span data-lh-i18n="off" className="min-w-0 flex-1">{question ? <QuestionSnippet lines={1}>{question.stem}</QuestionSnippet> : "Deleted question"}</span>
 								{attempt?.confidence && <span className="shrink-0 text-xs text-muted-foreground">{CONFIDENCE_LABEL[attempt.confidence]}</span>}
 								{attempt?.missClass && <span className="shrink-0 text-xs text-muted-foreground">{MISS_LABEL[attempt.missClass]}</span>}
 							</li>
@@ -162,19 +163,6 @@ function OutcomeIcon({ outcome, dontKnow }: { outcome?: QuestionOutcome; dontKno
 	if (outcome === "correct") return <CheckIcon aria-label={OUTCOME_LABEL.correct} className="mt-0.5 size-4 shrink-0 text-[color:var(--lh-success)]" />;
 	if (outcome === "partial") return <MinusIcon aria-label={OUTCOME_LABEL.partial} className="mt-0.5 size-4 shrink-0 text-[color:var(--lh-warning)]" />;
 	return <XIcon aria-label={OUTCOME_LABEL.incorrect} className="mt-0.5 size-4 shrink-0 text-destructive" />;
-}
-
-/** The statement as one plain line. */
-export function plainSnippet(markdown: string, max = 160): string {
-	const plain = markdown
-		.replace(/```[\s\S]*?```/g, " [code] ")
-		.replace(/\$\$[\s\S]*?\$\$/g, " [math] ")
-		.replace(/!\[[^\]]*\]\([^)]*\)/g, " [image] ")
-		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-		.replace(/[`*_#>|]+/g, "")
-		.replace(/\s+/g, " ")
-		.trim();
-	return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain;
 }
 
 function PendingOpen({ question, text, onGrade }: { question: QuestionRecord; text: string; onGrade(grade: { outcome: QuestionOutcome; missClass?: MissClass }): Promise<void> }) {

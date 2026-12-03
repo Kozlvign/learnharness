@@ -12,7 +12,7 @@ import { MasteryStageGlyph } from "@/components/mastery/mastery-strip";
 import { FRESHNESS_LABEL, STAGE_LABEL } from "@/components/mastery/helpers";
 import { queryQuestionsApi, type QuestionListItem } from "@/components/questions/api";
 import { DIFFICULTY_LABEL, KIND_LABEL as QUESTION_KIND_LABEL } from "@/components/questions/labels";
-import { plainSnippet } from "@/components/questions/run-report";
+import { QuestionSnippet } from "@/components/question-preview";
 import { cn } from "@/lib/utils";
 
 const STAGE_GROUPS: readonly MasteryStage[] = ["attempted", "familiar", "proficient", "mastered", "not_started"];
@@ -263,9 +263,9 @@ export function MicroPlanQuestionsPanel({
 							className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2"
 						>
 							<div className="min-w-0 flex-1">
-								<p data-lh-i18n="off" className="line-clamp-2 text-xs font-medium text-foreground">
-									{plainSnippet(question.stem, 180)}
-								</p>
+								<div data-lh-i18n="off" className="text-xs font-medium text-foreground">
+									<QuestionSnippet lines={2}>{question.stem}</QuestionSnippet>
+								</div>
 								<div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
 									<span>{QUESTION_KIND_LABEL[question.kind]}</span>
 									{question.difficulty && (

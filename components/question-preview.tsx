@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPr
 import { Streamdown, type ExtraProps, type PluginConfig } from "streamdown";
 import { streamdownPlugins } from "@/components/ai-elements/message";
 import { MarkdownStrong } from "@/components/md-blocks";
+import { cn } from "@/lib/utils";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 
 // Transform the renderer's parsed Markdown, not a whitespace-flattened source:
@@ -15,14 +16,29 @@ type PreviewNode = {
 	children?: PreviewNode[];
 	alt?: string | null;
 	url?: string;
-	data?: { hName: string; hProperties: { title: string; href?: undefined } };
+	data?: { hName: string; hProperties: Record<string, unknown>; hChildren?: PreviewNode[] };
 };
 // Carry link labels through the shared sanitizer without relaxing its schema.
 // The local span renderer consumes this marker; it never becomes a tooltip.
 const linkLabelMarker = "lh-question-preview-link";
 const cutMarker = "lh-question-preview-cut";
 
-function remarkQuestionPreviewPrefix({ cutBeforeMath }: { cutBeforeMath: number | null }) {
+// Display math as the inline math node remark-math itself would build, so the
+// math plugin typesets it in text style inside the line.
+function inlineMath(value: string): PreviewNode {
+	return {
+		type: "inlineMath", value,
+		data: { hName: "code", hProperties: { className: ["language-math", "math-inline"] }, hChildren: [{ type: "text", value }] },
+	};
+}
+
+function remarkQuestionPreviewPrefix({ cutBeforeMath, snippet = false }: {
+	cutBeforeMath: number | null;
+	/** Fork: question bank (docs/questions-and-mastery.md). A list row keeps
+	 *  the whole statement: display math goes inline, code blocks and images
+	 *  become [code] and [image]. The dock's prefix stops at the first block. */
+	snippet?: boolean;
+}) {
 	return (tree: { children: PreviewNode[] }) => {
 		let stopped = false;
 		let mathIndex = 0;
@@ -32,8 +48,12 @@ function remarkQuestionPreviewPrefix({ cutBeforeMath }: { cutBeforeMath: number 
 				if (stopped) break;
 				switch (node.type) {
 					case "code":
+						if (snippet) out.push({ type: "text", value: "[code] " });
+						else stopped = true;
+						break;
 					case "math":
-						stopped = true;
+						if (snippet) out.push(inlineMath(node.value ?? ""), { type: "text", value: " " });
+						else stopped = true;
 						break;
 					case "text":
 						out.push({ ...node, value: node.value?.replace(/\s+/g, " ") });
@@ -60,7 +80,7 @@ function remarkQuestionPreviewPrefix({ cutBeforeMath }: { cutBeforeMath: number 
 						break;
 					case "image":
 					case "imageReference":
-						out.push({ type: "text", value: node.alt ?? "" });
+						out.push({ type: "text", value: snippet ? "[image]" : node.alt ?? "" });
 						break;
 					case "break":
 						out.push({ type: "text", value: " " });
@@ -111,36 +131,64 @@ export function QuestionPreview({ children, multiline = false }: {
 	return <MeasuredQuestionPreview key={children} source={children} />;
 }
 
+/** Fork: question bank (docs/questions-and-mastery.md). A statement in a list
+ * row (the bank, a run's report, the Atlas panel), math typeset, clamped to
+ * `lines` lines. Unlike the dock's preview it keeps going past display math
+ * (shown inline) and code blocks or images ([code], [image]). */
+export function QuestionSnippet({ children, lines }: { children: string; lines: 1 | 2 }) {
+	return (
+		<span data-question-snippet className="block min-w-0">
+			<ClampedPreview source={children} plugins={snippetPluginConfig()} clamp={lines === 1 ? "line-clamp-1" : "line-clamp-2"} />
+		</span>
+	);
+}
+
 // Fork: reading flow (docs/reading-flow.md). The same inline prefix as the
 // one-line teaser (it stops at a code block or display math), wrapped and
 // clamped to three lines by CSS: nothing to measure. Built on first use:
 // the message module (streamdownPlugins) may still be loading at import time.
 let multilinePlugins: PluginConfig | null = null;
 function multilinePluginConfig(): PluginConfig {
-	multilinePlugins ??= {
+	multilinePlugins ??= prefixPluginConfig({ cutBeforeMath: null });
+	return multilinePlugins;
+}
+
+let snippetPlugins: PluginConfig | null = null;
+function snippetPluginConfig(): PluginConfig {
+	snippetPlugins ??= prefixPluginConfig({ cutBeforeMath: null, snippet: true });
+	return snippetPlugins;
+}
+
+function prefixPluginConfig(options: Parameters<typeof remarkQuestionPreviewPrefix>[0]): PluginConfig {
+	return {
 		cjk: {
 			...streamdownPlugins.cjk!,
-			remarkPluginsAfter: [...streamdownPlugins.cjk!.remarkPluginsAfter, [remarkQuestionPreviewPrefix, { cutBeforeMath: null }]],
+			remarkPluginsAfter: [...streamdownPlugins.cjk!.remarkPluginsAfter, [remarkQuestionPreviewPrefix, options]],
 		},
 		math: streamdownPlugins.math,
 	} satisfies PluginConfig;
-	return multilinePlugins;
 }
 
 function MultilineQuestionPreview({ source }: { source: string }) {
 	return (
 		<span data-question-preview data-multiline="" className="block min-w-0">
-			<Streamdown
-				mode="static"
-				plugins={multilinePluginConfig()}
-				components={previewComponents}
-				controls={false}
-				skipHtml
-				className="lh-prose line-clamp-3 min-w-0 break-words text-[length:inherit]! leading-snug! [&_.katex]:max-w-full"
-			>
-				{transformMathDelimiters(repairMathForDisplay(source))}
-			</Streamdown>
+			<ClampedPreview source={source} plugins={multilinePluginConfig()} clamp="line-clamp-3" />
 		</span>
+	);
+}
+
+function ClampedPreview({ source, plugins, clamp }: { source: string; plugins: PluginConfig; clamp: string }) {
+	return (
+		<Streamdown
+			mode="static"
+			plugins={plugins}
+			components={previewComponents}
+			controls={false}
+			skipHtml
+			className={cn("lh-prose min-w-0 break-words text-[length:inherit]! leading-snug! [&_.katex]:max-w-full", clamp)}
+		>
+			{transformMathDelimiters(repairMathForDisplay(source))}
+		</Streamdown>
 	);
 }
 

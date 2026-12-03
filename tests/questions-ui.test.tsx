@@ -1,20 +1,29 @@
 // Fork: question bank (docs/questions-and-mastery.md): the question card in
 // its states (picking with struck options, the answer key after a confident
 // miss, an open answer's solution and self-grade, true/false), the topic
-// tree, the list's plain snippets and the filter count.
-import React from "react";
+// tree, statements with typeset math in the list and the report, and the
+// filter count.
+import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createRoot } from "react-dom/client";
+import { parseHTML } from "linkedom";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 
 const { QuestionCard, emptyCardState, cardHasAnswer } = await import("../components/questions/question-card.tsx");
 const { flattenTopics } = await import("../components/questions/topics.ts");
-const { plainSnippet } = await import("../components/questions/run-report.tsx");
-const { activeFilterCount } = await import("../components/questions/question-browser.tsx");
+const { RunReport } = await import("../components/questions/run-report.tsx");
+const { activeFilterCount, QuestionBrowser } = await import("../components/questions/question-browser.tsx");
+const { ServerEventsProvider } = await import("../components/server-events.tsx");
+const { buildRunReport } = await import("../src/core/questions/report.ts");
+const { emptyQuestionStats } = await import("../src/core/questions/filter.ts");
 type QuestionRecord = import("../src/core/questions/contract.ts").QuestionRecord;
 type QuestionAttempt = import("../src/core/questions/contract.ts").QuestionAttempt;
+type QuestionRun = import("../src/core/questions/contract.ts").QuestionRun;
+type QuestionListItem = import("../components/questions/api.ts").QuestionListItem;
 type CardProps = Parameters<typeof QuestionCard>[0];
 
 const AT = "2026-12-01T10:00:00.000Z";
@@ -191,13 +200,67 @@ describe("bank page helpers", () => {
 		assert.deepEqual(rows[3]!.path, ["Mathematics", "Limits"]);
 	});
 
-	it("reduces a statement to one plain line", () => {
-		assert.equal(plainSnippet("Find **x**:\n\n$$x^2 = 4$$ and [see](http://x)"), "Find x: [math] and see");
-		assert.equal(plainSnippet("a".repeat(200), 10), "aaaaaaaaa…");
-	});
-
 	it("counts active filters, not the search text", () => {
 		assert.equal(activeFilterCount({ text: "x" }), 0);
 		assert.equal(activeFilterCount({ kinds: ["mcq", "tf"], rungMin: 2, rungMax: 4, smart: "ready" }), 4);
+	});
+});
+
+describe("statements in lists", () => {
+	const fraction = String.raw`\dfrac{12}{(0{,}2)^2}`;
+	const mathQuestion: QuestionRecord = { ...mcq, id: "q-math", stem: `Qual é o valor de $${fraction}$ em notação **científica**?` };
+	const typeset = (root: ParentNode) => [...root.querySelectorAll(".katex[data-tex]")].map((node) => node.getAttribute("data-tex"));
+
+	it("the bank's list typesets each statement's math", async () => {
+		const { window, document } = parseHTML("<html><body></body></html>");
+		const item: QuestionListItem = { question: mathQuestion, stats: emptyQuestionStats(), topicPath: ["Matemática"], linkTitles: {} };
+		const body = { items: [item], total: 1, counts: { total: 1, unsolved: 1, wrong: 0, right: 0 }, offset: 0 };
+		const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true, fetch: async () => new Response(JSON.stringify(body), { status: 200 }) };
+		const previous = Object.getOwnPropertyDescriptors(globalThis);
+		Object.assign(globalThis, globals);
+		const host = document.createElement("div"); document.body.append(host);
+		const root = createRoot(host);
+		const noop = async () => {};
+		try {
+			await act(async () => root.render(
+				<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+					<QuestionBrowser
+						overview={null} filter={{}} onFilter={() => {}} sort="newest" onSort={() => {}}
+						onPractice={noop} onExam={noop} onSaveNotebook={noop} onEdit={() => {}} onDelete={noop}
+						onAddToNotebook={noop} onRemoveFromNotebook={noop} onNewQuestion={() => {}} busy={false} error={null}
+					/>
+				</ServerEventsProvider>,
+			));
+			await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+			const row = host.querySelector('[data-testid="solve-question"]');
+			assert.ok(row, "the row is listed");
+			assert.deepEqual(typeset(row), [fraction]);
+			assert.equal(row.querySelector("strong")?.textContent, "científica");
+			assert.ok(!row.textContent.includes("$"), "no raw TeX delimiters");
+			assert.ok(row.querySelector('[data-lh-i18n="off"] .line-clamp-2'));
+		} finally {
+			await act(async () => root.unmount()); host.remove();
+			for (const key of Object.keys(globals)) {
+				if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+				else Reflect.deleteProperty(globalThis, key);
+			}
+		}
+	});
+
+	it("a run's report typesets each statement's math on one line", () => {
+		const run: QuestionRun = { id: "run_1", mode: "drill", title: "Drill", questionIds: [mathQuestion.id], feedback: "immediate", mixedContext: false, createdAt: AT, finishedAt: AT };
+		const report = buildRunReport(run, new Map([[mathQuestion.id, mathQuestion]]), [], [], (key) => key);
+		const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} };
+		const html = renderToStaticMarkup(
+			<AppRouterContext.Provider value={router as never}>
+				<RunReport view={{ run, questions: [mathQuestion], attempts: {}, report, topicPaths: {}, titles: {} }} onReload={() => {}} />
+			</AppRouterContext.Provider>,
+		);
+		const { document } = parseHTML(`<html><body>${html}</body></html>`);
+		const snippet = document.querySelector("[data-question-snippet]");
+		assert.ok(snippet, "the statement is listed");
+		assert.deepEqual(typeset(snippet), [fraction]);
+		assert.ok(!snippet.textContent.includes("$"), "no raw TeX delimiters");
+		assert.ok(snippet.querySelector(".line-clamp-1"));
 	});
 });
