@@ -334,6 +334,29 @@ export function keptIndexFor(messages: readonly LhMessage[], marker: LhMarkerMes
 
 // ─── the summarizer input (pi's mirror: labeled text, truncated results) ─────
 
+function userContentToSummaryText(content: unknown): string {
+	if (typeof content === "string") return citationsToReadableText(content);
+	if (!Array.isArray(content)) return "";
+	// Fork: images attached through the record (docs/images.md) are counted
+	// up front; inline image blocks from upstream's `images` channel each
+	// leave an [image] mark.
+	const images = attachmentsOf(content).length;
+	const parts: string[] = [];
+	for (const block of content as Array<string | { type?: string; text?: string }>) {
+		if (typeof block === "string") {
+			if (block) parts.push(citationsToReadableText(block));
+		} else if (isAttachedImage(block)) {
+			continue;
+		} else if (block?.type === "text" && typeof block.text === "string" && block.text) {
+			parts.push(citationsToReadableText(block.text));
+		} else if (block?.type === "image") {
+			parts.push("[image]");
+		}
+	}
+	const text = parts.join("\n");
+	return images > 0 ? `(attached ${images === 1 ? "an image" : `${images} images`}) ${text}` : text;
+}
+
 /** Serialize a message span as labeled text for the summarizer. Tool
  * results truncate at ~2k chars (the kept tail carries them verbatim for
  * the model; the SUMMARY only needs their gist). */
@@ -342,13 +365,7 @@ export function serializeForSummary(messages: readonly LhMessage[]): string {
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
 		if (role === "user") {
-			// Fork: a message with attached images is a block list (docs/images.md).
-			const content = (m as { content: unknown }).content;
-			const images = attachmentsOf(content).length;
-			const text = typeof content === "string"
-				? content
-				: (content as Array<{ type?: string; text?: string }>).filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n");
-			lines.push(`[LEARNER] ${images > 0 ? `(attached ${images === 1 ? "an image" : `${images} images`}) ` : ""}${citationsToReadableText(text)}`);
+			lines.push(`[LEARNER] ${userContentToSummaryText((m as { content?: unknown }).content)}`);
 		} else if (role === "assistant") {
 			const assistant = m as AssistantMessage;
 			const blocks: string[] = [];
