@@ -6,7 +6,12 @@
  * generation jobs so cancel / retry / navigation-survival share one contract.
  */
 
+import crypto from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { FormBodyLimitError, readBoundedFormData } from "../../../lib/bounded-form-data.ts";
+import { guardSourcePath } from "../../agent/tools/file-access.ts";
 import { convertPdf } from "../../agent/subagents/pdf-ops.ts";
 import { joinPages } from "../../agent/subagents/pdf-markdown.ts";
 import { extractQuestionsFromChunk } from "../../agent/subagents/question-worker.ts";
@@ -199,6 +204,125 @@ export async function prepareSourceUpload(
 		const stored: StoredQuestionSource = {
 			id: newQuestionBankId("src"),
 			name: file.name || "document.txt",
+			isPdf,
+			totalPages,
+			textPages,
+			imageOnlyPages,
+			notices,
+			markdownChars: markdown.length,
+			estimatedSourceTokens: estimateSourceTokens(markdown),
+			createdAt: new Date().toISOString(),
+			markdown,
+		};
+		saveQuestionSource(stored);
+		const { markdown: _omit, ...summary } = stored;
+		return summary;
+	} finally {
+		globalState[CONVERT_BUSY_KEY] = false;
+	}
+}
+
+/**
+ * Load and convert a local PDF or text file referenced by a chat/Atlas into a
+ * cached `StoredQuestionSource` (reusing the cache when path + mtime + size match).
+ * Enforces the user's `FileAccessPolicy` via `guardSourcePath`.
+ */
+export async function prepareLocalSource(
+	rawFilePath: string,
+	signal: AbortSignal,
+	deps: { convertPdf?: typeof convertPdf } = {},
+): Promise<QuestionSourceSummary> {
+	const trimmed = typeof rawFilePath === "string" ? rawFilePath.trim() : "";
+	if (!trimmed) throw new QuestionBankError("A local file path is required.", 400);
+	const expanded = trimmed === "~" || trimmed.startsWith("~/") ? path.join(os.homedir(), trimmed.slice(2)) : trimmed;
+	if (!path.isAbsolute(expanded)) throw new QuestionBankError("File path must be absolute.", 400);
+
+	let realPath: string;
+	try {
+		realPath = guardSourcePath(expanded);
+	} catch (err) {
+		throw new QuestionBankError(err instanceof Error ? err.message : "File access denied.", 403);
+	}
+
+	let info;
+	try {
+		info = await stat(realPath);
+	} catch {
+		throw new QuestionBankError("Referenced local file was not found on disk.", 404);
+	}
+	if (!info.isFile()) throw new QuestionBankError("Path is not a file.", 400);
+	if (info.size > MAX_QUESTION_FILE_BYTES) throw new QuestionBankError("File is too large. Max 25 MiB.", 413);
+
+	const cacheHash = crypto
+		.createHash("sha256")
+		.update(`${realPath}|${Math.floor(info.mtimeMs)}|${info.size}`)
+		.digest("hex")
+		.slice(0, 16);
+	const cacheId = `src_loc_${cacheHash}`;
+	const cached = readQuestionSource(cacheId);
+	if (cached) {
+		const { markdown: _omit, ...summary } = cached;
+		return summary;
+	}
+
+	if (globalState[CONVERT_BUSY_KEY]) throw new QuestionBankError("Another file conversion is already running. Please retry.", 409);
+	globalState[CONVERT_BUSY_KEY] = true;
+	const pdfConverter = deps.convertPdf ?? convertPdf;
+	try {
+		signal.throwIfAborted();
+		const bytes = new Uint8Array(await readFile(realPath));
+		signal.throwIfAborted();
+		const fileName = path.basename(realPath) || "document.pdf";
+		const isPdf = PDF_MAGIC.every((byte, i) => bytes[i] === byte) || /\.pdf$/i.test(fileName);
+		let markdown = "";
+		let totalPages = 0;
+		let textPages = 0;
+		let imageOnlyPages = 0;
+		const notices: string[] = [];
+
+		if (isPdf) {
+			let pdf;
+			try {
+				pdf = await pdfConverter(bytes, MAX_QUESTION_PDF_PAGES, { signal });
+			} catch {
+				signal.throwIfAborted();
+				throw new QuestionBankError("Could not open this PDF.", 400);
+			}
+			signal.throwIfAborted();
+			if (pdf.kind === "unreadable") throw new QuestionBankError("Could not open this PDF.", 400);
+			if (pdf.kind === "too-long") throw new QuestionBankError(`PDF is too long. Max ${MAX_QUESTION_PDF_PAGES} pages.`, 400);
+			totalPages = pdf.pages.length;
+			textPages = pdf.pages.filter((p) => p.kind === "text" && p.markdown.trim()).length;
+			imageOnlyPages = pdf.pages.filter((p) => p.kind === "image-only").length;
+			if (textPages === 0) {
+				throw new QuestionBankError(
+					imageOnlyPages > 0 ? "OCR is not supported. This PDF has no extractable text." : "This PDF is blank or has no extractable text.",
+					400,
+				);
+			}
+			markdown = joinPages(pdf.pages);
+			notices.push("PDF text extraction may contain minor errors; check formulas against the original.");
+			if (imageOnlyPages > 0) {
+				notices.push(`Skipped ${imageOnlyPages} image-only ${imageOnlyPages === 1 ? "page" : "pages"}; OCR is not supported.`);
+			}
+		} else {
+			try {
+				markdown = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+			} catch {
+				throw new QuestionBankError("This document is not valid UTF-8 text.", 400);
+			}
+			if (CONTROL.test(markdown)) throw new QuestionBankError("This document contains binary or control characters.", 400);
+			if (!markdown.trim()) throw new QuestionBankError("This document contains no text.", 400);
+		}
+
+		signal.throwIfAborted();
+		if (new TextEncoder().encode(markdown).byteLength > MAX_QUESTION_MARKDOWN_BYTES) {
+			throw new QuestionBankError("Converted Markdown exceeds 2 MiB. Split the PDF or import a smaller section.", 413);
+		}
+
+		const stored: StoredQuestionSource = {
+			id: cacheId,
+			name: fileName,
 			isPdf,
 			totalPages,
 			textPages,

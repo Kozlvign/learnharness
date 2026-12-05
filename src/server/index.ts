@@ -85,6 +85,7 @@ export {
 	studyTimeSettingsResponse,
 	studyTimeStatsResponse,
 } from "./study-time/http.ts";
+export { readStudyBlocks, readStudyTimeSettings } from "./study-time/store.ts";
 // Fork: notebook (docs/notebook.md).
 export { notebookPrefsResponse, notebookResponse } from "./notebook/http.ts";
 // Fork: reading flow (docs/reading-flow.md).
@@ -128,8 +129,10 @@ export {
 	questionsAnswerResponse,
 	questionsAttemptResponse,
 	questionsCaptureResponse,
+	questionsExecutionDrillResponse,
 	questionsExtractPreflightResponse,
 	questionsExtractResponse,
+	questionsLocalSourceResponse,
 	questionsFinishResponse,
 	questionsGeneratePreflightResponse,
 	questionsGenerateResponse,

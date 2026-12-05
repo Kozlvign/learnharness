@@ -43,6 +43,7 @@ import { buildMasteryOverview, type MasteryLedgerView } from "../../core/mastery
 import { masteryContextNote } from "../../core/mastery/context.ts";
 import { writeFileAtomicSync } from "../../store/atomic-write.ts";
 import { stores } from "../stores.ts";
+import { readGlossaryStore } from "../glossary/store.ts";
 import { readStudyTimeSettings } from "../study-time/store.ts";
 import { announceMastery, masteryDir, readMasterySettings } from "./settings.ts";
 
@@ -607,6 +608,28 @@ function pickedPropositionIdsOf(messages: ChatRecord["messages"]): string[] | un
 	return ids.length > 0 ? [...new Set(ids)] : undefined;
 }
 
+function frequentGlossaryLookupsOf(chatId: string): Array<{ term: string; count: number }> {
+	try {
+		const lookups = readGlossaryStore().lookups[chatId] ?? [];
+		if (lookups.length === 0) return [];
+		const counts = new Map<string, { term: string; count: number }>();
+		for (const item of lookups) {
+			const term = typeof item.term === "string" ? item.term.trim() : "";
+			if (!term) continue;
+			const key = term.toLocaleLowerCase();
+			const existing = counts.get(key);
+			if (existing) existing.count += 1;
+			else counts.set(key, { term, count: 1 });
+		}
+		return [...counts.values()]
+			.filter((entry) => entry.count >= 3)
+			.sort((a, b) => b.count - a.count || a.term.localeCompare(b.term))
+			.slice(0, 5);
+	} catch {
+		return [];
+	}
+}
+
 /** Build the compaction-proof `<learner_mastery>` digest for a Teaching or
  *  Practice chat turn. Returns undefined when mastery tracking is off or
  *  when there are no actionable items for this session. */
@@ -621,11 +644,13 @@ export function readMasteryContextNote(
 		const mode = record.kind === "practice" ? "practice" : "teach";
 		const overview = buildMasteryOverview(ledger, nowMs, mode === "teach" ? { kind: "plan", chatId: record.id } : { kind: "graph" });
 		const propositionIds = mode === "practice" ? pickedPropositionIdsOf(record.messages) : undefined;
+		const frequentGlossaryLookups = frequentGlossaryLookupsOf(record.id);
 		return masteryContextNote(overview, {
 			mode,
 			chatId: record.id,
 			propositionIds,
 			nowMs,
+			frequentGlossaryLookups,
 		});
 	} catch {
 		return undefined;

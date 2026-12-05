@@ -221,4 +221,77 @@ describe("questions capture — shuffled MCQ keys, newline healing, and mistake 
 		// Second pass is idempotent (0 changes)
 		assert.equal(repairCapturedQuestionsForChat(chatId), 0);
 	});
+
+	it("preserves long provider callIds with pipes (OpenAI Responses) and deduplicates legacy missing-callId captures", async () => {
+		const { stores } = await import("../src/server/stores.ts");
+		const { mutateBank, readBank } = await import("../src/server/questions/store.ts");
+		const { autoCaptureSessionMistakes, deduplicateCapturedQuestionsForChat } = await import("../src/server/questions/capture.ts");
+
+		const longCallId = "call_932f3b3e8fa340d7a70e335fdd15a57c|fc_0bbb453478929256016b1288f96dc887d29e9576463f80f84f";
+		const chat = stores.chatStore.createChat("OpenAI Pipe CallId Test");
+		const chatId = chat.id;
+		stores.chatStore.saveMessages(chatId, [
+			assistantCalls([
+				{
+					id: longCallId,
+					name: "explain",
+					arguments: {
+						type: "check",
+						nodeId: "radiciacao",
+						intent: "repair",
+						rung: 3,
+						gap: "quadrado-binomial",
+						question: "Simplifique $(\\sqrt{5} - 2)^2$.",
+						correctAnswer: "$9 - 4\\sqrt{5}$",
+					},
+				},
+			]),
+			toolResult(longCallId, "explain", { text: "5 - 4" }),
+			toolResult("v_pipe_1", CHECK_VERDICT_TOOL, { ok: true, toolCallId: longCallId, verdict: "partial", missClass: "execution" }),
+		]);
+
+		// Seed legacy duplicates whose source.callId was stripped by the old 64-char ID_RE bug
+		mutateBank((bank) => {
+			bank.notebooks.push({
+				id: "nb_legacy_dup",
+				name: "Session mistakes",
+				questionIds: ["q_dup_1", "q_dup_2", "q_dup_3"],
+				createdAt: "2026-12-03T00:00:00.000Z",
+				updatedAt: "2026-12-03T00:00:00.000Z",
+			});
+			for (const [idx, qid] of ["q_dup_1", "q_dup_2", "q_dup_3"].entries()) {
+				bank.questions.push({
+					id: qid,
+					kind: "open",
+					origin: "captured",
+					stem: "Simplifique $(\\sqrt{5} - 2)^2$.",
+					hints: [],
+					links: [`plan:${chatId}:radiciacao`],
+					tags: ["quadrado-binomial", "session-mistake"],
+					flagged: idx === 1,
+					archived: false,
+					source: { label: "OpenAI Pipe CallId Test", chatId },
+					createdAt: `2026-12-03T00:0${idx}:00.000Z`,
+					updatedAt: `2026-12-03T00:0${idx}:00.000Z`,
+				});
+			}
+		});
+
+		const deduped = deduplicateCapturedQuestionsForChat(chatId);
+		assert.equal(deduped.removed, 2);
+		assert.equal(deduped.restoredCallIds, 1);
+
+		const remaining = readBank().questions.filter((q) => q.source?.chatId === chatId);
+		assert.equal(remaining.length, 1);
+		assert.equal(remaining[0]!.id, "q_dup_2", "keeps flagged copy over unflagged copies");
+		assert.equal(remaining[0]!.source?.callId, longCallId, "restores full pipe callId");
+
+		const nb = readBank().notebooks.find((n) => n.id === "nb_legacy_dup")!;
+		assert.deepEqual(nb.questionIds, ["q_dup_2"]);
+
+		// Running autoCaptureSessionMistakes repeatedly adds 0 duplicates
+		assert.equal(autoCaptureSessionMistakes(chatId).length, 0);
+		assert.equal(autoCaptureSessionMistakes(chatId).length, 0);
+		assert.equal(readBank().questions.filter((q) => q.source?.chatId === chatId).length, 1);
+	});
 });

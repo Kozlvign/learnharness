@@ -35,6 +35,9 @@ export interface StudyContext {
 	folderId: string | null;
 	folderName: string | null;
 	pluginId?: string | null;
+	/** Active Atlas plan/node cursor when studying inside a structured course. */
+	planId?: string | null;
+	nodeId?: string | null;
 }
 
 export const GENERAL_STUDY_CONTEXT: StudyContext = {
@@ -57,6 +60,8 @@ export interface StudyBlockRecord {
 	chatTitle: string | null;
 	folderId: string | null;
 	folderName: string | null;
+	planId?: string | null;
+	nodeId?: string | null;
 	source: StudyBlockSource;
 	note?: string;
 	createdAt: string;

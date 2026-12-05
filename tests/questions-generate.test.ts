@@ -237,4 +237,41 @@ describe("session capture and optional mistake auto-capture", () => {
 		assert.deepEqual(captured, ["c1"]);
 		stop();
 	});
+
+	it("startExecutionDrill starts an instant drill when ≥3 bank items exist and falls back to 5-item executionDrill generation otherwise", async () => {
+		const chat = seedTeachChat();
+		const entityKey = `plan:${chat.id}:one-sided`;
+		// Fewer than 3 items -> triggers executionDrill AI generation job
+		let capturedPrompt = "";
+		const jobRes = await gen.startExecutionDrill(
+			{ entityKey, title: "One-sided limits", gaps: ["sign-flip"] },
+			{
+				wait: true,
+				resolveEngine: async () => ({ engine: FAKE_ENGINE }),
+				generateBatch: async ({ input }) => {
+					capturedPrompt = input.contextBody;
+					return Array.from({ length: input.count }, (_, i) => ({
+						kind: "open" as const,
+						origin: "generated" as const,
+						stem: `Short sign drill ${i + 1}`,
+						commentary: "Check sign.",
+						hints: [],
+						links: [...(input.links ?? [])],
+						tags: [...(input.tags ?? [])],
+						rung: 2,
+						flagged: false,
+						archived: false,
+					}));
+				},
+			},
+		);
+		assert.equal(jobRes.kind, "job");
+		assert.equal(jobRes.job.totalCreated, 5);
+		assert.ok(capturedPrompt.includes("EXECUTION PRECISION MICRO-DRILL MODE"));
+
+		// Now ≥3 items exist -> hybrid mode starts an immediate drill run with zero AI calls
+		const runRes = await gen.startExecutionDrill({ entityKey, title: "One-sided limits", gaps: ["sign-flip"] });
+		assert.equal(runRes.kind, "run");
+		assert.equal(runRes.count, 5);
+	});
 });

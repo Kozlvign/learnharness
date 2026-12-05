@@ -65,6 +65,8 @@ export interface QuestionGenerateParams {
 	links: string[];
 	notebookId?: string;
 	tags: string[];
+	/** Compact 1–2 step mechanical-precision micro-drill preset (anti-executive-overload). */
+	executionDrill?: boolean;
 }
 
 export interface QuestionJobChunk {

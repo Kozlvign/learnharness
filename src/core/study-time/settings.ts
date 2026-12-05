@@ -92,7 +92,18 @@ export function normalizeStudyContext(raw: unknown, fallback: StudyContext = GEN
 	const folderId = record.folderId === undefined ? fallback.folderId : cleanOptionalText(record.folderId, 128);
 	const folderName = record.folderName === undefined ? fallback.folderName : cleanOptionalText(record.folderName, 160);
 	const pluginId = record.pluginId === undefined ? (fallback.pluginId ?? null) : cleanOptionalText(record.pluginId, 128);
-	return { kind, chatId, chatTitle, folderId, folderName, pluginId };
+	const planId = record.planId === undefined ? (fallback.planId ?? null) : cleanOptionalText(record.planId, 128);
+	const nodeId = record.nodeId === undefined ? (fallback.nodeId ?? null) : cleanOptionalText(record.nodeId, 128);
+	return {
+		kind,
+		chatId,
+		chatTitle,
+		folderId,
+		folderName,
+		pluginId,
+		...(planId ? { planId } : {}),
+		...(nodeId ? { nodeId } : {}),
+	};
 }
 
 export function parseStudyTimeSettings(raw: unknown): StudyTimeSettings {
@@ -145,5 +156,7 @@ export function sameStudyContext(a: StudyContext, b: StudyContext): boolean {
 		&& a.chatId === b.chatId
 		&& a.folderId === b.folderId
 		&& (a.pluginId ?? null) === (b.pluginId ?? null)
+		&& (a.planId ?? null) === (b.planId ?? null)
+		&& (a.nodeId ?? null) === (b.nodeId ?? null)
 	);
 }

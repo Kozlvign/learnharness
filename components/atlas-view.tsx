@@ -10,6 +10,7 @@ import {
 	AwardIcon,
 	BookOpenIcon,
 	ChevronRightIcon,
+	ClockIcon,
 	CompassIcon,
 	GitBranchIcon,
 	LayersIcon,
@@ -24,13 +25,16 @@ import {
 import { cn } from "@/lib/utils";
 import {
 	PLAN_DEPTHS,
+	computeAtlasEtaForDailyMinutes,
 	derivedNodeStatus,
 	deriveAtlasProgress,
 	derivePlanStatuses,
 	unmetPrerequisitesOf,
 	type AtlasEdge,
 	type AtlasEdgeRelation,
+	type AtlasPacingReport,
 	type AtlasPlan,
+	type AtlasPlanPacing,
 	type CourseAtlas,
 	type DerivedAtlasPlanProgress,
 	type MasteryEntityView,
@@ -46,6 +50,7 @@ import { PLAN_DEPTH_LABEL, PLAN_KIND_LABEL, PLAN_KIND_TONE, PLAN_STATUS_LABEL } 
 import { fetchMasteryOverview } from "@/components/mastery/api";
 import { MasteryStrip } from "@/components/mastery/mastery-strip";
 import { MicroPlanMasteryPanel, MicroPlanQuestionsPanel, planMasteryEntitiesOf } from "./atlas-mastery-tabs";
+import { SessionOpeningRitual } from "./session-opening-ritual";
 import { useServerEvent } from "./server-events";
 
 const CARD_W = 256;
@@ -148,6 +153,10 @@ export function AtlasPopupView({
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [masteryEntities, setMasteryEntities] = useState<MasteryEntityView[]>([]);
 	const [masteryTick, setMasteryTick] = useState(0);
+	const [pacing, setPacing] = useState<AtlasPacingReport | null>(null);
+	const [pacingTick, setPacingTick] = useState(0);
+	const [etaMode, setEtaMode] = useState<"7d" | "14d" | "manual">("14d");
+	const [manualDailyMinutes, setManualDailyMinutes] = useState<number>(120);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -157,7 +166,24 @@ export function AtlasPopupView({
 		return () => { cancelled = true; };
 	}, [chatId, masteryTick]);
 
+	useEffect(() => {
+		let cancelled = false;
+		fetch(`/api/chats/${encodeURIComponent(chatId)}/atlas/pacing`, { cache: "no-store" })
+			.then((res) => (res.ok ? res.json() : null))
+			.then((json: { pacing?: AtlasPacingReport } | null) => {
+				if (!cancelled && json?.pacing) setPacing(json.pacing);
+			})
+			.catch(() => {});
+		return () => { cancelled = true; };
+	}, [chatId, pacingTick, masteryTick]);
+
 	useServerEvent("mastery-changed", () => setMasteryTick((t) => t + 1));
+	useServerEvent("study-time-changed", () => setPacingTick((t) => t + 1));
+
+	const pacingByPlanId = useMemo(
+		() => new Map((pacing?.plans ?? []).map((p) => [p.planId, p])),
+		[pacing],
+	);
 
 	const masteryByKey = useMemo(
 		() => new Map(masteryEntities.map((e) => [e.key, e])),
@@ -169,6 +195,23 @@ export function AtlasPopupView({
 		() => (selectedPlanId ? atlas.plans.find((p) => p.id === selectedPlanId) ?? null : null),
 		[atlas.plans, selectedPlanId],
 	);
+
+	const courseLinks = useMemo(() => {
+		const out: string[] = [];
+		for (const p of atlas.plans) {
+			for (const n of p.tree?.nodes ?? []) out.push(`plan:${chatId}:${n.id}`);
+		}
+		return out;
+	}, [atlas.plans, chatId]);
+
+	const activeOverloadEntity = useMemo(() => {
+		const active = atlas.plans.find((p) => p.id === atlas.activePlanId);
+		const curNodeId = active ? progressMap.get(active.id)?.currentNodeId : null;
+		if (!curNodeId) return null;
+		const e = masteryByKey.get(`plan:${chatId}:${curNodeId}`) ?? null;
+		if (!e) return null;
+		return (e.recentExecutiveSlips ?? 0) >= 2 || (e.missClasses.execution ?? 0) >= 2 ? e : null;
+	}, [atlas.plans, atlas.activePlanId, progressMap, masteryByKey, chatId]);
 
 	// Collect all open gaps across all plans for the Course Memory drawer.
 	const allOpenGaps = useMemo(() => {
@@ -338,6 +381,7 @@ export function AtlasPopupView({
 								atlas={atlas}
 								plan={selectedPlan}
 								progress={progressMap.get(selectedPlan.id)}
+								planPacing={pacingByPlanId.get(selectedPlan.id)}
 								masteryByKey={masteryByKey}
 								messages={messages}
 								busy={busy || focusing}
@@ -347,13 +391,31 @@ export function AtlasPopupView({
 								onFocusPlan={() => void handleFocusPlan(selectedPlan.id)}
 							/>
 						) : (
-							<MacroAtlasCanvas
-								chatId={chatId}
-								atlas={atlas}
-								progressMap={progressMap}
-								masteryByKey={masteryByKey}
-								onInspectPlan={(id) => setSelectedPlanId(id)}
-							/>
+							<>
+								<SessionOpeningRitual
+									chatId={chatId}
+									courseLinks={courseLinks}
+									activeOverloadEntity={activeOverloadEntity}
+									variant="card"
+								/>
+								{pacing && (
+									<AtlasPacingBar
+										pacing={pacing}
+										mode={etaMode}
+										onModeChange={setEtaMode}
+										manualDailyMinutes={manualDailyMinutes}
+										onManualDailyMinutesChange={setManualDailyMinutes}
+									/>
+								)}
+								<MacroAtlasCanvas
+									chatId={chatId}
+									atlas={atlas}
+									progressMap={progressMap}
+									pacingByPlanId={pacingByPlanId}
+									masteryByKey={masteryByKey}
+									onInspectPlan={(id) => setSelectedPlanId(id)}
+								/>
+							</>
 						)}
 					</div>
 
@@ -416,18 +478,116 @@ export function AtlasPopupView({
 	);
 }
 
+function formatHoursMin(minutes: number): string {
+	if (minutes < 60) return `${Math.round(minutes)}m`;
+	const h = minutes / 60;
+	return `${h.toFixed(1)}h`;
+}
+
+function AtlasPacingBar({
+	pacing,
+	mode,
+	onModeChange,
+	manualDailyMinutes,
+	onManualDailyMinutesChange,
+}: {
+	pacing: AtlasPacingReport;
+	mode: "7d" | "14d" | "manual";
+	onModeChange: (m: "7d" | "14d" | "manual") => void;
+	manualDailyMinutes: number;
+	onManualDailyMinutesChange: (min: number) => void;
+}) {
+	const activeEta = useMemo(() => {
+		if (mode === "7d") return pacing.eta7d;
+		if (mode === "14d") return pacing.eta14d;
+		return computeAtlasEtaForDailyMinutes(pacing.coreRemainingMinutes, manualDailyMinutes);
+	}, [mode, pacing, manualDailyMinutes]);
+
+	return (
+		<div
+			data-testid="atlas-pacing-bar"
+			className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-border/80 bg-card/90 px-3.5 py-2 text-xs shadow-xs"
+		>
+			<span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+				<ClockIcon className="size-3.5 text-primary" aria-hidden />
+				<span>Pacing &amp; ETA</span>
+			</span>
+			<span className="tabular-nums text-muted-foreground">
+				Spent: <strong className="text-foreground">{formatHoursMin(pacing.totalSpentMinutes)}</strong>
+			</span>
+			<span className="tabular-nums text-muted-foreground">
+				Remaining (core): <strong className="text-foreground">~{formatHoursMin(pacing.coreRemainingMinutes)}</strong>
+				{pacing.optionalRemainingMinutes > 0 && ` (+~${formatHoursMin(pacing.optionalRemainingMinutes)} opt)`}
+			</span>
+			{activeEta ? (
+				<span className="tabular-nums text-foreground">
+					ETA: <strong>{activeEta.estimatedDateIso}</strong>{" "}
+					<span className="text-muted-foreground">
+						(~{activeEta.remainingDays}d @ {formatHoursMin(activeEta.dailyMinutes)}/day)
+					</span>
+				</span>
+			) : (
+				<span className="text-muted-foreground">Log study time or set a daily goal to estimate ETA</span>
+			)}
+			{pacing.overBudgetCount > 0 && (
+				<span className="rounded bg-[color:var(--lh-warning)]/15 px-1.5 py-0.5 text-[11px] font-medium text-[color:var(--lh-warning)]">
+					{pacing.overBudgetCount} node{pacing.overBudgetCount > 1 ? "s" : ""} over budget
+				</span>
+			)}
+
+			<div className="ml-auto flex items-center gap-1">
+				{(["7d", "14d", "manual"] as const).map((opt) => (
+					<button
+						key={opt}
+						type="button"
+						onClick={() => onModeChange(opt)}
+						className={cn(
+							"cursor-pointer rounded border px-2 py-0.5 text-[11px] transition-colors",
+							mode === opt
+								? "border-primary/60 bg-primary/10 font-medium text-foreground"
+								: "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+						)}
+					>
+						{opt === "manual" ? "Goal" : opt}
+					</button>
+				))}
+				{mode === "manual" && (
+					<label className="ml-1 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+						<input
+							type="number"
+							min={15}
+							max={600}
+							step={15}
+							value={manualDailyMinutes}
+							onChange={(e) => {
+								const v = Number(e.target.value);
+								if (Number.isFinite(v) && v >= 15 && v <= 600) onManualDailyMinutesChange(v);
+							}}
+							aria-label="Daily goal in minutes"
+							className="w-14 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] tabular-nums text-foreground"
+						/>
+						<span>m/d</span>
+					</label>
+				)}
+			</div>
+		</div>
+	);
+}
+
 // ─── Level 1: Macro Atlas DAG Canvas ─────────────────────────────────────────
 
 function MacroAtlasCanvas({
 	chatId,
 	atlas,
 	progressMap,
+	pacingByPlanId,
 	masteryByKey,
 	onInspectPlan,
 }: {
 	chatId: string;
 	atlas: CourseAtlas;
 	progressMap: ReadonlyMap<string, DerivedAtlasPlanProgress>;
+	pacingByPlanId: ReadonlyMap<string, AtlasPlanPacing>;
 	masteryByKey: ReadonlyMap<string, MasteryEntityView>;
 	onInspectPlan: (planId: string) => void;
 }) {
@@ -583,6 +743,7 @@ function MacroAtlasCanvas({
 						const pos = layout.nodes.get(plan.id);
 						if (!pos) return null;
 						const progress = progressMap.get(plan.id);
+						const planPacing = pacingByPlanId.get(plan.id);
 						const isActive = plan.id === atlas.activePlanId;
 						const stripEntities = plan.tree?.nodes.length ? planMasteryEntitiesOf(chatId, plan, masteryByKey) : [];
 						const attentionCount = stripEntities.filter(
@@ -641,11 +802,14 @@ function MacroAtlasCanvas({
 										<span>
 											{progress.visitedNodes}/{progress.totalNodes} nodes
 											{progress.highestRung ? ` · rung ${progress.highestRung}` : ""}
+											{planPacing && planPacing.spentMinutes > 0 ? ` · ${formatHoursMin(planPacing.spentMinutes)}` : ""}
 										</span>
 									) : (
 										<span className="inline-flex items-center gap-1 text-primary/90">
 											<SparklesIcon className="size-2.5" aria-hidden="true" />
-											<span>Seed blueprint</span>
+											<span>
+												Seed{planPacing && planPacing.estimatedRemainingMinutes > 0 ? ` · ~${formatHoursMin(planPacing.estimatedRemainingMinutes)}` : " blueprint"}
+											</span>
 										</span>
 									)}
 									{attentionCount > 0 && (
@@ -720,6 +884,7 @@ function MicroPlanView({
 	atlas,
 	plan,
 	progress,
+	planPacing,
 	masteryByKey,
 	messages,
 	busy,
@@ -732,6 +897,7 @@ function MicroPlanView({
 	atlas: CourseAtlas;
 	plan: AtlasPlan;
 	progress?: DerivedAtlasPlanProgress;
+	planPacing?: AtlasPlanPacing;
 	masteryByKey: ReadonlyMap<string, MasteryEntityView>;
 	messages: readonly PopupMessage[];
 	busy: boolean;
@@ -1015,7 +1181,7 @@ function MicroPlanView({
 
 			{/* Micro DAG canvas OR Mastery / Questions panels */}
 			{tab === "mastery" ? (
-				<MicroPlanMasteryPanel entities={planEntities} />
+				<MicroPlanMasteryPanel entities={planEntities} planPacing={planPacing} />
 			) : tab === "questions" ? (
 				<MicroPlanQuestionsPanel chatId={chatId} plan={plan} />
 			) : tree && tree.nodes.length > 0 ? (

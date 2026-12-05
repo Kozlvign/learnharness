@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { FileUpIcon, Loader2Icon } from "lucide-react";
 import {
 	QUESTION_CHUNK_BUDGET_DEFAULT,
+	type AtlasPageRange,
 	type QuestionNotebook,
 	type QuestionPreflightExtract,
 	type QuestionSourceSummary,
@@ -15,27 +16,36 @@ import {
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { preflightExtractApi, startExtractJobApi, uploadQuestionSourceApi } from "./api";
+import { loadLocalQuestionSourceApi, preflightExtractApi, startExtractJobApi, uploadQuestionSourceApi } from "./api";
 import { flattenTopics } from "./topics";
 
 export function QuestionExtractDialog({
 	topics,
 	notebooks,
 	defaultTopicId,
+	initialLocalPdfPath,
+	initialPageRanges,
+	initialLinks,
+	initialSourceLabel,
 	onClose,
 	onStarted,
 }: {
 	topics: QuestionTopic[];
 	notebooks: Array<Pick<QuestionNotebook, "id" | "name">>;
 	defaultTopicId?: string;
+	initialLocalPdfPath?: string | null;
+	initialPageRanges?: readonly AtlasPageRange[];
+	initialLinks?: readonly string[];
+	initialSourceLabel?: string;
 	onClose(): void;
 	onStarted(): void;
 }) {
+	const firstRange = initialPageRanges?.find((r) => !r.isAnswerKey) ?? initialPageRanges?.[0];
 	const [source, setSource] = useState<QuestionSourceSummary | null>(null);
 	const [uploading, setUploading] = useState(false);
-	const [pageFrom, setPageFrom] = useState("");
-	const [pageTo, setPageTo] = useState("");
-	const [sourceLabel, setSourceLabel] = useState("");
+	const [pageFrom, setPageFrom] = useState(firstRange ? String(firstRange.pageFrom) : "");
+	const [pageTo, setPageTo] = useState(firstRange ? String(firstRange.pageTo) : "");
+	const [sourceLabel, setSourceLabel] = useState(initialSourceLabel ?? "");
 	const [board, setBoard] = useState("");
 	const [year, setYear] = useState("");
 	const [topicId, setTopicId] = useState(defaultTopicId ?? "");
@@ -49,6 +59,34 @@ export function QuestionExtractDialog({
 	const fileInputRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => () => abortRef.current?.abort(), []);
+
+	// Auto-load local PDF referenced in the course chat when provided.
+	useEffect(() => {
+		if (!initialLocalPdfPath) return;
+		abortRef.current?.abort();
+		const ctrl = new AbortController();
+		abortRef.current = ctrl;
+		setUploading(true);
+		setError(null);
+		loadLocalQuestionSourceApi(initialLocalPdfPath, ctrl.signal)
+			.then((loaded) => {
+				if (ctrl.signal.aborted) return;
+				setSource(loaded);
+				setSourceLabel((prev) => prev || loaded.name.replace(/\.(pdf|txt|md)$/i, ""));
+				if (!firstRange && loaded.isPdf && loaded.totalPages > 0) {
+					setPageFrom("1");
+					setPageTo(String(loaded.totalPages));
+				}
+			})
+			.catch((err: unknown) => {
+				if (!ctrl.signal.aborted) {
+					setError(err instanceof Error ? `${err.message} You can still upload the PDF manually below.` : "Could not load local PDF; upload it manually below.");
+				}
+			})
+			.finally(() => {
+				if (!ctrl.signal.aborted) setUploading(false);
+			});
+	}, [initialLocalPdfPath]);
 
 	const flatTopics = flattenTopics(topics);
 
@@ -91,6 +129,7 @@ export function QuestionExtractDialog({
 		...(year.trim() && Number.isInteger(Number(year)) ? { year: Number(year) } : {}),
 		...(topicId ? { topicId } : {}),
 		...(notebookId ? { notebookId } : {}),
+		...(initialLinks && initialLinks.length > 0 ? { links: [...initialLinks] } : {}),
 	});
 
 	const runPreflight = async () => {
@@ -167,6 +206,35 @@ export function QuestionExtractDialog({
 
 				{source && (
 					<>
+						{initialPageRanges && initialPageRanges.length > 0 && source.isPdf && (
+							<div className="flex flex-col gap-1.5">
+								<span className="text-xs text-muted-foreground">Detected ranges from plan sources (click to select)</span>
+								<div className="flex flex-wrap gap-1.5">
+									{initialPageRanges.map((range, idx) => {
+										const active = pageFrom === String(range.pageFrom) && pageTo === String(range.pageTo);
+										return (
+											<button
+												key={`${range.pageFrom}-${range.pageTo}-${idx}`}
+												type="button"
+												onClick={() => {
+													setPageFrom(String(range.pageFrom));
+													setPageTo(String(range.pageTo));
+													setSourceLabel(range.label.slice(0, 120));
+													setPreflight(null);
+												}}
+												className={`cursor-pointer rounded-md border px-2 py-1 text-left text-[11px] transition-colors ${
+													active
+														? "border-primary bg-primary/10 font-medium text-foreground"
+														: "border-border/70 bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground"
+												}`}
+											>
+												<span data-lh-i18n="off">{range.label}</span>
+											</button>
+										);
+									})}
+								</div>
+							</div>
+						)}
 						{source.isPdf && source.totalPages > 0 && (
 							<div className="grid grid-cols-2 gap-3">
 								<label className="flex flex-col gap-1 text-xs text-muted-foreground">

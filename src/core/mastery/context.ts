@@ -12,11 +12,18 @@ import type { MasteryEntityView, MasteryOverview } from "./views.ts";
 
 const SECTION_LIMIT = 5;
 
+export interface FrequentGlossaryLookup {
+	term: string;
+	count: number;
+}
+
 export interface MasteryContextOptions {
 	mode: "teach" | "practice";
 	chatId?: string;
 	propositionIds?: readonly string[];
 	nowMs?: number;
+	/** Terms the learner looked up repeatedly in the glossary (≥ 3×) in this session. */
+	frequentGlossaryLookups?: readonly FrequentGlossaryLookup[];
 }
 
 function shortDay(iso: string | null): string {
@@ -51,7 +58,12 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		return true;
 	});
 
-	if (relevant.length === 0) return undefined;
+	const frequentTerms = (options.frequentGlossaryLookups ?? [])
+		.filter((item) => item.count >= 3 && item.term.trim().length > 0)
+		.sort((a, b) => b.count - a.count || a.term.localeCompare(b.term))
+		.slice(0, SECTION_LIMIT);
+
+	if (relevant.length === 0 && frequentTerms.length === 0) return undefined;
 	const relevantKeys = new Set(relevant.map((e) => e.key));
 	const byKey = new Map(overview.entities.map((e) => [e.key, e]));
 
@@ -94,7 +106,8 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		readyToMaster.length === 0 &&
 		dueMastered.length === 0 &&
 		rootCauses.length === 0 &&
-		executiveOverload.length === 0
+		executiveOverload.length === 0 &&
+		frequentTerms.length === 0
 	) {
 		return undefined;
 	}
@@ -159,6 +172,16 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 			lines.push(
 				`- ${entityLabel(e)}: ${e.recentExecutiveSlips} recent slips${misses ? ` (${misses})` : ""}`,
 			);
+		}
+	}
+
+	if (frequentTerms.length > 0) {
+		lines.push(
+			"",
+			"Frequently looked-up vocabulary in the glossary (offer a brief contrastive mini-guide or flashcard when helpful to remove reading friction):",
+		);
+		for (const item of frequentTerms) {
+			lines.push(`- ${item.term} (${item.count}×)`);
 		}
 	}
 

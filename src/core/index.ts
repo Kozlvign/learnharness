@@ -43,6 +43,8 @@ export * from "./plan-tree.ts";
 // Fork (docs/atlas.md): multi-plan living curriculum Atlas.
 export * from "./atlas.ts";
 export * from "./atlas-context.ts";
+export * from "./atlas-pacing.ts";
+export * from "./atlas-sources.ts";
 export * from "./phases.ts";
 export * from "./pending.ts";
 export * from "./prompt-segments.ts";

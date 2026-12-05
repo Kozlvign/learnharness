@@ -507,11 +507,12 @@ export function applyMasteryEvent(
 		};
 	}
 
-	// Gaps: a repair opens one (the learner just showed it); a correct review
-	// or exam on the same slug closes it (atlas.ts reads them the same way).
-	// Pure careless slips never open a permanent conceptual gap.
+	// Gaps: a repair opens one when it did not pass cleanly (partial/incorrect/
+	// ungraded, excluding pure careless slips); a correct repair never opens or
+	// reopens a gap. A correct review or exam on the same slug closes it (and
+	// replayMastery propagates that closure across all entities of the same course).
 	if (event.gap) {
-		if (event.intent === "repair" && event.missClass !== "careless") {
+		if (event.intent === "repair" && event.outcome !== "correct" && event.missClass !== "careless") {
 			if (!s.openGaps.includes(event.gap)) {
 				s.openGaps.push(event.gap);
 				if (stage === "not_started") promote("attempted", "gap-opened");
@@ -852,6 +853,27 @@ export interface MasteryReplay {
 	retests: MasteryRetest[];
 }
 
+/** Extract the owning chatId from a plan entity key (`plan:<chatId>:<nodeId>`). */
+function planChatIdOf(key: string): string | null {
+	if (!key.startsWith("plan:")) return null;
+	const secondColon = key.indexOf(":", 5);
+	return secondColon > 5 ? key.slice(5, secondColon) : null;
+}
+
+/** Check whether a familiar entity now satisfies all proficient gates once its last gap closes. */
+function canPromoteOnGapClosure(state: MasteryEntityState): boolean {
+	if (state.stage !== "familiar" || state.openGaps.length > 0) return false;
+	const cleanRecent = !hasRecentNonCarelessMiss(state.recentGraded);
+	const planGateOk = !isPlanEntity(state.key) || state.challengePassed;
+	return (
+		state.proficientCredit >= PROFICIENT_CREDIT_TARGET &&
+		state.proficientDistinctItems.length >= PROFICIENT_DISTINCT_TARGET &&
+		state.hasTransferProof &&
+		planGateOk &&
+		cleanRecent
+	);
+}
+
 /** Every event, in order, into every entity it is about. */
 export function replayMastery(events: readonly MasteryEvent[], options: MasteryEngineOptions = {}): MasteryReplay {
 	const states = new Map<string, MasteryEntityState>();
@@ -876,6 +898,58 @@ export function replayMastery(events: readonly MasteryEvent[], options: MasteryE
 				const current = states.get(prerequisite);
 				const refreshed = current ? applyImplicitRefresh(current, event.at) : null;
 				if (refreshed) states.set(prerequisite, refreshed);
+			}
+		}
+
+		// Cross-node gap closure: a passing review/exam on a gap slug closes that
+		// slug on every sibling plan entity of the same course/chat, even when the
+		// tutor logged the check under the active cursor node instead of the origin node.
+		if (event.gap && (event.intent === "review" || event.intent === "exam") && event.outcome === "correct") {
+			const chatIds = new Set<string>();
+			for (const key of event.entityKeys) {
+				const chatId = planChatIdOf(key);
+				if (chatId) chatIds.add(chatId);
+			}
+			if (chatIds.size > 0) {
+				for (const [candidateKey, current] of states.entries()) {
+					if (event.entityKeys.includes(candidateKey)) continue;
+					const candidateChatId = planChatIdOf(candidateKey);
+					if (!candidateChatId || !chatIds.has(candidateChatId)) continue;
+					if (!current.openGaps.includes(event.gap)) continue;
+
+					const next = cloneState(current);
+					next.openGaps = next.openGaps.filter((gap) => gap !== event.gap);
+					if (canPromoteOnGapClosure(next)) {
+						const from = next.stage;
+						next.stage = "proficient";
+						next.stageSince = event.at;
+						next.proficientAt = event.at;
+						next.masteredSpacedItems = [];
+						next.masteredSpacedDays = [];
+						next.masteredHasStrong = false;
+						next.masteredHasDayStrong = false;
+						if (stageRank("proficient") > stageRank(next.peakStage)) next.peakStage = "proficient";
+						if (stageRank("proficient") >= stageRank(next.peakStage)) next.regressedAt = null;
+						const base = baseHalfLifeOf("proficient");
+						if (base !== null) {
+							next.halfLifeDays = Math.max(base, next.halfLifeDays ?? 0);
+							next.freshnessAnchorAt = later(next.freshnessAnchorAt, event.at);
+						}
+						transitions.push({
+							id: `${event.id}:${candidateKey}:gap-closed`,
+							at: event.at,
+							entityKey: candidateKey,
+							eventId: event.id,
+							source: event.source,
+							from,
+							to: "proficient",
+							direction: current.regressedAt !== null && stageRank("proficient") <= stageRank(current.peakStage) ? "recovered" : "up",
+							reason: "independent-transfer",
+							mixedContext: event.mixedContext,
+						});
+					}
+					states.set(candidateKey, next);
+				}
 			}
 		}
 	}

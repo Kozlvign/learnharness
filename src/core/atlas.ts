@@ -735,6 +735,7 @@ function summarizePlanProgress(
 	plan: AtlasPlan,
 	statuses: { current: string | null; visited: ReadonlySet<string> } | null,
 	signals: readonly TeachQuestionSignal[],
+	courseReverifiedGaps?: ReadonlySet<string>,
 ): DerivedAtlasPlanProgress {
 	const nodeIds = new Set(plan.tree?.nodes.map((n) => n.id) ?? []);
 	let highestRung: number | null = null;
@@ -748,11 +749,19 @@ function summarizePlanProgress(
 			if (highestRung === null || sig.rung > highestRung) highestRung = sig.rung;
 		}
 		if (sig.gap) {
-			if (sig.intent === "repair") gapRepaired.add(sig.gap);
+			if (sig.intent === "repair" && sig.answeredCorrect !== true) gapRepaired.add(sig.gap);
 			else if ((sig.intent === "review" || sig.intent === "exam") && sig.answeredCorrect === true) gapReverified.add(sig.gap);
 		}
 	}
+	// Cross-node / cross-plan gap closure: a passing review or exam anywhere in
+	// the same course closes that gap slug on the owning plan too.
+	if (courseReverifiedGaps) {
+		for (const g of gapRepaired) {
+			if (courseReverifiedGaps.has(g)) gapReverified.add(g);
+		}
+	}
 	for (const fragile of plan.handover?.fragileGaps ?? []) {
+		if (courseReverifiedGaps?.has(fragile)) gapReverified.add(fragile);
 		if (!gapReverified.has(fragile)) gapRepaired.add(fragile);
 	}
 	const openGaps = [...gapRepaired].filter((g) => !gapReverified.has(g));
@@ -774,13 +783,24 @@ function summarizePlanProgress(
 	};
 }
 
+function collectCourseReverifiedGaps(signals: readonly TeachQuestionSignal[]): Set<string> {
+	const out = new Set<string>();
+	for (const sig of signals) {
+		if (sig.gap && (sig.intent === "review" || sig.intent === "exam") && sig.answeredCorrect === true) {
+			out.add(sig.gap);
+		}
+	}
+	return out;
+}
+
 /** Honest progress metrics per plan over native LhMessage[] history. */
 export function deriveAtlasProgressLh(atlas: CourseAtlas, messages: readonly LhMessage[]): Map<string, DerivedAtlasPlanProgress> {
 	const signals = collectTeachSignalsLh(messages);
+	const courseReverified = collectCourseReverifiedGaps(signals);
 	const out = new Map<string, DerivedAtlasPlanProgress>();
 	for (const plan of atlas.plans) {
 		const statuses = plan.tree ? derivePlanStatusesLh(plan.tree, messages) : null;
-		out.set(plan.id, summarizePlanProgress(plan, statuses, signals));
+		out.set(plan.id, summarizePlanProgress(plan, statuses, signals, courseReverified));
 	}
 	return out;
 }
@@ -788,10 +808,11 @@ export function deriveAtlasProgressLh(atlas: CourseAtlas, messages: readonly LhM
 /** Honest progress metrics per plan over projected UI view messages. */
 export function deriveAtlasProgress(atlas: CourseAtlas, messages: readonly ViewPartsCarrier[]): Map<string, DerivedAtlasPlanProgress> {
 	const signals = collectTeachSignalsView(messages);
+	const courseReverified = collectCourseReverifiedGaps(signals);
 	const out = new Map<string, DerivedAtlasPlanProgress>();
 	for (const plan of atlas.plans) {
 		const statuses = plan.tree ? derivePlanStatuses(plan.tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null;
-		out.set(plan.id, summarizePlanProgress(plan, statuses, signals));
+		out.set(plan.id, summarizePlanProgress(plan, statuses, signals, courseReverified));
 	}
 	return out;
 }

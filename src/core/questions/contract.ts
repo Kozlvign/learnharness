@@ -304,9 +304,15 @@ export function parseQuestionBankSettings(raw: unknown): QuestionBankSettings {
 // ─── ids ─────────────────────────────────────────────────────────────────────
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** Provider tool-call ids can contain `|` and exceed 64 chars (e.g. OpenAI Responses `call_...|fc_...`). */
+const SOURCE_CALL_ID_RE = /^[^\s\x00-\x1F\x7F]{1,160}$/;
 
 export function isQuestionId(value: unknown): value is string {
 	return typeof value === "string" && ID_RE.test(value);
+}
+
+export function isSourceCallId(value: unknown): value is string {
+	return typeof value === "string" && SOURCE_CALL_ID_RE.test(value);
 }
 
 /** A sortable, unique id: `<prefix>_<time36><random>`. */
@@ -379,7 +385,7 @@ function parseSource(raw: unknown): Parsed<QuestionSource | undefined> {
 	const fileName = text(raw.fileName, 260);
 	if (fileName) source.fileName = fileName;
 	if (isQuestionId(raw.chatId)) source.chatId = raw.chatId;
-	if (isQuestionId(raw.callId)) source.callId = raw.callId;
+	if (isSourceCallId(raw.callId)) source.callId = raw.callId;
 	return { ok: true, value: source };
 }
 

@@ -84,6 +84,8 @@ export interface StudyTimeContextValue {
 	endBreak: (resume?: boolean) => Promise<void>;
 	reconcileAway: (resolution: "discard" | "keep" | "adjust", opts?: { minutes?: number; resume?: boolean }) => Promise<void>;
 	switchContext: (context: Partial<StudyContext>) => Promise<void>;
+	/** Report the active Atlas planId/nodeId cursor for the open teaching chat. */
+	setActiveAtlasCursor: (chatId: string, planId: string | null, nodeId: string | null) => void;
 	updateSettings: (patch: Partial<StudyTimeSettings>) => Promise<StudyTimeSettings | null>;
 	refresh: () => Promise<void>;
 }
@@ -159,6 +161,7 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 	const busyChatsRef = useRef<Set<string>>(new Set());
 	const actionInFlightRef = useRef(false);
 	const breakNotifiedRef = useRef<string | null>(null);
+	const atlasCursorByChatRef = useRef<Map<string, { planId: string | null; nodeId: string | null }>>(new Map());
 
 	const applyStatus = useCallback((next: StudyTimeStatus, chatId?: string | null) => {
 		setStatus(next);
@@ -244,6 +247,7 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 			const chat = chats.find((c) => c.id === chatId);
 			const folderId = organization ? (placementOf(organization, chatId)?.folderId ?? null) : null;
 			const folder = folderId ? organization?.folders.find((f) => f.id === folderId) : null;
+			const cursor = atlasCursorByChatRef.current.get(chatId);
 			return {
 				kind: chat?.kind === "practice" ? "practice" : "teach",
 				chatId,
@@ -251,6 +255,8 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 				folderId: folder?.id ?? null,
 				folderName: folder?.name ?? null,
 				pluginId: null,
+				...(cursor?.planId ? { planId: cursor.planId } : {}),
+				...(cursor?.nodeId ? { nodeId: cursor.nodeId } : {}),
 			};
 		},
 		[chats, organization],
@@ -684,6 +690,22 @@ export function StudyTimeProvider({ children }: { children: ReactNode }) {
 			},
 			switchContext: async (context) => {
 				await runAction({ action: "switch-context", context });
+			},
+			setActiveAtlasCursor: (chatId, planId, nodeId) => {
+				const prev = atlasCursorByChatRef.current.get(chatId);
+				if (prev && prev.planId === planId && prev.nodeId === nodeId) return;
+				atlasCursorByChatRef.current.set(chatId, { planId, nodeId });
+				const live = timerRef.current;
+				if (
+					live.status === "running" &&
+					live.context.chatId === chatId &&
+					((live.context.planId ?? null) !== planId || (live.context.nodeId ?? null) !== nodeId)
+				) {
+					void runAction({
+						action: "switch-context",
+						context: { ...live.context, planId, nodeId },
+					});
+				}
 			},
 			updateSettings: async (patch) => {
 				try {
