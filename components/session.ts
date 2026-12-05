@@ -138,6 +138,7 @@ export function useChatSession({ chatId, initialMessages, initialAtlas, initialE
 
 	return {
 		messages: state.messages,
+		activeMarkdownPartId: state.activeMarkdownPartId,
 		nativeMessages: state.nativeMessages,
 		canonicalMessages: state.canonicalMessages,
 		atlas: state.atlas,

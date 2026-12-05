@@ -396,7 +396,7 @@ export function Chat({
 	// (core/view.ts projectView); sends are ONE explicit input event each
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
-	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, atlas, setAtlas, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
+	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, activeMarkdownPartId, nativeMessages, atlas, setAtlas, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialAtlas, initialError, initiallyInFlight });
 
 	const controller = useOptionalInteractionLayers();
@@ -2267,7 +2267,7 @@ export function Chat({
 												const pi = contentFrom + offset;
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
-												const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
+												const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 												const teachBoundary = teachStep === pi;
 												if (
 													part.state === "output-error" &&
@@ -2287,13 +2287,13 @@ export function Chat({
 														return (
 															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage"
 																data-text-part-key={textPartKey(m.id, part, pi)}>
-																<MessageResponse>{part.text}</MessageResponse>
+																<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
 															</div>
 														);
 													}
 													case "reasoning":
 														return (
-															<Reasoning key={pi} isStreaming={status === "streaming" && isLastPart} className="mb-2">
+															<Reasoning key={pi} isStreaming={streamingMarkdown} className="mb-2">
 																<ReasoningTrigger />
 																<ReasoningContent>{part.text ?? ""}</ReasoningContent>
 															</Reasoning>
@@ -2432,6 +2432,7 @@ export function Chat({
 		newestTurnFrom,
 		sourceTextParts,
 		status,
+		activeMarkdownPartId,
 		renderSideEntry,
 		sideEntries,
 		sideSegments,

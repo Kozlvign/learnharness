@@ -331,7 +331,13 @@ export const MessageBranchPage = ({
   );
 };
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown>;
+export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
+  /** Text still arriving. Only then are unfinished Markdown constructs
+   * repaired: on finished text the repair misreads the `[` of an interval
+   * like $[n,\infty)$ as an unfinished link and appends
+   * "](streamdown:incomplete-link)". */
+  streaming?: boolean;
+};
 
 // Type-only version skew: @streamdown/code bundles shiki@3 types while
 // streamdown@2.5 expects shiki@4 types. Both work at runtime (each ships its
@@ -388,7 +394,12 @@ export const streamdownRehypePlugins = [
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;
 
 export const MessageResponse = memo(
-  ({ className, children, rehypePlugins: customRehypePlugins, ...props }: MessageResponseProps) => {
+  ({ className, children, rehypePlugins: customRehypePlugins, streaming = false, mode, parseIncompleteMarkdown, ...props }: MessageResponseProps) => {
+    const renderMode = mode ?? (streaming || props.isAnimating ? "streaming" : "static");
+    const repair = parseIncompleteMarkdown ?? (renderMode === "streaming");
+    // Streamdown's memo compares mode, but not parseIncompleteMarkdown.
+    // Explicit repair overrides can change even with identical text/mode.
+    const repairKey = parseIncompleteMarkdown === undefined ? "default" : String(parseIncompleteMarkdown);
     // Legacy backslash delimiters are converted in a single linear scan;
     // native dollar math passes through to Streamdown unchanged. Incomplete
     // legacy spans are left for a later render when their closer arrives.
@@ -423,9 +434,10 @@ export const MessageResponse = memo(
       // only `className` + `node.position`, ignoring rehype-inserted children.
       // Remounting when the markable term set changes ensures messages rendered
       // before `/api/glossary` resolves (or before a term is added/muted/toggled)
-      // pick up the new highlights immediately.
+      // pick up the new highlights immediately. The repair override joins the
+      // key for the same reason (see repairKey above).
       <Streamdown
-        key={glossaryMatcher?.key ?? "no-glossary"}
+        key={`${glossaryMatcher?.key ?? "no-glossary"}:${repairKey}`}
         className={cn(
           // Source Sans 3 + emphasis-color tokens on every markdown surface
           // (labels stay JetBrains Mono). Unlayered plain CSS wins over text-sm.
@@ -439,21 +451,21 @@ export const MessageResponse = memo(
         plugins={streamdownPlugins}
         rehypePlugins={rehypePlugins}
         remend={streamdownRemend}
+        mode={renderMode}
+        parseIncompleteMarkdown={repair}
         {...props}
       >
         {content}
       </Streamdown>
     );
-  },
-  (prevProps, nextProps) =>
-    prevProps.children === nextProps.children &&
-    nextProps.isAnimating === prevProps.isAnimating
+  }
 );
 
 MessageResponse.displayName = "MessageResponse";
 
 /** Recovery is a tool-text presentation concern, not a shape/answer-data
- * transform. Ordinary assistant/user prose keeps MessageResponse unchanged. */
+ * transform. Completed tool text shares MessageResponse's static default,
+ * without applying tool-specific source recovery to ordinary prose. */
 export function ToolContentResponse({ children, ...props }: MessageResponseProps) {
   return (
     <MessageResponse {...props}>
