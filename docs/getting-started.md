@@ -15,6 +15,8 @@ Choose a **Strong** model in Settings, and optionally a **Vision** model. There 
 
 The session's helpers (researcher, demo builder, figure maker, PDF reader, the graph extractor and auditor, and the Anki card writer) run on that session's own model, with its thinking level. When the session's model is text-only, the figure maker and the PDF reader use the Vision model instead; with no Vision model set, they report that none is configured. If the session's connection is unavailable (a missing key, a signed-out subscription, background use turned off), the helper reports it and never switches to another provider. **Import notes** has no session, so it uses Strong. Settings files from older versions may still hold a **Cheap** model; it is kept but no longer used.
 
+In the desktop setup dialog, a connected ChatGPT account can still have an unavailable model catalog. If setup reports that error, use **Retry** to reload the catalog once the connection recovers.
+
 Optional web search supports Tavily, Brave, Exa, Firecrawl, and hosted Ollama search; configure a key for the engine you want to use. Research can still fetch known URLs without a search key. Dictation has its own service key below.
 
 ## Start a session
