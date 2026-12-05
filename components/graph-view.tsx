@@ -2134,6 +2134,12 @@ export function GraphView({
 		return observeNodeCardPosition(card, container, selected.anchor);
 	}, [selected, isEmpty]);
 
+	const folderFilter = folderFilterSlot && !isEmpty && organization ? createPortal(
+		<GraphFolderFilterControl organization={organization} listed={listedFolders}
+			selected={folderSelection} onChange={setFolderSelection} />,
+		folderFilterSlot,
+	) : null;
+
 	return (
 		<div ref={rootRef} className="relative h-full w-full">
 			{isEmpty ? (
@@ -2210,7 +2216,7 @@ export function GraphView({
 
 
 
-			<PluginGraphActions />
+			<PluginGraphActions folderFilterVisible={folderFilter !== null} />
 
 			{/* Fork: zoom buttons, portaled beside the composer (home.tsx). */}
 			{zoomControlsSlot && !isEmpty && createPortal(
@@ -2283,11 +2289,7 @@ export function GraphView({
 				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
 				    Import Notes always — the empty graph's entry point; search +
 				    settings only when nodes exist, fading in on their mount. */}
-				{folderFilterSlot && !isEmpty && organization && createPortal(
-					<GraphFolderFilterControl organization={organization} listed={listedFolders}
-						selected={folderSelection} onChange={setFolderSelection} />,
-					folderFilterSlot,
-				)}
+				{folderFilter}
 				<GraphChromeRow
 					isEmpty={isEmpty}
 					query={query}
