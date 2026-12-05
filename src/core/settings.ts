@@ -174,7 +174,9 @@ export interface ProviderKeyMissing {
 }
 /** The refusal wording's invariant tail — the matcher below keys on it
  * (the label prefix varies by provider). */
-const PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings → Keys";
+const PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings → Providers";
+/** The tail before the section was renamed; job records saved then still carry it. */
+const LEGACY_PROVIDER_KEY_MISSING_TAIL = "key is set — add one in Settings → Keys";
 const SUBSCRIPTION_UNAVAILABLE_TAIL = "is not connected. Sign in in Settings → Providers.";
 const CLAUDE_CODE_UNAVAILABLE = "Claude Code is unavailable. Enable and set it up in Settings → Providers.";
 const SUBSCRIPTION_PROVIDER_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -212,6 +214,7 @@ export function isProviderKeyRefusal(error: string | undefined): boolean {
 	return (
 		!!error &&
 		(error.endsWith(PROVIDER_KEY_MISSING_TAIL) ||
+			error.endsWith(LEGACY_PROVIDER_KEY_MISSING_TAIL) ||
 			error.endsWith(SUBSCRIPTION_UNAVAILABLE_TAIL) ||
 			error === CLAUDE_CODE_UNAVAILABLE)
 	);
