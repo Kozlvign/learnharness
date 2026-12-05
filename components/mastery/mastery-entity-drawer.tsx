@@ -8,6 +8,7 @@
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
 	ArrowDownRightIcon,
 	ArrowUpRightIcon,
@@ -21,8 +22,10 @@ import {
 	SparklesIcon,
 	TriangleAlertIcon,
 	XIcon,
+	ZapIcon,
 } from "lucide-react";
 import { messageAnchorId, stageRank, type MasteryEntityDetail } from "@/src/core";
+import { startExecutionDrillApi } from "@/components/questions/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fetchMasteryEntity } from "./api";
@@ -57,9 +60,12 @@ export function MasteryEntityDrawer({
 	onGenerateForEntity(entityKey: string, title: string): void;
 	busyAction?: boolean;
 }) {
+	const router = useRouter();
 	const [detail, setDetail] = useState<MasteryEntityDetail | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	const [drillBusy, setDrillBusy] = useState(false);
+	const [drillNotice, setDrillNotice] = useState<string | null>(null);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -73,6 +79,31 @@ export function MasteryEntityDrawer({
 	}, [entityKey]);
 
 	const entity = detail?.entity;
+	const showExecutionDrill = Boolean(entity && ((entity.recentExecutiveSlips ?? 0) >= 2 || (entity.missClasses.execution ?? 0) >= 2));
+
+	const handleExecutionDrill = async (forceGenerate = false) => {
+		if (!entity || drillBusy) return;
+		setDrillBusy(true);
+		setDrillNotice(null);
+		try {
+			const res = await startExecutionDrillApi({
+				entityKey: entity.key,
+				title: entity.title,
+				gaps: entity.openGaps,
+				forceGenerate,
+			});
+			if (res.kind === "run") {
+				router.push(`/questions?run=${encodeURIComponent(res.runId)}`);
+			} else {
+				setDrillNotice("Generating 5 short execution items…");
+				router.push("/questions");
+			}
+		} catch (err) {
+			setDrillNotice(err instanceof Error ? err.message : "Could not start micro-drill.");
+		} finally {
+			setDrillBusy(false);
+		}
+	};
 
 	return (
 		<aside
@@ -227,6 +258,17 @@ export function MasteryEntityDrawer({
 								<Button size="sm" variant="default" disabled={busyAction} onClick={() => onPracticeEntity(entity.key)}>
 									<ListChecksIcon className="size-3.5" /> Practice in bank
 								</Button>
+								{showExecutionDrill && (
+									<>
+										<Button size="sm" variant="outline" disabled={busyAction || drillBusy} onClick={() => void handleExecutionDrill(false)}>
+											{drillBusy ? <Loader2Icon className="size-3.5 animate-spin" /> : <ZapIcon className="size-3.5 text-[color:var(--lh-warning)]" />}
+											Micro-drill (5)
+										</Button>
+										<Button size="sm" variant="ghost" disabled={busyAction || drillBusy} onClick={() => void handleExecutionDrill(true)}>
+											Generate 5 short
+										</Button>
+									</>
+								)}
 								<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onGenerateForEntity(entity.key, entity.title)}>
 									<SparklesIcon className="size-3.5" /> Generate questions
 								</Button>
@@ -243,6 +285,7 @@ export function MasteryEntityDrawer({
 									</Button>
 								)}
 							</div>
+							{drillNotice && <p className="text-xs text-muted-foreground">{drillNotice}</p>}
 						</section>
 
 						{/* Root-cause suspects for this entity */}

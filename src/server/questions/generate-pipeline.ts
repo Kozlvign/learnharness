@@ -36,7 +36,7 @@ import {
 	type QuestionPreflightGenerate,
 } from "../../core/questions/jobs.ts";
 import { stores } from "../stores.ts";
-import { createQuestionsBatch, DEFAULT_QUESTION_BANK_DEPS, QuestionBankError, type QuestionBankDeps } from "./bank.ts";
+import { createQuestionsBatch, createRun, DEFAULT_QUESTION_BANK_DEPS, QuestionBankError, type QuestionBankDeps } from "./bank.ts";
 import { questionBankRefusalMessage, resolveQuestionBankEngine } from "./engine.ts";
 import { jobControllers } from "./extract-pipeline.ts";
 import { mutateQuestionJobs, readBank, readQuestionJobs } from "./store.ts";
@@ -159,6 +159,7 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 	const tags = Array.isArray(r.tags)
 		? [...new Set(r.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim().slice(0, 40)))].slice(0, 8)
 		: [];
+	const executionDrill = r.executionDrill === true;
 
 	if (topicId && !readBank().topics.some((t) => t.id === topicId)) throw new QuestionBankError("Selected topic does not exist.", 400);
 	if (notebookId && !readBank().notebooks.some((n) => n.id === notebookId)) throw new QuestionBankError("Selected notebook does not exist.", 400);
@@ -174,6 +175,7 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 		links: explicitLinks,
 		...(notebookId ? { notebookId } : {}),
 		tags,
+		...(executionDrill ? { executionDrill: true } : {}),
 	};
 }
 
@@ -185,14 +187,24 @@ interface BuiltGenerationContext {
 	style?: string;
 }
 
+const EXECUTION_DRILL_GUIDANCE = [
+	"",
+	"EXECUTION PRECISION MICRO-DRILL MODE:",
+	"- The learner already understands the concept but is making mechanical execution slips (signs, grouping, exponents, conjugate expansion, decimal shifts).",
+	"- Every item MUST be ultra-short (1–2 atomic steps max, solvable in 30–60 seconds) and isolate ONE specific mechanical trap.",
+	"- Avoid long word problems, multi-part nested expressions, or heavy reading load.",
+	"- In commentary, show explicit block separation and a 5-second sign/magnitude sanity check.",
+].join("\n");
+
 /** Resolve the full grounding context for prompt / Atlas / Graph generation. */
 function buildGenerationContext(params: QuestionGenerateParams): BuiltGenerationContext {
+	const suffix = params.executionDrill ? EXECUTION_DRILL_GUIDANCE : "";
 	const src = params.source;
 	if (src.mode === "prompt") {
 		const shortTitle = src.prompt.replace(/\s+/g, " ").slice(0, 72);
 		return {
-			title: shortTitle,
-			contextBody: src.prompt,
+			title: params.executionDrill ? `Execution drill: ${shortTitle}` : shortTitle,
+			contextBody: `${src.prompt}${suffix}`,
 			derivedLinks: params.links,
 			contextItems: 1,
 			style: src.style,
@@ -234,8 +246,12 @@ function buildGenerationContext(params: QuestionGenerateParams): BuiltGeneration
 		].slice(0, QUESTION_LINKS_MAX);
 
 		return {
-			title: plan ? `${record.title}: ${plan.title}` : record.title || "Course questions",
-			contextBody: lines.join("\n"),
+			title: params.executionDrill
+				? `Execution drill: ${selectedNodes[0]?.title ?? plan?.title ?? record.title}`
+				: plan
+					? `${record.title}: ${plan.title}`
+					: record.title || "Course questions",
+			contextBody: `${lines.join("\n")}${suffix}`,
 			derivedLinks,
 			contextItems: selectedNodes.length,
 		};
@@ -271,8 +287,12 @@ function buildGenerationContext(params: QuestionGenerateParams): BuiltGeneration
 	].slice(0, QUESTION_LINKS_MAX);
 
 	return {
-		title: picked.length === 1 ? picked[0]!.name : `${picked[0]!.name} + ${picked.length - 1} more`,
-		contextBody: lines.join("\n"),
+		title: params.executionDrill
+			? `Execution drill: ${picked[0]!.name}`
+			: picked.length === 1
+				? picked[0]!.name
+				: `${picked[0]!.name} + ${picked.length - 1} more`,
+		contextBody: `${lines.join("\n")}${suffix}`,
 		derivedLinks,
 		contextItems: picked.length,
 	};
@@ -515,4 +535,115 @@ export async function retryGenerateJob(jobId: string, deps: GenerateRunnerDeps =
 	}
 	void runPromise.catch((err) => console.error(`[questions/generate ${jobId}] retry failure:`, err));
 	return toQuestionJobView(updated);
+}
+
+export type ExecutionDrillResult =
+	| { kind: "run"; runId: string; count: number; title: string }
+	| { kind: "job"; job: QuestionJobView };
+
+/**
+ * Hybrid 5-item execution precision micro-drill:
+ *  - When `!forceGenerate` and the bank already has ≥ 3 non-archived questions
+ *    linked to `entityKey`, starts an immediate 3–5 item drill run (zero AI calls).
+ *  - Otherwise starts a focused 5-item `executionDrill` Commit & Check job.
+ */
+export async function startExecutionDrill(raw: unknown, deps: GenerateRunnerDeps = {}): Promise<ExecutionDrillResult> {
+	const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const entityKey = typeof r.entityKey === "string" ? r.entityKey.trim() : "";
+	const parsedKey = parseEntityKey(entityKey);
+	if (!parsedKey) throw new QuestionBankError("A valid mastery entityKey is required.", 400);
+
+	const title = typeof r.title === "string" && r.title.trim() ? r.title.trim().slice(0, 120) : entityKey;
+	const gaps = Array.isArray(r.gaps)
+		? [...new Set(r.gaps.filter((g): g is string => typeof g === "string" && g.trim().length > 0).map((g) => g.trim().slice(0, 40)))].slice(0, 5)
+		: [];
+	const forceGenerate = r.forceGenerate === true;
+	const bankDeps = deps.bankDeps ?? DEFAULT_QUESTION_BANK_DEPS;
+
+	if (!forceGenerate) {
+		const bank = readBank();
+		const gapSet = new Set(gaps.map((g) => g.toLowerCase()));
+		const matching = bank.questions
+			.filter((q) => !q.archived && q.links.includes(entityKey))
+			.map((q) => {
+				const tagSet = new Set(q.tags.map((t) => t.toLowerCase()));
+				let score = 0;
+				if (tagSet.has("execution-drill")) score += 4;
+				if (tagSet.has("session-mistake")) score += 3;
+				for (const g of gapSet) if (tagSet.has(g)) score += 2;
+				if ((q.rung ?? 3) <= 3) score += 1;
+				return { q, score };
+			})
+			.sort((a, b) => b.score - a.score || b.q.updatedAt.localeCompare(a.q.updatedAt));
+
+		if (matching.length >= 3) {
+			const pickedIds = matching.slice(0, 5).map((item) => item.q.id);
+			const drillTitle = `Micro-drill · ${title}`;
+			const { run } = createRun(
+				{
+					mode: "drill",
+					title: drillTitle,
+					questionIds: pickedIds,
+					mixedContext: false,
+				},
+				bankDeps,
+			);
+			if (run) {
+				return { kind: "run", runId: run.id, count: run.questionIds.length, title: run.title };
+			}
+		}
+	}
+
+	const focusParts = [
+		`5-minute execution-precision micro-drill for "${title}".`,
+		gaps.length > 0 ? `Isolate these exact mechanical traps: ${gaps.join(", ")}.` : "Isolate mechanical execution slips (signs, grouping, exponents, algebraic steps).",
+		"Keep every item short (1–2 atomic steps, 30–60s each).",
+	];
+
+	let source: QuestionGenerateSource;
+	if (parsedKey.kind === "plan") {
+		const chat = stores.chatStore.getChat(parsedKey.chatId);
+		const plan = chat?.atlas?.plans.find((p) => p.tree?.nodes.some((n) => n.id === parsedKey.nodeId));
+		const hasTreeNode = Boolean(plan || chat?.tree?.nodes.some((n) => n.id === parsedKey.nodeId));
+		if (chat && hasTreeNode) {
+			source = {
+				mode: "atlas",
+				chatId: parsedKey.chatId,
+				...(plan ? { planId: plan.id } : {}),
+				nodeIds: [parsedKey.nodeId],
+				focus: focusParts.join(" "),
+			};
+		} else {
+			source = {
+				mode: "prompt",
+				prompt: focusParts.join(" "),
+			};
+		}
+	} else if (parsedKey.kind === "graph") {
+		source = {
+			mode: "graph",
+			propositionIds: [parsedKey.propositionId],
+			focus: focusParts.join(" "),
+		};
+	} else {
+		source = {
+			mode: "prompt",
+			prompt: focusParts.join(" "),
+		};
+	}
+
+	const job = await startGenerateJob(
+		{
+			source,
+			count: 5,
+			kinds: ["mcq", "open"],
+			rungMin: 2,
+			rungMax: 3,
+			links: [entityKey],
+			tags: ["execution-drill", ...gaps].slice(0, 8),
+			executionDrill: true,
+		},
+		deps,
+	);
+	return { kind: "job", job };
 }

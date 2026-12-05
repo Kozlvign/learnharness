@@ -65,6 +65,7 @@ import {
 	upsertMasteryEntities,
 } from "../mastery/store.ts";
 import { announceQuestions, appendAttempts, mutateBank, readAttempts, readBank, readQuestionBankSettings } from "./store.ts";
+import { deduplicateCapturedQuestionsForChat } from "./capture.ts";
 
 export class QuestionBankError extends Error {
 	constructor(message: string, readonly status: number) {
@@ -428,6 +429,7 @@ export interface QuestionBankOverview {
 }
 
 export function bankOverview(deps: QuestionBankDeps): QuestionBankOverview {
+	safe(() => deduplicateCapturedQuestionsForChat(undefined, deps), { removed: 0, restoredCallIds: 0 });
 	const bank = readBank();
 	const attempts = readAttempts();
 	const stats = questionStatsOf(attempts);

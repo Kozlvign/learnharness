@@ -5,12 +5,14 @@
  * nodes with live mastery states.
  */
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { AwardIcon, ExternalLinkIcon, ListChecksIcon, Loader2Icon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
-import { computeNextGate, emptyMasteryState, planEntityKey, type AtlasPlan, type MasteryEntityView, type MasteryStage } from "@/src/core";
+import { AwardIcon, ExternalLinkIcon, FileUpIcon, ListChecksIcon, Loader2Icon, SparklesIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
+import { computeNextGate, emptyMasteryState, planEntityKey, type AtlasPageRange, type AtlasPlan, type AtlasPlanPacing, type MasteryEntityView, type MasteryStage, type QuestionNotebook, type QuestionTopic } from "@/src/core";
 import { MasteryStageGlyph } from "@/components/mastery/mastery-strip";
 import { FRESHNESS_LABEL, STAGE_LABEL } from "@/components/mastery/helpers";
-import { queryQuestionsApi, type QuestionListItem } from "@/components/questions/api";
+import { fetchQuestionBank, queryQuestionsApi, startExecutionDrillApi, type QuestionListItem } from "@/components/questions/api";
+import { QuestionExtractDialog } from "@/components/questions/question-extract-dialog";
 import { DIFFICULTY_LABEL, KIND_LABEL as QUESTION_KIND_LABEL } from "@/components/questions/labels";
 import { QuestionSnippet } from "@/components/question-preview";
 import { cn } from "@/lib/utils";
@@ -75,9 +77,20 @@ export function planMasteryEntitiesOf(
 
 export function MicroPlanMasteryPanel({
 	entities,
+	planPacing,
 }: {
 	entities: readonly MasteryEntityView[];
+	planPacing?: AtlasPlanPacing;
 }) {
+	const router = useRouter();
+	const [drillBusyKey, setDrillBusyKey] = useState<string | null>(null);
+	const [drillFeedback, setDrillFeedback] = useState<string | null>(null);
+
+	const pacingByNodeId = useMemo(
+		() => new Map((planPacing?.nodes ?? []).map((n) => [n.nodeId, n])),
+		[planPacing],
+	);
+
 	const grouped = useMemo(() => {
 		const buckets = new Map<MasteryStage, MasteryEntityView[]>();
 		for (const stage of STAGE_GROUPS) buckets.set(stage, []);
@@ -86,6 +99,30 @@ export function MicroPlanMasteryPanel({
 		}
 		return STAGE_GROUPS.map((stage) => ({ stage, items: buckets.get(stage) ?? [] })).filter((g) => g.items.length > 0);
 	}, [entities]);
+
+	const handleExecutionDrill = async (e: MasteryEntityView, forceGenerate = false) => {
+		if (drillBusyKey) return;
+		setDrillBusyKey(e.key);
+		setDrillFeedback(null);
+		try {
+			const res = await startExecutionDrillApi({
+				entityKey: e.key,
+				title: e.title,
+				gaps: e.openGaps,
+				forceGenerate,
+			});
+			if (res.kind === "run") {
+				router.push(`/questions?run=${encodeURIComponent(res.runId)}`);
+			} else {
+				setDrillFeedback(`Generating 5 short execution items for "${e.title}"…`);
+				router.push("/questions");
+			}
+		} catch (err) {
+			setDrillFeedback(err instanceof Error ? err.message : "Could not start micro-drill.");
+		} finally {
+			setDrillBusyKey(null);
+		}
+	};
 
 	if (entities.length === 0) {
 		return (
@@ -113,6 +150,12 @@ export function MicroPlanMasteryPanel({
 				</Link>
 			</div>
 
+			{drillFeedback && (
+				<p className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[11px] text-foreground">
+					{drillFeedback}
+				</p>
+			)}
+
 			{grouped.map(({ stage, items }) => (
 				<section key={stage} className="flex flex-col gap-1.5">
 					<h4 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -121,47 +164,94 @@ export function MicroPlanMasteryPanel({
 						<span className="tabular-nums opacity-70">({items.length})</span>
 					</h4>
 					<ul className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
-						{items.map((e) => (
-							<li
-								key={e.key}
-								className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2"
-							>
-								<div className="min-w-0 flex-1">
-									<div className="flex items-center gap-1.5">
-										<span data-lh-i18n="off" className="truncate font-medium text-foreground">
-											{e.title}
-										</span>
-										{e.overconfidentMissAt && (
-											<TriangleAlertIcon className="size-3 shrink-0 text-[color:var(--lh-warning)]" aria-label="Sure and wrong" />
-										)}
+						{items.map((e) => {
+							const needsExecDrill = (e.recentExecutiveSlips ?? 0) >= 2 || (e.missClasses.execution ?? 0) >= 2;
+							const nodePacing = e.nodeId ? pacingByNodeId.get(e.nodeId) : undefined;
+							const pctBudget = nodePacing ? Math.min(100, Math.round(nodePacing.budgetRatio * 100)) : 0;
+							return (
+								<li
+									key={e.key}
+									className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-2"
+								>
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div className="min-w-0 flex-1">
+											<div className="flex items-center gap-1.5">
+												<span data-lh-i18n="off" className="truncate font-medium text-foreground">
+													{e.title}
+												</span>
+												{e.overconfidentMissAt && (
+													<TriangleAlertIcon className="size-3 shrink-0 text-[color:var(--lh-warning)]" aria-label="Sure and wrong" />
+												)}
+											</div>
+											<div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+												{e.highestRung && <span>Rung {e.highestRung}</span>}
+												{e.freshness && e.freshness.state !== "fresh" && (
+													<span className="text-[color:var(--lh-warning)]">{FRESHNESS_LABEL[e.freshness.state]}</span>
+												)}
+												{e.regressedAt && <span className="text-destructive">Slipped back</span>}
+												{e.openGaps.length > 0 && (
+													<span className="text-destructive">{e.openGaps.length} open gap(s)</span>
+												)}
+												{needsExecDrill && (
+													<span className="text-[color:var(--lh-warning)]">
+														{e.missClasses.execution ?? e.recentExecutiveSlips} execution slip(s)
+													</span>
+												)}
+											</div>
+										</div>
+										<div className="flex shrink-0 flex-wrap items-center gap-1">
+											{needsExecDrill && (
+												<button
+													type="button"
+													disabled={drillBusyKey !== null}
+													onClick={() => void handleExecutionDrill(e, false)}
+													className="inline-flex cursor-pointer items-center gap-1 rounded border border-[color:var(--lh-warning)]/60 bg-[color:var(--lh-warning)]/10 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-[color:var(--lh-warning)]/20 disabled:opacity-50"
+													title="Start a 5-item execution precision micro-drill (uses bank mistakes or generates 5 short items)"
+												>
+													{drillBusyKey === e.key ? <Loader2Icon className="size-3 animate-spin" aria-hidden /> : <ZapIcon className="size-3 text-[color:var(--lh-warning)]" aria-hidden />}
+													Micro-drill (5)
+												</button>
+											)}
+											<Link
+												href={`/questions?link=${encodeURIComponent(e.key)}`}
+												className="rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+											>
+												Practice
+											</Link>
+											<Link
+												href={`/questions?generate=${encodeURIComponent(e.key)}&generateTitle=${encodeURIComponent(e.title)}`}
+												className="rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+											>
+												Generate
+											</Link>
+										</div>
 									</div>
-									<div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-										{e.highestRung && <span>Rung {e.highestRung}</span>}
-										{e.freshness && e.freshness.state !== "fresh" && (
-											<span className="text-[color:var(--lh-warning)]">{FRESHNESS_LABEL[e.freshness.state]}</span>
-										)}
-										{e.regressedAt && <span className="text-destructive">Slipped back</span>}
-										{e.openGaps.length > 0 && (
-											<span className="text-destructive">{e.openGaps.length} open gap(s)</span>
-										)}
-									</div>
-								</div>
-								<div className="flex shrink-0 items-center gap-1">
-									<Link
-										href={`/questions?link=${encodeURIComponent(e.key)}`}
-										className="rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-									>
-										Practice
-									</Link>
-									<Link
-										href={`/questions?generate=${encodeURIComponent(e.key)}&generateTitle=${encodeURIComponent(e.title)}`}
-										className="rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-									>
-										Generate
-									</Link>
-								</div>
-							</li>
-						))}
+									{nodePacing && (nodePacing.spentMinutes > 0 || nodePacing.current) && (
+										<div className="flex flex-col gap-1 border-t border-border/40 pt-1.5">
+											<div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+												<span className="tabular-nums">
+													Time: <strong className={nodePacing.overBudget ? "text-[color:var(--lh-warning)]" : "text-foreground"}>{Math.round(nodePacing.spentMinutes)}m</strong> / {nodePacing.budgetMinutes}m budget
+												</span>
+												{nodePacing.overBudget && (
+													<span className="text-[color:var(--lh-warning)]">
+														Over budget — consider moving on + spaced review
+													</span>
+												)}
+											</div>
+											<div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+												<div
+													className={cn(
+														"h-full rounded-full transition-all",
+														nodePacing.overBudget ? "bg-[color:var(--lh-warning)]" : "bg-primary/75",
+													)}
+													style={{ width: `${pctBudget}%` }}
+												/>
+											</div>
+										</div>
+									)}
+								</li>
+							);
+						})}
 					</ul>
 				</section>
 			))}
@@ -176,6 +266,7 @@ export function MicroPlanQuestionsPanel({
 	chatId: string;
 	plan: AtlasPlan;
 }) {
+	const router = useRouter();
 	const nodeKeys = useMemo(
 		() => (plan.tree?.nodes ?? []).map((n) => planEntityKey(chatId, n.id)),
 		[chatId, plan.tree],
@@ -183,6 +274,38 @@ export function MicroPlanQuestionsPanel({
 	const [items, setItems] = useState<QuestionListItem[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	const [extractState, setExtractState] = useState<{
+		pdfPath: string | null;
+		ranges: AtlasPageRange[];
+		links: string[];
+		topics: QuestionTopic[];
+		notebooks: Array<Pick<QuestionNotebook, "id" | "name">>;
+	} | null>(null);
+	const [loadingExtract, setLoadingExtract] = useState(false);
+
+	const openSourceExtract = async () => {
+		if (loadingExtract) return;
+		setLoadingExtract(true);
+		setError(null);
+		try {
+			const [srcRes, bankOverview] = await Promise.all([
+				fetch(`/api/chats/${encodeURIComponent(chatId)}/atlas/sources?planId=${encodeURIComponent(plan.id)}`, { cache: "no-store" })
+					.then((r) => (r.ok ? r.json() : null)) as Promise<{ pdfPaths?: string[]; ranges?: AtlasPageRange[]; links?: string[] } | null>,
+				fetchQuestionBank().catch(() => null),
+			]);
+			setExtractState({
+				pdfPath: srcRes?.pdfPaths?.[0] ?? null,
+				ranges: srcRes?.ranges ?? [],
+				links: srcRes?.links?.length ? srcRes.links : nodeKeys,
+				topics: bankOverview?.topics ?? [],
+				notebooks: bankOverview?.notebooks ?? [],
+			});
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not load plan source metadata.");
+		} finally {
+			setLoadingExtract(false);
+		}
+	};
 
 	useEffect(() => {
 		if (nodeKeys.length === 0) {
@@ -226,6 +349,17 @@ export function MicroPlanQuestionsPanel({
 						: `${items.length} ${items.length === 1 ? "question" : "questions"} linked to nodes in this plan`}
 				</span>
 				<div className="flex flex-wrap items-center gap-2">
+					{plan.sources && plan.sources.length > 0 && (
+						<button
+							type="button"
+							disabled={loadingExtract}
+							onClick={() => void openSourceExtract()}
+							className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+						>
+							{loadingExtract ? <Loader2Icon className="size-3.5 animate-spin" aria-hidden /> : <FileUpIcon className="size-3.5 text-primary" aria-hidden />}
+							Extract from source
+						</button>
+					)}
 					<Link
 						href={generateHref}
 						className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
@@ -242,6 +376,22 @@ export function MicroPlanQuestionsPanel({
 					</Link>
 				</div>
 			</div>
+
+			{extractState && (
+				<QuestionExtractDialog
+					topics={extractState.topics}
+					notebooks={extractState.notebooks}
+					initialLocalPdfPath={extractState.pdfPath}
+					initialPageRanges={extractState.ranges}
+					initialLinks={extractState.links}
+					initialSourceLabel={plan.title}
+					onClose={() => setExtractState(null)}
+					onStarted={() => {
+						setExtractState(null);
+						router.push("/questions");
+					}}
+				/>
+			)}
 
 			{error && <p role="alert" className="text-destructive">{error}</p>}
 

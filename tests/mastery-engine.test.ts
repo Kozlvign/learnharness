@@ -236,18 +236,43 @@ describe("mastery engine: climbing and anti-inflation gates", () => {
 		assert.equal(state.stage, "proficient");
 	});
 
-	it("an open gap blocks proficient until a correct review on the same slug closes it", () => {
-		const repair = ev({ rung: 4, format: "open", intent: "repair", gap: "cancel-keeps-restriction", atMs: T0 });
-		const afterRepair = run([repair]);
-		assert.equal(afterRepair.state.stage, "familiar");
+	it("an open gap blocks proficient until a correct review on the same slug closes it, and a passing repair never opens or reopens a gap", () => {
+		const missedRepair = ev({ rung: 2, format: "open", intent: "repair", outcome: "partial", missClass: "structural", gap: "cancel-keeps-restriction", atMs: T0 });
+		const afterRepair = run([missedRepair]);
+		assert.equal(afterRepair.state.stage, "attempted");
 		assert.deepEqual(afterRepair.state.openGaps, ["cancel-keeps-restriction"]);
 
-		const stillOpen = run([ev({ rung: 4, format: "open", atMs: T0 + HOUR })], afterRepair.state);
-		assert.equal(stillOpen.state.stage, "familiar");
+		const climb1 = run([ev({ rung: 4, format: "open", atMs: T0 + HOUR })], afterRepair.state);
+		const climb2 = run([ev({ rung: 4, format: "open", intent: "challenge", atMs: T0 + 2 * HOUR })], climb1.state);
+		assert.equal(climb2.state.stage, "familiar");
 
-		const review = run([ev({ rung: 4, format: "open", intent: "review", gap: "cancel-keeps-restriction", mixedContext: true, atMs: T0 + DAY })], stillOpen.state);
+		// A correct review closes the gap and unlocks proficient.
+		const review = run([ev({ rung: 4, format: "open", intent: "review", gap: "cancel-keeps-restriction", mixedContext: true, atMs: T0 + DAY })], climb2.state);
 		assert.deepEqual(review.state.openGaps, []);
 		assert.equal(review.state.stage, "proficient");
+
+		// A subsequent passing repair with the same slug must NOT reopen the gap or demote proficient.
+		const passingRepair = run([ev({ rung: 2, format: "mcq", intent: "repair", outcome: "correct", gap: "cancel-keeps-restriction", atMs: T0 + DAY + HOUR })], review.state);
+		assert.deepEqual(passingRepair.state.openGaps, []);
+		assert.equal(passingRepair.state.stage, "proficient");
+	});
+
+	it("a correct review on a sibling node in the same course closes the gap cross-node and promotes when ready", () => {
+		const nodeA = "plan:chat_course:node-a";
+		const nodeB = "plan:chat_course:node-b";
+		const replay = replayMastery(
+			[
+				ev({ entityKeys: [nodeA], rung: 2, format: "open", intent: "repair", outcome: "partial", missClass: "structural", gap: "barra-fracao", atMs: T0 }),
+				ev({ entityKeys: [nodeA], rung: 4, format: "open", outcome: "correct", atMs: T0 + HOUR }),
+				ev({ entityKeys: [nodeA], rung: 4, format: "open", intent: "challenge", outcome: "correct", atMs: T0 + 2 * HOUR }),
+				// Tutor logs review of nodeA's gap while cursor is on nodeB
+				ev({ entityKeys: [nodeB], rung: 3, format: "open", intent: "review", outcome: "correct", gap: "barra-fracao", mixedContext: true, atMs: T0 + DAY }),
+			],
+			options,
+		);
+		const stateA = replay.states.get(nodeA)!;
+		assert.deepEqual(stateA.openGaps, []);
+		assert.equal(stateA.stage, "proficient");
 	});
 
 	it("a new gap on a proficient entity lowers it one level", () => {

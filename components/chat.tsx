@@ -70,6 +70,10 @@ import {
 import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { AtlasBlock, AtlasFocusDivider } from "@/components/atlas-block";
 import { AtlasPopupView } from "@/components/atlas-view";
+import { SessionOpeningRitual } from "@/components/session-opening-ritual";
+import { useOptionalStudyTime } from "@/components/study-time/study-time-provider";
+import { fetchMasteryOverview } from "@/components/mastery/api";
+import { deriveAtlasProgress, derivePlanStatuses, planEntityKey, type MasteryEntityView } from "@/src/core";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
@@ -1548,6 +1552,62 @@ export function Chat({
 	// derives its own from the same transcript).
 	const planTree = useMemo(() => latestTree(messages), [messages]);
 
+	// Active course links + live mastery overload check for the Session Opening Ritual.
+	const activeAtlasCursor = useMemo(() => {
+		if (atlas) {
+			const progress = deriveAtlasProgress(atlas, messages);
+			const activePlan = atlas.plans.find((p) => p.id === atlas.activePlanId) ?? atlas.plans[0] ?? null;
+			const nodeId = activePlan ? (progress.get(activePlan.id)?.currentNodeId ?? null) : null;
+			return { planId: activePlan?.id ?? null, nodeId };
+		}
+		if (planTree) {
+			const statuses = derivePlanStatuses(planTree, messages as Parameters<typeof derivePlanStatuses>[1]);
+			return { planId: null, nodeId: statuses.current ?? null };
+		}
+		return { planId: null, nodeId: null };
+	}, [atlas, planTree, messages]);
+
+	const studyTime = useOptionalStudyTime();
+	useEffect(() => {
+		if (!chatId || kind === "practice" || !studyTime) return;
+		studyTime.setActiveAtlasCursor(chatId, activeAtlasCursor.planId, activeAtlasCursor.nodeId);
+	}, [chatId, kind, studyTime, activeAtlasCursor.planId, activeAtlasCursor.nodeId]);
+
+	const coursePlanLinks = useMemo(() => {
+		if (!chatId) return [] as string[];
+		const keys: string[] = [];
+		if (atlas) {
+			for (const p of atlas.plans) {
+				for (const n of p.tree?.nodes ?? []) keys.push(planEntityKey(chatId, n.id));
+			}
+		} else if (planTree) {
+			for (const n of planTree.nodes) keys.push(planEntityKey(chatId, n.id));
+		}
+		return keys;
+	}, [chatId, atlas, planTree]);
+
+	const [chatMasteryEntities, setChatMasteryEntities] = useState<MasteryEntityView[]>([]);
+	const [chatMasteryTick, setChatMasteryTick] = useState(0);
+	useServerEvent("mastery-changed", () => setChatMasteryTick((t) => t + 1));
+	useEffect(() => {
+		if (!chatId || kind === "practice") return;
+		let cancelled = false;
+		fetchMasteryOverview({ kind: "plan", chatId })
+			.then((res) => { if (!cancelled) setChatMasteryEntities(res.entities); })
+			.catch(() => {});
+		return () => { cancelled = true; };
+	}, [chatId, kind, chatMasteryTick]);
+
+	const activeOverloadEntity = useMemo(() => {
+		if (!chatId || !activeAtlasCursor.nodeId) return null;
+		const key = planEntityKey(chatId, activeAtlasCursor.nodeId);
+		const entity = chatMasteryEntities.find((e) => e.key === key) ?? null;
+		if (!entity) return null;
+		const slips = entity.recentExecutiveSlips ?? 0;
+		const execMisses = entity.missClasses.execution ?? 0;
+		return slips >= 2 || execMisses >= 2 ? entity : null;
+	}, [chatId, activeAtlasCursor.nodeId, chatMasteryEntities]);
+
 	// ── Session usage (wave-4 stats bar) ──
 	// The money channel: the record's turns log and read-time server Pi
 	// pricing projection. Seeded once on mount (the page doesn't carry turns),
@@ -2091,6 +2151,14 @@ export function Chat({
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
+				{chatId && kind !== "practice" && (atlas || planTree) && (
+					<SessionOpeningRitual
+						chatId={chatId}
+						courseLinks={coursePlanLinks}
+						activeOverloadEntity={activeOverloadEntity}
+						variant="banner"
+					/>
+				)}
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
 				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
 					<SessionMessageNavigation />

@@ -252,6 +252,18 @@ export const preflightExtractApi = (body: ExtractRequestBody) =>
 export const startExtractJobApi = (body: ExtractRequestBody) =>
 	write<{ job: QuestionJobView }>("POST", "/api/questions/extract", body, "Could not start extraction.");
 
+export async function loadLocalQuestionSourceApi(filePath: string, signal?: AbortSignal): Promise<QuestionSourceSummary> {
+	const res = await fetch("/api/questions/extract/local-source", {
+		method: "POST",
+		headers: WRITE_HEADERS,
+		body: JSON.stringify({ filePath }),
+		signal,
+	});
+	if (!res.ok) throw new Error(await readError(res, "Could not load the referenced local PDF."));
+	const body = (await res.json()) as { source: QuestionSourceSummary };
+	return body.source;
+}
+
 export const fetchGenerationSourcesApi = () =>
 	get<GenerationSourcesCatalog>("/api/questions/generate/sources", "Could not load courses and propositions.");
 
@@ -366,3 +378,14 @@ export interface PracticeEscalationPayload {
 
 export const buildPracticeEscalationApi = (questionId: string) =>
 	write<PracticeEscalationPayload>("POST", `/api/questions/item/${id(questionId)}/practice`, {}, "Could not start practice session.");
+
+export type ExecutionDrillApiResult =
+	| { kind: "run"; runId: string; count: number; title: string }
+	| { kind: "job"; job: QuestionJobView };
+
+export const startExecutionDrillApi = (body: {
+	entityKey: string;
+	title?: string;
+	gaps?: string[];
+	forceGenerate?: boolean;
+}) => write<ExecutionDrillApiResult>("POST", "/api/questions/execution-drill", body, "Could not start execution micro-drill.");

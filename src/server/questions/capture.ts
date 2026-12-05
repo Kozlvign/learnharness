@@ -12,7 +12,7 @@ import { captureDraftFromSession, isCapturedFromCall, sessionMistakeCallIds } fr
 import { newQuestionBankId, type QuestionRecord } from "../../core/questions/contract.ts";
 import { stores } from "../stores.ts";
 import { createQuestionsBatch, DEFAULT_QUESTION_BANK_DEPS, QuestionBankError, type QuestionBankDeps } from "./bank.ts";
-import { mutateBank, readBank } from "./store.ts";
+import { mutateBank, readAttempts, readBank } from "./store.ts";
 
 const AUTO_MISTAKES_NOTEBOOK_NAME = "Session mistakes";
 
@@ -156,6 +156,154 @@ export function repairCapturedQuestionsForChat(
 	});
 }
 
+function normalizeStemKey(stem: string): string {
+	return stem.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * Heal and deduplicate captured session questions whose `source.callId` was
+ * silently stripped by the legacy 64-char `ID_RE` bug (e.g. OpenAI Responses
+ * `call_...|fc_...` ids). Restores canonical `callId`s from the chat when
+ * available, keeps the copy with attempts/notes/Anki links (or earliest
+ * createdAt), and cleans notebook references. Idempotent; no model calls.
+ */
+export function deduplicateCapturedQuestionsForChat(
+	chatId?: string,
+	deps: QuestionBankDeps = DEFAULT_QUESTION_BANK_DEPS,
+): { removed: number; restoredCallIds: number } {
+	const bank = readBank();
+	const captured = bank.questions.filter(
+		(q) => q.origin === "captured" && q.source?.chatId && (!chatId || q.source.chatId === chatId),
+	);
+	if (captured.length === 0) return { removed: 0, restoredCallIds: 0 };
+
+	// Fast exit: nothing missing callId and no duplicate (chatId, callId) pairs.
+	const quickSeen = new Set<string>();
+	let needsWork = false;
+	for (const q of captured) {
+		const cid = q.source?.callId;
+		if (!cid) {
+			needsWork = true;
+			break;
+		}
+		const k = `${q.source!.chatId}:${cid}`;
+		if (quickSeen.has(k)) {
+			needsWork = true;
+			break;
+		}
+		quickSeen.add(k);
+	}
+	if (!needsWork) return { removed: 0, restoredCallIds: 0 };
+
+	const graphNodes = stores.graphStore.readNodes();
+	const chatIds = [...new Set(captured.map((q) => q.source!.chatId!))];
+	const stemToCallIdByChat = new Map<string, Map<string, string>>();
+	for (const cid of chatIds) {
+		const chat = stores.chatStore.getChat(cid);
+		if (!chat) continue;
+		const map = new Map<string, string>();
+		const mistakeCalls = sessionMistakeCallIds(chat, graphNodes);
+		for (const callId of mistakeCalls) {
+			const built = captureDraftFromSession(chat, callId, graphNodes);
+			if (!built.ok) continue;
+			const key = normalizeStemKey(built.draft.stem);
+			if (!map.has(key)) map.set(key, built.canonicalCallId);
+		}
+		stemToCallIdByChat.set(cid, map);
+	}
+
+	const attemptedIds = new Set(readAttempts().map((a) => a.questionId));
+	const nowIso = new Date(deps.now()).toISOString();
+
+	return mutateBank((store) => {
+		const groups = new Map<string, { resolvedCallId?: string; items: QuestionRecord[] }>();
+		for (const q of store.questions) {
+			if (q.origin !== "captured" || !q.source?.chatId) continue;
+			if (chatId && q.source.chatId !== chatId) continue;
+			const stemKey = normalizeStemKey(q.stem);
+			const restoredCallId = q.source.callId ?? stemToCallIdByChat.get(q.source.chatId)?.get(stemKey);
+			const groupKey = restoredCallId
+				? `${q.source.chatId}:call:${restoredCallId}`
+				: `${q.source.chatId}:stem:${stemKey}|${[...q.links].sort().join(",")}`;
+			const existing = groups.get(groupKey);
+			if (existing) {
+				existing.items.push(q);
+				if (!existing.resolvedCallId && restoredCallId) existing.resolvedCallId = restoredCallId;
+			} else {
+				groups.set(groupKey, { resolvedCallId: restoredCallId, items: [q] });
+			}
+		}
+
+		const score = (q: QuestionRecord): number =>
+			(attemptedIds.has(q.id) ? 1000 : 0) +
+			(q.ankiCardId ? 100 : 0) +
+			(q.note ? 50 : 0) +
+			(q.verified ? 25 : 0) +
+			(q.flagged ? 10 : 0) +
+			(q.source?.callId ? 5 : 0);
+
+		const duplicateToKeeper = new Map<string, string>();
+		let restoredCallIds = 0;
+
+		for (const { resolvedCallId, items } of groups.values()) {
+			items.sort((a, b) => score(b) - score(a) || a.createdAt.localeCompare(b.createdAt));
+			const keeper = items[0]!;
+			let keeperChanged = false;
+			if (resolvedCallId && keeper.source && !keeper.source.callId) {
+				keeper.source = { ...keeper.source, callId: resolvedCallId };
+				restoredCallIds += 1;
+				keeperChanged = true;
+			}
+			for (let i = 1; i < items.length; i++) {
+				const dup = items[i]!;
+				duplicateToKeeper.set(dup.id, keeper.id);
+				for (const tag of dup.tags) {
+					if (!keeper.tags.includes(tag) && keeper.tags.length < 12) {
+						keeper.tags.push(tag);
+						keeperChanged = true;
+					}
+				}
+				for (const link of dup.links) {
+					if (!keeper.links.includes(link) && keeper.links.length < 12) {
+						keeper.links.push(link);
+						keeperChanged = true;
+					}
+				}
+			}
+			if (keeperChanged) keeper.updatedAt = nowIso;
+		}
+
+		if (duplicateToKeeper.size === 0 && restoredCallIds === 0) {
+			return { removed: 0, restoredCallIds: 0 };
+		}
+
+		if (duplicateToKeeper.size > 0) {
+			store.questions = store.questions.filter((q) => !duplicateToKeeper.has(q.id));
+			for (const nb of store.notebooks) {
+				let changed = false;
+				const nextIds: string[] = [];
+				const seen = new Set<string>();
+				for (const id of nb.questionIds) {
+					const mapped = duplicateToKeeper.get(id) ?? id;
+					if (mapped !== id) changed = true;
+					if (seen.has(mapped)) {
+						changed = true;
+						continue;
+					}
+					seen.add(mapped);
+					nextIds.push(mapped);
+				}
+				if (changed) {
+					nb.questionIds = nextIds;
+					nb.updatedAt = nowIso;
+				}
+			}
+		}
+
+		return { removed: duplicateToKeeper.size, restoredCallIds };
+	});
+}
+
 /**
  * Capture every newly missed check or struggled practice problem in `chatId`
  * into the bank + "Session mistakes" notebook. Idempotent; makes no model calls.
@@ -166,6 +314,7 @@ export function autoCaptureSessionMistakes(
 ): QuestionRecord[] {
 	const chat = stores.chatStore.getChat(chatId);
 	if (!chat) return [];
+	deduplicateCapturedQuestionsForChat(chatId, deps);
 	repairCapturedQuestionsForChat(chatId, deps);
 	const graphNodes = stores.graphStore.readNodes();
 	const callIds = sessionMistakeCallIds(chat, graphNodes);

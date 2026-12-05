@@ -72,6 +72,7 @@ import {
 	dismissQuestionJob,
 	listQuestionJobs,
 	preflightExtract,
+	prepareLocalSource,
 	prepareSourceUpload,
 	retryExtractJob,
 	startExtractJob,
@@ -80,6 +81,7 @@ import {
 	listGenerationSources,
 	preflightGenerate,
 	retryGenerateJob,
+	startExecutionDrill,
 	startGenerateJob,
 } from "./generate-pipeline.ts";
 import { readQuestionBankSettings, readQuestionJobs, saveQuestionBankSettings } from "./store.ts";
@@ -296,6 +298,14 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 			return attemptAsync(async () => ({ source: await prepareSourceUpload(request, request.signal) }), 201);
 		},
 
+		/** POST /api/questions/extract/local-source (convert/reuse a local PDF referenced by a chat). */
+		async localSourceResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			const filePath = typeof body.filePath === "string" ? body.filePath : "";
+			return attemptAsync(async () => ({ source: await prepareLocalSource(filePath, request.signal) }), 201);
+		},
+
 		/** POST /api/questions/extract/preflight. */
 		async extractPreflightResponse(request: Request): Promise<Response> {
 			const body = await guard(request);
@@ -329,6 +339,16 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 			const body = await guard(request);
 			if (body instanceof Response) return body;
 			return attemptAsync(async () => ({ job: await startGenerateJob(body, { bankDeps: deps }) }), 202);
+		},
+
+		/** POST /api/questions/execution-drill (hybrid: instant drill run or 5-item execution-drill job). */
+		async executionDrillResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => {
+				const result = await startExecutionDrill(body, { bankDeps: deps });
+				return json(result, result.kind === "run" ? 201 : 202);
+			});
 		},
 
 		/** GET /api/questions/jobs. */
@@ -441,11 +461,13 @@ export const questionsAttemptResponse = http.attemptResponse;
 export const questionsSettingsResponse = http.settingsResponse;
 export const questionsLinksResponse = http.linksResponse;
 export const questionsSourcesResponse = http.sourcesResponse;
+export const questionsLocalSourceResponse = http.localSourceResponse;
 export const questionsExtractPreflightResponse = http.extractPreflightResponse;
 export const questionsExtractResponse = http.extractResponse;
 export const questionsGenerateSourcesResponse = http.generateSourcesResponse;
 export const questionsGeneratePreflightResponse = http.generatePreflightResponse;
 export const questionsGenerateResponse = http.generateResponse;
+export const questionsExecutionDrillResponse = http.executionDrillResponse;
 export const questionsJobsResponse = http.jobsResponse;
 export const questionsJobResponse = http.jobResponse;
 export const questionsJobCancelResponse = http.jobCancelResponse;
