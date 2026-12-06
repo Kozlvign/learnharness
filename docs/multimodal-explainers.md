@@ -22,8 +22,9 @@ Every explainer carries a required `core` anchor (satisfying P1/V1), an optional
 
 - **Top-bar popover (`TeachingPaceChip`):** chooses one of 6 delivery modes (`auto`, `concise-text`, `visual`, `hands-on`, `chalkboard`, `micro-chat`) stored in `<data>/reading.json` alongside an orthogonal **Question first** toggle and an opt-in **Voice conversation** toggle in Chalkboard mode.
 - **1-click transmutation (`Explain differently`):**
-  - *In-place recasts* (`Slides`, `Chalkboard`, `Anatomy`, `Analogy`, `Contrast`, `Step trace`, `Sandbox`) run `src/agent/subagents/explainer-recast.ts`, persist under `<data>/explainers/recasts/<chatId>.json`, and appear as switchable tabs (`Original` · `Slides` · …) on that exact assistant message without polluting chat history or cancelling a waiting check.
+  - *In-place recasts* (`Slides`, `Chalkboard`, `Anatomy`, `Analogy`, `Contrast`, `Step trace`, `Sandbox`) run `src/agent/subagents/explainer-recast.ts`, persist under `<data>/explainers/recasts/<chatId>.json`, and appear as switchable tabs (`Original` · `Slides` · …) on that exact tutor block (one explanation up to its answered check, the same block *Listen* reads) without polluting chat history or cancelling a waiting check.
   - *Pedagogical actions* (`Let me play with a demo`, `Test me now`) trigger the tutor or immediately open the waiting check invitation.
+  - The menu closes on a press outside it or **Esc** (which then does nothing else), as well as on its trigger.
 
 ## Chalkboard Audio & Local Neural TTS
 

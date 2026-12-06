@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import React from "react";
+import { after, afterEach, before, describe, it } from "node:test";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { ExplainerCard, ExplainerView } from "../components/explainers/explainer-card.tsx";
+import { ExplainerSessionProvider } from "../components/explainers/api.ts";
+import { MessageRecastActions } from "../components/explainers/recast-wrapper.tsx";
 import type { ExplainerData } from "../src/core/index.ts";
 
 function renderHtml(node: React.ReactNode): string {
@@ -128,5 +132,96 @@ describe("multimodal explainer UI cards (all 7 formats)", () => {
 		const sandboxHtml = renderHtml(<ExplainerView data={sandbox} cardKey="sbx1" />);
 		assert.ok(sandboxHtml.includes('data-testid="explainer-sandbox"'));
 		assert.ok(sandboxHtml.includes("Current slope is 1."));
+	});
+});
+
+describe("the \"Explain differently\" menu", () => {
+	const saved = new Map<string, unknown>();
+	const GLOBALS = ["window", "document", "Element", "HTMLElement", "Node", "CustomEvent", "IS_REACT_ACT_ENVIRONMENT", "fetch"] as const;
+	let page: Document;
+	let win: Window & typeof globalThis;
+	let root: Root | undefined;
+	let host: HTMLElement | undefined;
+
+	before(() => {
+		const { window, document } = parseHTML("<!doctype html><html><body></body></html>");
+		page = document as unknown as Document;
+		win = window as unknown as Window & typeof globalThis;
+		const next: Record<string, unknown> = {
+			window, document, Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node, CustomEvent: window.CustomEvent,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			// The session's saved recasts: none.
+			fetch: async () => new Response("{}", { status: 404 }),
+		};
+		for (const name of GLOBALS) {
+			saved.set(name, (globalThis as Record<string, unknown>)[name]);
+			(globalThis as Record<string, unknown>)[name] = next[name];
+		}
+	});
+	after(() => {
+		for (const name of GLOBALS) (globalThis as Record<string, unknown>)[name] = saved.get(name);
+	});
+	afterEach(async () => {
+		await act(async () => root?.unmount());
+		host?.remove();
+		root = undefined;
+		host = undefined;
+		page.body.innerHTML = "";
+	});
+
+	async function mount() {
+		host = page.createElement("div") as unknown as HTMLElement;
+		page.body.append(host);
+		root = createRoot(host);
+		await act(async () => root!.render(
+			<ExplainerSessionProvider chatId="chat_menu">
+				<p data-testid="elsewhere">The lesson.</p>
+				<MessageRecastActions messageId="m1" sourceText="An explanation." onRequestDemo={() => {}} onSkipToCheck={() => {}} />
+			</ExplainerSessionProvider>,
+		));
+	}
+	const trigger = () => page.querySelector('[data-testid="message-recast-trigger"]') as unknown as HTMLElement;
+	const menu = () => page.querySelector('[data-testid="message-recast-menu"]');
+	const press = async (target: EventTarget) => {
+		await act(async () => { target.dispatchEvent(new win.Event("pointerdown", { bubbles: true, cancelable: true })); });
+	};
+	const open = async () => {
+		await act(async () => trigger().click());
+		assert.ok(menu(), "the menu opens");
+		assert.equal(trigger().getAttribute("aria-expanded"), "true");
+		assert.equal(menu()!.getAttribute("role"), "menu");
+	};
+
+	it("closes on a press outside it, not on one inside it", async () => {
+		await mount();
+		assert.equal(trigger().getAttribute("aria-haspopup"), "menu");
+		assert.equal(trigger().getAttribute("aria-expanded"), "false");
+		await open();
+		await press(page.querySelector('[data-testid="recast-option-analogy"]')!);
+		await press(menu()!);
+		assert.ok(menu(), "a press inside the menu keeps it open");
+		await press(page.querySelector('[data-testid="elsewhere"]')!);
+		assert.equal(menu(), null, "a press outside closes it");
+		assert.equal(trigger().getAttribute("aria-expanded"), "false");
+	});
+
+	it("closes on Esc and claims the key; the trigger still toggles it", async () => {
+		await mount();
+		await open();
+		const escape = new win.Event("keydown", { bubbles: true, cancelable: true }) as Event & { key?: string };
+		Object.defineProperty(escape, "key", { value: "Escape" });
+		await act(async () => { page.body.dispatchEvent(escape); });
+		assert.equal(menu(), null, "Esc closes it");
+		assert.equal(escape.defaultPrevented, true, "the window-level Esc fallback skips it");
+
+		await open();
+		await press(trigger());
+		await act(async () => trigger().click());
+		assert.equal(menu(), null, "the trigger closes it again");
+
+		const later = new win.Event("keydown", { bubbles: true, cancelable: true }) as Event & { key?: string };
+		Object.defineProperty(later, "key", { value: "Escape" });
+		await act(async () => { page.body.dispatchEvent(later); });
+		assert.equal(later.defaultPrevented, false, "closed, it leaves Esc alone");
 	});
 });

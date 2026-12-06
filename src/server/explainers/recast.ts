@@ -9,6 +9,7 @@
  */
 import type { RecastTargetKind, StoredRecast } from "../../core/explainer/contract.ts";
 import { userFacingTextOf } from "../../core/native-messages.ts";
+import { sideSegmentMap } from "../../core/side-chat.ts";
 import type { PiEngine } from "../../agent/models.ts";
 import { recastExplanation } from "../../agent/subagents/explainer-recast.ts";
 import { sessionSubagentEngine } from "../subagent-engines.ts";
@@ -46,13 +47,17 @@ function extractMessageSourceText(chatId: string, messageId: string, fallbackTex
 		const txt = userFacingTextOf(exact.content).join("\n\n").trim();
 		if (txt) return txt;
 	}
-	// Fallback: locate the assistant message with the nearest preceding id in view grouping
+	// Fallback: the rest of the tutor block that starts at this message. The
+	// transcript splits blocks at side segment boundaries (an answered check
+	// or a real learner input), so this stops at the same place.
 	const idx = chat.messages.findIndex((m) => m.id === messageId);
 	if (idx >= 0) {
+		const segments = sideSegmentMap(chat.messages);
+		const segment = segments.get(messageId) ?? null;
 		const parts: string[] = [];
 		for (let i = idx; i < chat.messages.length; i++) {
 			const msg = chat.messages[i]!;
-			if (msg.role === "user") break;
+			if (msg.role === "user" || (segments.get(msg.id) ?? null) !== segment) break;
 			if (msg.role === "assistant") {
 				const txt = userFacingTextOf(msg.content).join("\n\n").trim();
 				if (txt) parts.push(txt);
