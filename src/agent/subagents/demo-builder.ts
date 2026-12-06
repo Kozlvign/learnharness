@@ -61,6 +61,7 @@ Build quality:
 - The demo must directly serve the brief: every control named in the brief must exist and do the thing.
 - Every control, axis, curve, region, and visual state needs an explicit text label (plus a compact legend when multiple colors or line styles appear), and sliders/inputs need live current-value readouts. Never rely on unlabeled color or motion alone.
 - Include a concise live verbal status readout (1-2 short lines updating with the controls) that states in plain language what the current state shows or what just changed — alongside numeric readouts — so the learner can connect visual changes to conceptual meaning immediately.
+- When the brief specifies a discovery goal or experiment mission, call \`window.lhReportDiscovery?.({ summary: "<short plain-language observation of current parameters/outcome>", state: { ... }, completed: true })\` once the learner reaches the goal (or clicks an optional "Record observation" button) so the tutor receives it quietly.
 - Smooth enough interaction; requestAnimationFrame for animation, not setInterval when it matters.
 - Dark-mode neutral: pick a clean light background for the demo area so it reads on any card.
 

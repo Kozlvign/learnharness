@@ -118,6 +118,8 @@ const nextConfig: NextConfig = {
 			// @streamdown/code nests its own shiki + @shikijs/core; keep them together in standalone.
 			"node_modules/@streamdown/code/node_modules/**/*",
 		],
+		// The voice worker loads Piper's phonemizer, WASM and language data at runtime.
+		"/api/tts/synthesize": ["node_modules/piper-phonemize/**/*"],
 	},
 	// Framework-free core lives in src/ (plain TS, imported by routes and CLI alike).
 	// The pi engine must stay external: its providers are runtime-loaded Node

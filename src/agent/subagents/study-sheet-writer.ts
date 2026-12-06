@@ -38,7 +38,7 @@ export interface StudySheetMaterialChoice {
 	localId: string;
 	chatId: string;
 	materialId: string;
-	kind: "demo" | "figure" | "image" | "diagram";
+	kind: "demo" | "figure" | "image" | "diagram" | "explainer";
 	title?: string;
 	/** What it was made to show (the tutor's brief, or the diagram's text). */
 	about?: string;

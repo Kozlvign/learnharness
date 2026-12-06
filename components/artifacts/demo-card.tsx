@@ -9,6 +9,8 @@ import { downloadFile, slugFilename } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
 // Fork: side panel (docs/side-panel.md).
 import { OpenInSidePanelButton } from "@/components/side-panel-context";
+// Fork: adaptive multimodal explainers — bidirectional demo discovery bridge.
+import { postExplainerEvent } from "@/components/explainers/api";
 import type { ArtifactPartProps, DemoResult } from "@/src/core";
 
 /**
@@ -44,6 +46,7 @@ if(typeof ResizeObserver!=="undefined"){new ResizeObserver(post).observe(documen
 window.addEventListener("resize",post);
 window.addEventListener("load",post);
 window.addEventListener("error",function(e){send({type:"demo-error",message:e.message||String(e)})});
+window.lhReportDiscovery=function(p){if(!p||typeof p!=="object")return;send({type:"demo-discovery",summary:typeof p.summary==="string"?p.summary.slice(0,240):"",completed:Boolean(p.completed)})};
 setTimeout(post,50);
 setTimeout(post,400);
 })();</script>`;
@@ -57,9 +60,10 @@ export function buildDemoSrcDoc(html: string): string {
 export interface DemoBridgeState {
 	height: number | null;
 	error: string | null;
+	discovery: string | null;
 }
 
-export const INITIAL_DEMO_BRIDGE_STATE: DemoBridgeState = { height: null, error: null };
+export const INITIAL_DEMO_BRIDGE_STATE: DemoBridgeState = { height: null, error: null, discovery: null };
 
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 2400;
@@ -76,6 +80,13 @@ export function reduceDemoBridgeState(state: DemoBridgeState, data: unknown): De
 	if (message.type === "demo-error") {
 		const text = typeof message.message === "string" && message.message.trim() ? message.message : "unknown error";
 		return text === state.error ? state : { ...state, error: text };
+	}
+	if (message.type === "demo-discovery") {
+		const summary = typeof (data as { summary?: unknown }).summary === "string"
+			? ((data as { summary: string }).summary).trim().slice(0, 240)
+			: "";
+		if (!summary) return state;
+		return summary === state.discovery ? state : { ...state, discovery: summary };
 	}
 	return state;
 }
@@ -160,16 +171,31 @@ function DemoFrame({
 	};
 	const srcDoc = useMemo(() => buildDemoSrcDoc(html), [html]);
 
+	const lastDiscoveryRef = useRef<string | null>(null);
 	useEffect(() => {
 		const onMessage = (event: MessageEvent) => {
 			// Only messages from THIS demo's iframe (the sandbox gives it an
 			// opaque origin; the window reference still matches).
 			if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
 			setState((prev) => reduceDemoBridgeState(prev, event.data));
+			if (event.data && typeof event.data === "object" && (event.data as { type?: unknown }).type === "demo-discovery") {
+				const summary = typeof (event.data as { summary?: unknown }).summary === "string"
+					? (event.data as { summary: string }).summary.trim().slice(0, 240)
+					: "";
+				if (summary && summary !== lastDiscoveryRef.current && actions?.chatId) {
+					lastDiscoveryRef.current = summary;
+					void postExplainerEvent(actions.chatId, {
+						kind: "demo_discovery",
+						sourceId: messageId ?? title,
+						label: `${title}: ${summary}`,
+						ok: Boolean((event.data as { completed?: unknown }).completed),
+					});
+				}
+			}
 		};
 		window.addEventListener("message", onMessage);
 		return () => window.removeEventListener("message", onMessage);
-	}, []);
+	}, [actions?.chatId, messageId, title]);
 
 	return (
 		<div className="rounded-xl border bg-card p-4 text-card-foreground" data-testid="demo-card">
@@ -211,6 +237,12 @@ function DemoFrame({
 					message={state.error}
 					onSend={actions ? () => actions.sendText(`The demo "${title}" threw an error: ${state.error}`) : undefined}
 				/>
+			)}
+			{state.discovery && (
+				<div data-testid="demo-discovery-badge" className="mt-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-foreground">
+					<span className="font-medium text-emerald-600 dark:text-emerald-400">Observation recorded for tutor: </span>
+					<span>{state.discovery}</span>
+				</div>
 			)}
 			<iframe
 				ref={iframeRef}

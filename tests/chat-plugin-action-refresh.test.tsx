@@ -57,6 +57,7 @@ for (const thinking of [false, true]) for (const overflow of [false, true]) test
         if (url === "/api/chats/one") return Response.json({ id: "one", messages });
         if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
         if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+				if (url === "/api/explainers/one") return Response.json({ state: { recasts: {}, ankiCards: {} } });
         assert.fail(`Unexpected fixture request: ${url}`);
       },
     });

@@ -9,19 +9,23 @@ import { useEffect, useRef, useState } from "react";
 import {
 	bindingForAction,
 	formatBinding,
+	LOCAL_TTS_VOICES,
 	STUCK_NUDGE_MAX_MINUTES,
 	STUCK_NUDGE_MIN_MINUTES,
 	TTS_PITCH_MAX,
 	TTS_PITCH_MIN,
 	TTS_RATE_MAX,
 	TTS_RATE_MIN,
+	type DeliveryMode,
 	type ReadAloudPrefs,
 	type ReadingPrefs,
 	type ReadingPrefsPatch,
 	type SpeechLocale,
 	type TeachingPace,
+	type TtsStatusSnapshot,
 } from "@/src/core";
 import { SettingsGroup, SettingsRow, SettingsSegmentedControl, ThinSelect, Toggle } from "@/components/settings/controls";
+import { deleteTtsVoice, fetchTtsStatus, startTtsDownload, updateTtsSettings } from "@/components/explainers/api";
 import { useSpeechLocale } from "./message-read-aloud";
 import { pickVoice, stopReadAloud, testVoice, useReadAloudAvailable, useSpeakingId, useVoices, voicesForLocale, type VoiceLike } from "./read-aloud";
 import { useReadingPrefs } from "./reading-prefs";
@@ -29,6 +33,15 @@ import { useReadingPrefs } from "./reading-prefs";
 const PACE_OPTIONS: readonly { value: TeachingPace; label: string }[] = [
 	{ value: "concise", label: "Concise" },
 	{ value: "question-first", label: "Question first" },
+];
+
+const DELIVERY_MODE_OPTIONS: readonly { value: DeliveryMode; label: string }[] = [
+	{ value: "auto", label: "Auto (match concept)" },
+	{ value: "concise-text", label: "Direct reading" },
+	{ value: "visual", label: "Visual / Slides" },
+	{ value: "hands-on", label: "Hands-on (Play first)" },
+	{ value: "chalkboard", label: "Chalkboard Audio" },
+	{ value: "micro-chat", label: "Micro-chat (light)" },
 ];
 
 /** A range that saves once, on release (or a keyboard step), not per tick. */
@@ -84,9 +97,27 @@ export interface ReadingSettingsViewProps {
 	locale: SpeechLocale;
 	testing: boolean;
 	onTestVoice: (tts: ReadAloudPrefs) => void;
+	/** Optional local neural TTS status snapshot (Phase 3). */
+	localTts?: TtsStatusSnapshot | null;
+	onLocalTtsEngine?: (engine: "local-neural" | "system") => void;
+	onDownloadVoice?: (voiceId: string) => void;
+	onRemoveVoice?: (voiceId: string, cancelOnly?: boolean) => void;
 }
 
-export function ReadingSettingsView({ prefs, error, onPatch, speechAvailable, voices, locale, testing, onTestVoice }: ReadingSettingsViewProps) {
+export function ReadingSettingsView({
+	prefs,
+	error,
+	onPatch,
+	speechAvailable,
+	voices,
+	locale,
+	testing,
+	onTestVoice,
+	localTts,
+	onLocalTtsEngine,
+	onDownloadVoice,
+	onRemoveVoice,
+}: ReadingSettingsViewProps) {
 	const languageVoices = voicesForLocale(voices, locale);
 	const otherVoices = voices.filter((voice) => !languageVoices.includes(voice));
 	const automatic = pickVoice(voices, locale, "");
@@ -100,6 +131,21 @@ export function ReadingSettingsView({ prefs, error, onPatch, speechAvailable, vo
 			)}
 
 			<SettingsGroup label="Teaching pace">
+				<SettingsRow
+					label="Default explanation mode"
+					hint="Controls how new lessons present explanations by default. Every session can switch on the fly from its top bar."
+				>
+					<ThinSelect
+						value={prefs.defaultDeliveryMode}
+						ariaLabel="Default explanation mode"
+						testid="reading-delivery-mode"
+						onChange={(value) => onPatch({ defaultDeliveryMode: value as DeliveryMode })}
+					>
+						{DELIVERY_MODE_OPTIONS.map((opt) => (
+							<option key={opt.value} value={opt.value}>{opt.label}</option>
+						))}
+					</ThinSelect>
+				</SettingsRow>
 				<SettingsRow
 					label="Default pace"
 					hint="Concise: the core first, examples step by step, details on demand. Question first: the tutor asks before explaining. Each session can switch in its top bar."
@@ -165,6 +211,74 @@ export function ReadingSettingsView({ prefs, error, onPatch, speechAvailable, vo
 			</SettingsGroup>
 
 			<SettingsGroup label="Read aloud">
+				{localTts && onLocalTtsEngine && (
+					<>
+						<SettingsRow
+							label="Voice engine"
+							hint="Offline neural Piper voices run locally on CPU with no API key (used by Chalkboard Audio and Listen), falling back to system voices when missing."
+						>
+							<SettingsSegmentedControl
+								label="Voice engine"
+								options={[
+									{ value: "local-neural" as const, label: "Local neural" },
+									{ value: "system" as const, label: "System" },
+								]}
+								value={localTts.settings.engine}
+								testidPrefix="tts-engine"
+								onChange={onLocalTtsEngine}
+							/>
+						</SettingsRow>
+						{localTts.settings.engine === "local-neural" && LOCAL_TTS_VOICES.map((voice) => {
+							const st = localTts.models[voice.id] ?? { state: "missing" as const };
+							const pct = st.state === "downloading" && st.total > 0 ? Math.min(100, Math.floor((st.received / st.total) * 100)) : 0;
+							return (
+								<SettingsRow
+									key={voice.id}
+									label={voice.label}
+									hint={st.state === "error" ? st.error : `${voice.attribution} · ~${voice.approxMb} MB`}
+								>
+									<div className="flex items-center gap-2">
+										{st.state === "missing" || st.state === "error" ? (
+											<button
+												type="button"
+												data-testid={`tts-download-${voice.id}`}
+												onClick={() => onDownloadVoice?.(voice.id)}
+												className="flex h-7 cursor-pointer items-center rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground hover:border-muted-foreground/50"
+											>
+												Download (~{voice.approxMb} MB)
+											</button>
+										) : st.state === "downloading" || st.state === "extracting" ? (
+											<>
+												<span className="text-xs tabular-nums text-muted-foreground">
+													{st.state === "extracting" ? "Extracting…" : `${pct}%`}
+												</span>
+												<button
+													type="button"
+													onClick={() => onRemoveVoice?.(voice.id, true)}
+													className="flex h-7 cursor-pointer items-center rounded-sm border border-border px-2 font-ui text-xs text-muted-foreground hover:text-foreground"
+												>
+													Cancel
+												</button>
+											</>
+										) : (
+											<>
+												<span className="text-xs text-emerald-600 dark:text-emerald-400">Ready</span>
+												<button
+													type="button"
+													data-testid={`tts-remove-${voice.id}`}
+													onClick={() => onRemoveVoice?.(voice.id, false)}
+													className="flex h-7 cursor-pointer items-center rounded-sm border border-border px-2 font-ui text-xs text-muted-foreground hover:text-foreground"
+												>
+													Remove
+												</button>
+											</>
+										)}
+									</div>
+								</SettingsRow>
+							);
+						})}
+					</>
+				)}
 				{!speechAvailable ? (
 					<p className="text-xs text-muted-foreground">This browser has no speech voices.</p>
 				) : (
@@ -236,6 +350,29 @@ export function ReadingSettings() {
 	const voices = useVoices();
 	const locale = useSpeechLocale();
 	const testing = useSpeakingId() === "lh:test-voice";
+	const [localTts, setLocalTts] = useState<TtsStatusSnapshot | null>(null);
+
+	useEffect(() => {
+		let cancelled = false;
+		const load = () => {
+			void fetchTtsStatus().then((snap) => {
+				if (!cancelled && snap) setLocalTts(snap);
+			});
+		};
+		load();
+		const id = window.setInterval(() => {
+			setLocalTts((current) => {
+				const busy = current && Object.values(current.models).some((m) => m.state === "downloading" || m.state === "extracting");
+				if (busy) load();
+				return current;
+			});
+		}, 1000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(id);
+		};
+	}, []);
+
 	return (
 		<ReadingSettingsView
 			prefs={prefs}
@@ -246,6 +383,10 @@ export function ReadingSettings() {
 			locale={locale}
 			testing={testing}
 			onTestVoice={(tts) => (testing ? stopReadAloud() : testVoice(tts, locale))}
+			localTts={localTts}
+			onLocalTtsEngine={(engine) => void updateTtsSettings({ engine }).then(setLocalTts).catch(() => {})}
+			onDownloadVoice={(voiceId) => void startTtsDownload(voiceId).then(setLocalTts).catch(() => {})}
+			onRemoveVoice={(voiceId, cancelOnly) => void deleteTtsVoice(voiceId, cancelOnly).then(setLocalTts).catch(() => {})}
 		/>
 	);
 }

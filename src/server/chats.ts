@@ -14,6 +14,8 @@ import { pruneStudySheets } from "./study-sheets/store.ts";
 // Fork: living glossary (docs/glossary.md).
 import { detachGlossaryChat } from "./glossary/store.ts";
 import { cancelGlossaryWork } from "./glossary/queue.ts";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { deleteSessionExplainers } from "./explainers/store.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -189,6 +191,8 @@ function finishChatRecordDeletion(chatId: string): number {
 		// as global versions; its queued glossary work stops.
 		cancelGlossaryWork(chatId);
 		detachGlossaryChat(chatId, title);
+		// Fork: adaptive multimodal explainers — clean up recasts and engagement events.
+		deleteSessionExplainers(chatId);
 	}
 	return jobsRemoved;
 }

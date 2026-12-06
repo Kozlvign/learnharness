@@ -152,6 +152,9 @@ export * from "./session-materials.ts";
 // Fork: reading flow (docs/reading-flow.md).
 export * from "./reading-prefs.ts";
 export * from "./tts-text.ts";
+// Fork: adaptive multimodal explainers & local neural TTS (docs/multimodal-explainers.md).
+export * from "./explainer/index.ts";
+export * from "./tts-local.ts";
 // Fork: living glossary (docs/glossary.md).
 export * from "./glossary/contract.ts";
 export * from "./glossary/normalize.ts";

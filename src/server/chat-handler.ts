@@ -84,6 +84,9 @@ import { courseTutorTools } from "./courses.ts";
 import { atlasContextNote } from "../core/atlas-context.ts";
 // Fork: living glossary (docs/glossary.md).
 import { glossaryLookupUpdates, glossaryTutorTools } from "./glossary/tutor.ts";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { explainerSignalUpdates } from "./explainers/tutor.ts";
+import { EXPLAINER_SIGNAL_CUSTOM_TYPE } from "../core/explainer/signals.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -729,7 +732,12 @@ export async function handleChatInput(
 			const glossaryHistory = [...current.messages, ...live.filter((message) => message.role === "custom" && message.customType === "glossary-lookup" && !saved.has(message.id))];
 			const lookups = glossaryLookupUpdates(chatId, glossaryHistory);
 			for (const update of lookups) tentativeGlossaryIds.add(update.id);
-			return asAgentMessages([...updates, ...lookups]);
+			// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md) —
+			// quiet engagement/recast/demo-discovery signal, same cache-safe seam.
+			const explainerHistory = [...current.messages, ...live.filter((message) => message.role === "custom" && message.customType === EXPLAINER_SIGNAL_CUSTOM_TYPE && !saved.has(message.id))];
+			const explainerSignals = explainerSignalUpdates(chatId, explainerHistory);
+			for (const update of explainerSignals) tentativeGlossaryIds.add(update.id);
+			return asAgentMessages([...updates, ...lookups, ...explainerSignals]);
 		},
 		onUsage: collectUsage,
 		toolToggles: effective.agent.tools,
