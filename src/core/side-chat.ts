@@ -97,6 +97,13 @@ function scanSideSegments(messages: readonly LhMessage[]) {
 	}
 	return { byMessage, current: segment };
 }
+/** Every native message's segment (the id of the segment's first assistant
+ * message; null between a real learner input and the next tutor step). The
+ * transcript splits a grouped assistant view message at these boundaries, so
+ * a tutor block's Listen and recast cover only that block. */
+export function sideSegmentMap(messages: readonly LhMessage[]): ReadonlyMap<string, string | null> {
+	return scanSideSegments(messages).byMessage;
+}
 export function sideSegmentId(messages: readonly LhMessage[], sourceMessageId?: string): string | null {
 	const segments = scanSideSegments(messages);
 	return sourceMessageId ? segments.byMessage.get(sourceMessageId) ?? null : segments.current;

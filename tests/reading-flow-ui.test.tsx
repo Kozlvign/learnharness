@@ -10,18 +10,19 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup as renderMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { MessageResponse } from "../components/ai-elements/message.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
 import { ReadingThinkingField } from "../components/reading-thinking.tsx";
-import { BUILTIN_THEMES, DEFAULT_THEME, sanitizeReadingPrefs, type ReadingPrefs } from "../src/core/index.ts";
+import { BUILTIN_THEMES, DEFAULT_THEME, projectView, sanitizeReadingPrefs, sideEntryPoints, sideSegmentMap, type LhMessage, type ReadingPrefs } from "../src/core/index.ts";
 import { composeFocusedReadingPreset, FocusedReadingButton, isFocusedReadingApplied } from "../components/reading/focused-reading.tsx";
 import { ReadingSettingsView } from "../components/reading/reading-settings.tsx";
 import { isReadingAloud, pickVoice, readAloud, stopReadAloud, voicesForLocale, type VoiceLike } from "../components/reading/read-aloud.ts";
 import { resetReadingPrefsForTests } from "../components/reading/reading-prefs.tsx";
 import { FocusModeButton, TeachingPaceChip } from "../components/reading/session-reading-controls.tsx";
 import { FocusModeController, focusBlocksOf, resetFocusModeForTests, stepFocus } from "../components/reading/focus-mode.tsx";
-import { messageSpeechMarkdown } from "../components/reading/session-reading.tsx";
+import { messageSpeechMarkdown, splitAssistantMessageSegments } from "../components/reading/session-reading.tsx";
 
 const render = (node: React.ReactNode) => renderMarkup(<InteractionLayersProvider>{node}</InteractionLayersProvider>);
 const markdown = (md: string) => render(<MessageResponse mode="static">{md}</MessageResponse>);
@@ -359,5 +360,59 @@ describe("mounted", () => {
 describe("read-aloud source", () => {
 	it("is the message's text parts, in order", () => {
 		assert.equal(messageSpeechMarkdown([{ type: "text", text: "One." }, { type: "reasoning", text: "hidden" }, { type: "tool-quiz" }, { type: "text", text: "Two." }]), "One.\n\nTwo.");
+	});
+});
+
+describe("tutor blocks inside one grouped tutor message", () => {
+	const teacher = (id: string, text: string): LhMessage => ({ ...fauxAssistantMessage(text), id });
+	const toolStep = (id: string, name: string, callId: string, args: Record<string, string>): LhMessage =>
+		({ ...fauxAssistantMessage([fauxToolCall(name, args, { id: callId })], { stopReason: "toolUse" }), id });
+	const result = (id: string, toolName: string, toolCallId: string): LhMessage =>
+		({ id, role: "toolResult", toolName, toolCallId, content: [{ type: "text", text: "Done" }], isError: false, timestamp: 1 });
+	// Teach → answered check → teach → answered check → teach, all in one view
+	// group (answer results do not break it). The tutor's own read step stays
+	// inside its block.
+	const messages: LhMessage[] = [
+		{ id: "start", role: "user", content: "Teach me", timestamp: 1 },
+		toolStep("work", "read", "read", { path: "notes.md" }), result("read-result", "read", "read"),
+		teacher("lesson", "First explanation."), toolStep("question", "quiz", "check", { question: "First check" }), result("answer", "quiz", "check"),
+		teacher("next", "Second explanation."), teacher("more", "Second, continued."), toolStep("probe", "quiz", "check-2", { question: "Second check" }), result("answer-2", "quiz", "check-2"),
+		teacher("last", "Third explanation."),
+	];
+	const view = projectView(messages);
+	const group = view.find((message) => message.role === "assistant")!;
+	const segmentOf = sideSegmentMap(messages);
+	const textOf = (segment: { start: number; end: number }) => messageSpeechMarkdown(group.parts.slice(segment.start, segment.end));
+
+	it("splits at answered checks; the tutor's own steps stay in their block", () => {
+		assert.equal(view.filter((message) => message.role === "assistant").length, 1, "one grouped view message");
+		const segments = splitAssistantMessageSegments(group.id, group.parts, segmentOf);
+		assert.deepEqual(segments.map((segment) => segment.id), ["work", "next", "last"]);
+		assert.deepEqual(segments.map(textOf), ["First explanation.", "Second explanation.\n\nSecond, continued.", "Third explanation."]);
+		assert.equal(segments[0]!.start, 0);
+		assert.equal(segments.at(-1)!.end, group.parts.length);
+		for (const [i, segment] of segments.entries()) {
+			assert.equal(segment.renderFrom, segment.start);
+			if (i > 0) {
+				assert.equal(segment.start, segments[i - 1]!.end, "blocks tile the message");
+				assert.equal(group.parts[segment.start]!.type, "step-start", "a block opens at a step");
+			}
+		}
+		// The side question entries sit at the same boundaries: one per block.
+		assert.deepEqual([...sideEntryPoints(messages, view).get(group.id)!.keys()], segments.map((segment) => segment.end));
+	});
+
+	it("keeps ids stable under the transcript window and drops blocks it hides", () => {
+		const all = splitAssistantMessageSegments(group.id, group.parts, segmentOf);
+		const second = all[1]!;
+		assert.deepEqual(splitAssistantMessageSegments(group.id, group.parts, segmentOf, second.start).map((segment) => [segment.id, segment.renderFrom]),
+			[["next", second.start], ["last", all[2]!.start]]);
+		const mid = splitAssistantMessageSegments(group.id, group.parts, segmentOf, second.start + 1);
+		assert.deepEqual(mid.map((segment) => [segment.id, segment.start, segment.renderFrom]), [["next", second.start, second.start + 1], ["last", all[2]!.start, all[2]!.start]]);
+		assert.deepEqual(splitAssistantMessageSegments(group.id, group.parts, segmentOf, group.parts.length), []);
+	});
+
+	it("without known segments the message stays one block", () => {
+		assert.deepEqual(splitAssistantMessageSegments(group.id, group.parts, new Map()), [{ id: group.id, start: 0, end: group.parts.length, renderFrom: 0 }]);
 	});
 });

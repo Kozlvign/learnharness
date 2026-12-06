@@ -10,7 +10,7 @@
  *  - Pedagogical actions ("Let me play / Demo", "Skip to check") interact
  *    directly with the session / waiting check.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
 	FlaskConicalIcon,
 	LayersIcon,
@@ -122,6 +122,31 @@ export function MessageRecastActions({
 	const session = useExplainerSession();
 	const [open, setOpen] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const containerRef = useRef<HTMLDivElement | null>(null);
+
+	// While open, a press anywhere outside the strip (trigger + menu) or Esc
+	// closes the menu. Capture phase: it closes even when the press lands on
+	// something that stops propagation. Esc is claimed (preventDefault) so the
+	// window-level fallback (stop dictation / reading, abort the turn) skips it.
+	useEffect(() => {
+		if (!open) return;
+		const onPointerDown = (event: Event) => {
+			if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			setOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown, true);
+		document.addEventListener("mousedown", onPointerDown, true);
+		document.addEventListener("keydown", onKeyDown, true);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown, true);
+			document.removeEventListener("mousedown", onPointerDown, true);
+			document.removeEventListener("keydown", onKeyDown, true);
+		};
+	}, [open]);
 
 	if (!session || hidden || !sourceText.trim()) return null;
 
@@ -138,11 +163,13 @@ export function MessageRecastActions({
 	};
 
 	return (
-		<div className="relative flex items-center gap-1">
+		<div ref={containerRef} className="relative flex items-center gap-1">
 			<button
 				type="button"
 				data-testid="message-recast-trigger"
 				disabled={Boolean(busyKind)}
+				aria-haspopup="menu"
+				aria-expanded={open}
 				onClick={() => setOpen((v) => !v)}
 				className={cn(
 					"lh-no-drag flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 font-ui text-xs text-muted-foreground transition-[opacity,color] hover:bg-accent hover:text-foreground focus-visible:opacity-100",
@@ -158,6 +185,7 @@ export function MessageRecastActions({
 			{open && (
 				<div
 					data-testid="message-recast-menu"
+					role="menu"
 					className="absolute bottom-full left-0 z-30 mb-1.5 w-56 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
 				>
 					<div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -167,6 +195,7 @@ export function MessageRecastActions({
 						<button
 							key={opt.kind}
 							type="button"
+							role="menuitem"
 							data-testid={`recast-option-${opt.kind}`}
 							onClick={() => void trigger(opt.kind)}
 							className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
@@ -182,6 +211,7 @@ export function MessageRecastActions({
 							{onRequestDemo && (
 								<button
 									type="button"
+									role="menuitem"
 									data-testid="recast-action-demo"
 									onClick={() => { setOpen(false); onRequestDemo(); }}
 									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
@@ -193,6 +223,7 @@ export function MessageRecastActions({
 							{onSkipToCheck && (
 								<button
 									type="button"
+									role="menuitem"
 									data-testid="recast-action-check"
 									onClick={() => { setOpen(false); onSkipToCheck(); }}
 									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
