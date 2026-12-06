@@ -56,19 +56,50 @@ function createChat(title: string, kind?: "practice", opts: { titleSource?: Titl
 	return { ...record, version: CURRENT_CHAT_VERSION }; // the in-memory twin of what landed on disk
 }
 
+interface CachedChat {
+	mtimeNs: bigint;
+	size: bigint;
+	record: ChatRecord;
+}
+
+const MAX_CHAT_CACHE = 32;
+const chatCache = new Map<string, CachedChat>();
+
 /** THE WRITE CHOKE POINT (schema-versioning wave, owner 2026-10-10): every
  *  record persist goes through here and carries the CURRENT version stamp —
  *  lazy migration means existing files only get stamped on their next write.
  *  A future-version guard lives on the read side (getChat). */
 function writeChat(record: ChatRecord): void {
-	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	const file = chatFile(record.id);
+	const stamped: ChatRecord = { ...record, version: CURRENT_CHAT_VERSION };
+	writeFileAtomicSync(file, JSON.stringify(stamped, null, "\t"), { allowInPlaceFallback: true });
+	// Cache the decoded file on the next read so its shape matches the stored JSON.
+	chatCache.delete(file);
 }
 
 function getChat(id: string): ChatRecord | null {
+	let file: string;
+	try {
+		file = chatFile(id);
+	} catch {
+		return null;
+	}
+	let st: fs.BigIntStats;
+	try {
+		st = fs.statSync(/* turbopackIgnore: true */ file, { bigint: true });
+	} catch {
+		chatCache.delete(file);
+		return null;
+	}
+	const cached = chatCache.get(file);
+	if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+		return { ...cached.record };
+	}
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ chatFile(id), "utf-8"));
+		parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, "utf-8"));
 	} catch {
+		chatCache.delete(file);
 		return null;
 	}
 	// Honest refusal (owner ruling 2026-10-10): a record stamped NEWER than
@@ -76,12 +107,23 @@ function getChat(id: string): ChatRecord | null {
 	// the next read-modify-write must not rewrite what it doesn't understand.
 	const v = (parsed as { version?: unknown }).version;
 	if (typeof v === "number" && v > CURRENT_CHAT_VERSION) {
+		chatCache.delete(file);
 		console.error(`[chat ${id}] record stamped with schema version ${v} > ${CURRENT_CHAT_VERSION} — this app build is older; refusing to read it`);
 		return null;
 	}
+	const record = parsed as ChatRecord;
 	// Fork: the Claude connection's models move to its own id (docs/claude.md).
-	if (migrateClaudeChat(parsed as ChatRecord)) writeChat(parsed as ChatRecord);
-	return parsed as ChatRecord;
+	if (migrateClaudeChat(record)) {
+		writeChat(record);
+		return record;
+	}
+	chatCache.delete(file);
+	chatCache.set(file, { mtimeNs: st.mtimeNs, size: st.size, record });
+	if (chatCache.size > MAX_CHAT_CACHE) {
+		const oldest = chatCache.keys().next().value;
+		if (oldest !== undefined) chatCache.delete(oldest);
+	}
+	return { ...record };
 }
 
 function listChats(): ChatSummary[] {
@@ -222,8 +264,10 @@ function renameChat(id: string, title: string, titleSource: TitleSource = "user"
  *  choreography (core/graph-deletion.ts), not the store's. */
 function deleteChat(id: string): boolean {
 	try {
-		fs.unlinkSync(chatFile(id));
-		removeLeftoverTemps(chatFile(id));
+		const file = chatFile(id);
+		fs.unlinkSync(file);
+		chatCache.delete(file);
+		removeLeftoverTemps(file);
 		emit("chats-changed", {}); // only a real removal — the present-entry law
 		return true;
 	} catch {

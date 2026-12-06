@@ -221,7 +221,19 @@ export function createAnkiHttp(overrides: Partial<AnkiHttpDeps> = {}): AnkiHttp 
 	async function ankiResponse(request: Request): Promise<Response> {
 		if (!sameOrigin(request)) return forbidden();
 		try {
-			if (request.method === "GET") return json(await status(true));
+			if (request.method === "GET") {
+				const params = new URL(request.url).searchParams;
+				if (params.get("ledgerOnly") === "1") {
+					const chatId = params.get("chatId");
+					const allCards = readAnkiLedger().cards;
+					const cards = chatId ? allCards.filter((card) => card.chatId === chatId) : allCards;
+					return json({
+						cards: [...cards].sort(newestFirst),
+						pending: cards.filter((card) => card.status === "waiting" || card.status === "queued").length,
+					});
+				}
+				return json(await status(true));
+			}
 			if (request.method !== "PUT") return error("Unsupported method.", 405);
 			const body = await readJson(request, MAX_SETTINGS_JSON);
 			if (body instanceof Response) return body;

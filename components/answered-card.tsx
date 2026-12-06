@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ConfidenceRail } from "@/components/confidence-rail";
 import { GlyphMark } from "@/components/ui/glyph-mark";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -43,9 +43,9 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
  * Fork: Anki cards (docs/anki.md). `footer` closes the card: a probe
  * question's Anki card (components/anki/anki-question-card.tsx).
  */
-export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }: { answer: QuestionAnswerData; input?: unknown; toolCallId?: string; footer?: ReactNode }) {
-	const answer = answerForPresentation(savedAnswer, input);
-	const optionLetters = answeredOptionLetters(savedAnswer, input);
+export const AnsweredCard = memo(function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }: { answer: QuestionAnswerData; input?: unknown; toolCallId?: string; footer?: ReactNode }) {
+	const answer = useMemo(() => answerForPresentation(savedAnswer, input), [savedAnswer, input]);
+	const optionLetters = useMemo(() => answeredOptionLetters(savedAnswer, input), [savedAnswer, input]);
 	const [whyOpen, setWhyOpen] = useState(false); // the tucked explanation (predictions, owner 2026-10-03)
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
@@ -94,7 +94,9 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }:
 	const request: QuestionLayoutRequest | null = adaptable && near && cardInner > 0
 		? { available: cardInner, base: geometry.base, floor: geometry.floor, key: fontKey }
 		: null;
-	const multiSelect = (answer.kind === "quiz" ? parseQuizInput(input)?.multiSelect : parseAskInput(input)?.multiSelect) ?? false;
+	const parsedQuiz = useMemo(() => (answer.kind === "quiz" ? parseQuizInput(input) : undefined), [answer.kind, input]);
+	const askInput = useMemo(() => (answer.kind === "ask" ? parseAskInput(input) : undefined), [answer.kind, input]);
+	const multiSelect = (parsedQuiz?.multiSelect ?? askInput?.multiSelect) ?? false;
 	const label = questionCardLabel(answer.tool, answer.kind, answer.questionType);
 	const layout = useQuestionLayout({
 		cacheId: `answered|${toolCallId ?? ""}`,
@@ -125,6 +127,9 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }:
 	const columnStyle: CSSProperties | undefined = columns
 		? { gridTemplateColumns: `minmax(0, 1fr) calc(${columns.answer}px - ${ANSWER_COLUMN_INSET_CSS})`, columnGap: COLUMN_GAP_CSS }
 		: undefined;
+	const isQuiz = answer.kind === "quiz";
+	const descByIndex = useMemo(() => new Map((askInput?.options ?? []).map((o, i) => [i + 1, o.description])), [askInput]);
+	const optionWhys = useMemo(() => (isQuiz ? (answer.options ?? []).filter((o) => o.explanation?.trim()) : []), [isQuiz, answer.options]);
 
 	if (answer.dismissed) {
 		return (
@@ -134,7 +139,6 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }:
 		);
 	}
 
-	const isQuiz = answer.kind === "quiz";
 	const isExplain = answer.kind === "explain";
 	const selectedIdx = new Set(answer.answers.map((a) => a.index));
 	const correctIdx = new Set(answer.correctIndices ?? []);
@@ -144,12 +148,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }:
 	// arguments, so every existing transcript shows them too. The lean
 	// snapshot (what the model sees, compactAnswerForModel) is untouched;
 	// any parse failure or absent input renders exactly the older card.
-	const askInput = answer.kind === "ask" ? parseAskInput(input) : undefined;
-	const parsedDetails = askInput?.details ?? (answer.kind === "quiz" ? parseQuizInput(input)?.details : undefined);
-	const descByIndex = new Map((askInput?.options ?? []).map((o, i) => [i + 1, o.description]));
-	// Each option's own "why" (owner, 2026-11-27), in display order. Older
-	// records carry none: the Why panel then renders exactly as before.
-	const optionWhys = isQuiz ? (answer.options ?? []).filter((o) => o.explanation?.trim()) : [];
+	const parsedDetails = askInput?.details ?? parsedQuiz?.details;
 
 	return (
 		<>
@@ -403,4 +402,4 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }:
 		</div>
 		</>
 	);
-}
+});

@@ -46,7 +46,7 @@ export interface SessionCoverage {
  *  nothing rather than a fake zero; the honest-render doctrine). */
 async function fetchCoverage(chatId: string): Promise<SessionCoverage | null> {
 	try {
-		const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`);
+		const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}?view=coverage`);
 		if (!res.ok) return null;
 		const body = (await res.json()) as { coverage?: SessionCoverage | null };
 		return body.coverage ?? null;
@@ -241,11 +241,23 @@ export function ringFill(uncoveredTokens: number, chunkTokens: number): number {
  * (resets as the fold drains coverage) + the settings signal (the
  * threshold/kill-switch re-read live).
  */
-export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refreshKey?: number }) {
-	const [graph, setGraph] = useState<GraphRead | null>(null);
-	const [coverage, setCoverage] = useState<SessionCoverage | null>(null);
+export function CoverageRing({
+	chatId,
+	refreshKey = 0,
+	initialCoverage,
+	initialGraph,
+}: {
+	chatId: string;
+	refreshKey?: number;
+	initialCoverage?: SessionCoverage | null;
+	initialGraph?: GraphRead | null;
+}) {
+	const [graph, setGraph] = useState<GraphRead | null>(initialGraph ?? null);
+	const [coverage, setCoverage] = useState<SessionCoverage | null>(initialCoverage ?? null);
 	const [open, setOpen] = useState(false);
 	const [nonce, setNonce] = useState(0);
+	const seededGraphRef = useRef(initialGraph !== undefined);
+	const seededCoverageRef = useRef(initialCoverage !== undefined);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const popupLayer = usePopoverDismiss(rootRef, open && graph !== null && graph.enabled && coverage !== null, () => setOpen(false), { layerRootRef: panelRef });
@@ -263,6 +275,10 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 	});
 
 	useEffect(() => {
+		if (seededGraphRef.current) {
+			seededGraphRef.current = false;
+			return;
+		}
 		let alive = true;
 		void fetchGraphRead().then((g) => alive && setGraph(g));
 		return () => {
@@ -271,6 +287,10 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 	}, [nonce]);
 
 	useEffect(() => {
+		if (seededCoverageRef.current) {
+			seededCoverageRef.current = false;
+			return;
+		}
 		let alive = true;
 		void fetchCoverage(chatId).then((c) => alive && setCoverage(c));
 		return () => {

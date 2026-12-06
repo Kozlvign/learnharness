@@ -298,6 +298,11 @@ const http = createGlossaryHttp();
 export const glossaryViewResponse = http.viewResponse;
 export const glossaryCreateResponse = http.createResponse;
 export const glossaryEntryResponse = http.entryResponse;
+
+/** Server-side read of one session's resolved glossary view (used by RSC seed). */
+export function readGlossaryViewForChat(chatId: string): GlossaryView {
+	return glossaryView(chatId, DEFAULT_DEPS);
+}
 export const glossaryMuteResponse = http.muteResponse;
 export const glossaryAnkiResponse = http.ankiResponse;
 export const glossaryDefineResponse = http.defineResponse;
