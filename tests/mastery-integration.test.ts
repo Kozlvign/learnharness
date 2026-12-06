@@ -20,6 +20,7 @@ import {
 	type MasteryEntityView,
 	type MasteryOverview,
 } from "../src/core/index.ts";
+import { DEFAULT_FSRS_CALIBRATION } from "../src/core/mastery/fsrs.ts";
 import { teachMasteryEvents } from "../src/core/mastery/backfill.ts";
 import { checkVerdictTool } from "../src/agent/tools/check-verdict.ts";
 
@@ -260,6 +261,7 @@ describe("masteryContextNote (<learner_mastery>)", () => {
 			lastEventAt: null,
 			lastGradedAt: null,
 			freshness: null,
+			fluency: null,
 			openGaps: [],
 			counts: {
 				events: 0,
@@ -300,6 +302,7 @@ describe("masteryContextNote (<learner_mastery>)", () => {
 			freshness: { fresh: 0, aging: 0, due: 0 },
 			entities: [makeEntity({ key: "plan:c1:n1", chatId: "c1", nodeId: "n1", title: "Basics" })],
 			rootCauses: [],
+			calibration: DEFAULT_FSRS_CALIBRATION,
 		};
 		assert.equal(masteryContextNote(overview, { mode: "teach", chatId: "c1" }), undefined);
 	});
@@ -315,6 +318,7 @@ describe("masteryContextNote (<learner_mastery>)", () => {
 				topic: { not_started: 0, attempted: 0, familiar: 0, proficient: 0, mastered: 0 },
 			},
 			freshness: { fresh: 1, aging: 0, due: 1 },
+			calibration: DEFAULT_FSRS_CALIBRATION,
 			entities: [
 				makeEntity({
 					key: "plan:c1:n1",
@@ -323,7 +327,7 @@ describe("masteryContextNote (<learner_mastery>)", () => {
 					title: "One-sided limits",
 					stage: "mastered",
 					peakStage: "mastered",
-					freshness: { state: "due", elapsedDays: 19, halfLifeDays: 14, dueAt: "2026-11-20T00:00:00.000Z" },
+					freshness: { state: "due", retrievability: 0.72, stabilityDays: 5, difficulty: 5, elapsedDays: 19, halfLifeDays: 14, dueAt: "2026-11-20T00:00:00.000Z", calibrated: false },
 				}),
 				makeEntity({
 					key: "plan:c1:n2",

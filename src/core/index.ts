@@ -160,6 +160,8 @@ export * from "./glossary/resolve.ts";
 // Fork: mastery ledger (docs/questions-and-mastery.md). The session folds
 // (mastery/backfill.ts) stay server-side.
 export * from "./mastery/contract.ts";
+export * from "./mastery/fsrs.ts";
+export * from "./mastery/fluency.ts";
 export * from "./mastery/freshness.ts";
 export * from "./mastery/engine.ts";
 export * from "./mastery/dag.ts";

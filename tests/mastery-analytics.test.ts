@@ -141,7 +141,7 @@ describe("mastery analytics: calibration, misses, retention", () => {
 	});
 
 	it("rates spaced retests by how long it had been", () => {
-		const retest = (elapsedDays: number, held: boolean, at = ago(1)): MasteryRetest => ({ at, entityKey: "a", eventId: "e", stageBefore: "proficient", elapsedDays, held });
+		const retest = (elapsedDays: number, held: boolean, at = ago(1)): MasteryRetest => ({ at, entityKey: "a", eventId: "e", stageBefore: "proficient", elapsedDays, held, stabilityBefore: 7, difficultyBefore: 5 });
 		const report = retentionOf([retest(2, true), retest(5, false), retest(6, true), retest(45, true), retest(10, false, ago(400))], { from: ago(365) });
 		assert.equal(report.retests, 4);
 		assert.equal(report.rate, 0.75);

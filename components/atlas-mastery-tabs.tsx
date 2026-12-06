@@ -7,11 +7,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { AwardIcon, ExternalLinkIcon, FileUpIcon, ListChecksIcon, Loader2Icon, SparklesIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
+import { AwardIcon, ExternalLinkIcon, FileUpIcon, ListChecksIcon, Loader2Icon, SparklesIcon, TimerIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
 import { computeNextGate, emptyMasteryState, planEntityKey, type AtlasPageRange, type AtlasPlan, type AtlasPlanPacing, type MasteryEntityView, type MasteryStage, type QuestionNotebook, type QuestionTopic } from "@/src/core";
 import { MasteryStageGlyph } from "@/components/mastery/mastery-strip";
-import { FRESHNESS_LABEL, STAGE_LABEL } from "@/components/mastery/helpers";
-import { fetchQuestionBank, queryQuestionsApi, startExecutionDrillApi, type QuestionListItem } from "@/components/questions/api";
+import { FRESHNESS_LABEL, STAGE_LABEL, formatFluencyRatio, formatRetrievability } from "@/components/mastery/helpers";
+import { fetchQuestionBank, queryQuestionsApi, startExecutionDrillApi, startFluencyDrillApi, type QuestionListItem } from "@/components/questions/api";
 import { QuestionExtractDialog } from "@/components/questions/question-extract-dialog";
 import { DIFFICULTY_LABEL, KIND_LABEL as QUESTION_KIND_LABEL } from "@/components/questions/labels";
 import { QuestionSnippet } from "@/components/question-preview";
@@ -52,6 +52,7 @@ export function planMasteryEntitiesOf(
 			lastEventAt: null,
 			lastGradedAt: null,
 			freshness: null,
+			fluency: null,
 			openGaps: [],
 			counts: {
 				events: 0,
@@ -99,6 +100,25 @@ export function MicroPlanMasteryPanel({
 		}
 		return STAGE_GROUPS.map((stage) => ({ stage, items: buckets.get(stage) ?? [] })).filter((g) => g.items.length > 0);
 	}, [entities]);
+
+	const handleFluencyDrill = async (e: MasteryEntityView) => {
+		if (drillBusyKey) return;
+		setDrillBusyKey(e.key);
+		setDrillFeedback(null);
+		try {
+			const res = await startFluencyDrillApi({ entityKey: e.key, title: e.title });
+			if (res.kind === "run") {
+				router.push(`/questions?run=${encodeURIComponent(res.runId)}`);
+			} else {
+				setDrillFeedback(`Generating 5 quick fluency items for "${e.title}"…`);
+				router.push("/questions");
+			}
+		} catch (err) {
+			setDrillFeedback(err instanceof Error ? err.message : "Could not start the fluency drill.");
+		} finally {
+			setDrillBusyKey(null);
+		}
+	};
 
 	const handleExecutionDrill = async (e: MasteryEntityView, forceGenerate = false) => {
 		if (drillBusyKey) return;
@@ -166,6 +186,8 @@ export function MicroPlanMasteryPanel({
 					<ul className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
 						{items.map((e) => {
 							const needsExecDrill = (e.recentExecutiveSlips ?? 0) >= 2 || (e.missClasses.execution ?? 0) >= 2;
+							// Same rule as the entity drawer: labored, or a fundamental not yet automatic.
+							const needsFluencyDrill = Boolean(e.fluency && (e.fluency.state === "labored" || (e.fluency.isFundamental && e.fluency.state !== "automatic")));
 							const nodePacing = e.nodeId ? pacingByNodeId.get(e.nodeId) : undefined;
 							const pctBudget = nodePacing ? Math.min(100, Math.round(nodePacing.budgetRatio * 100)) : 0;
 							return (
@@ -188,6 +210,16 @@ export function MicroPlanMasteryPanel({
 												{e.freshness && e.freshness.state !== "fresh" && (
 													<span className="text-[color:var(--lh-warning)]">{FRESHNESS_LABEL[e.freshness.state]}</span>
 												)}
+												{e.freshness && (
+													<span data-testid="atlas-node-retrievability" className="tabular-nums" title="Retrievability R(t): the chance you still recall it now">
+														R {formatRetrievability(e.freshness.retrievability)}
+													</span>
+												)}
+												{e.fluency?.state === "labored" && e.fluency.isFundamental && (
+													<span data-testid="atlas-node-slow" className="text-[color:var(--lh-warning)]" title="Accurate but slow on a topic others build on">
+														Slow · {formatFluencyRatio(e.fluency.ratio)}
+													</span>
+												)}
 												{e.regressedAt && <span className="text-destructive">Slipped back</span>}
 												{e.openGaps.length > 0 && (
 													<span className="text-destructive">{e.openGaps.length} open gap(s)</span>
@@ -200,6 +232,19 @@ export function MicroPlanMasteryPanel({
 											</div>
 										</div>
 										<div className="flex shrink-0 flex-wrap items-center gap-1">
+											{needsFluencyDrill && (
+												<button
+													type="button"
+													data-testid="atlas-fluency-drill"
+													disabled={drillBusyKey !== null}
+													onClick={() => void handleFluencyDrill(e)}
+													className="inline-flex cursor-pointer items-center gap-1 rounded border border-[color:var(--lh-warning)]/60 bg-[color:var(--lh-warning)]/10 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-[color:var(--lh-warning)]/20 disabled:opacity-50"
+													title="Start 5 quick 30-second items to make this fundamental automatic"
+												>
+													{drillBusyKey === e.key ? <Loader2Icon className="size-3 animate-spin" aria-hidden /> : <TimerIcon className="size-3 text-[color:var(--lh-warning)]" aria-hidden />}
+													Fluency drill (5)
+												</button>
+											)}
 											{needsExecDrill && (
 												<button
 													type="button"

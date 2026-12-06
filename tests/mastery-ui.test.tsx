@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MasteryEntityView, MasteryTimelineView } from "../src/core/index.ts";
+import { DEFAULT_FSRS_CALIBRATION } from "../src/core/mastery/fsrs.ts";
 
 const {
 	groupMasteryEntities,
@@ -36,6 +37,7 @@ function entity(patch: Partial<MasteryEntityView> & { key: string; title: string
 		lastEventAt: null,
 		lastGradedAt: null,
 		freshness: null,
+		fluency: null,
 		openGaps: [],
 		counts: {
 			events: 0,
@@ -78,7 +80,7 @@ describe("mastery UI helpers", () => {
 			stage: "mastered",
 			peakStage: "mastered",
 			highestRung: 4,
-			freshness: { state: "due", elapsedDays: 20, halfLifeDays: 14, dueAt: "2026-11-19T10:00:00.000Z" },
+			freshness: { state: "due", retrievability: 0.7, stabilityDays: 5, difficulty: 5, elapsedDays: 20, halfLifeDays: 14, dueAt: "2026-11-19T10:00:00.000Z", calibrated: false },
 		}),
 		entity({
 			key: "plan:c1:n2",
@@ -94,7 +96,7 @@ describe("mastery UI helpers", () => {
 			proficientAt: "2026-11-23T12:00:00.000Z",
 			peakStage: "proficient",
 			highestRung: 3,
-			freshness: { state: "fresh", elapsedDays: 2, halfLifeDays: 7, dueAt: "2026-11-30T10:00:00.000Z" },
+			freshness: { state: "fresh", retrievability: 0.95, stabilityDays: 7, difficulty: 5, elapsedDays: 2, halfLifeDays: 7, dueAt: "2026-11-30T10:00:00.000Z", calibrated: false },
 			nextGate: { nextStage: "mastered", progress: 0.25, readyToMaster: true, requirements: [] },
 		}),
 		entity({
@@ -212,6 +214,8 @@ describe("mastery UI rendering", () => {
 					{ maxDays: 30, retests: 0, held: 0, rate: null },
 					{ maxDays: null, retests: 0, held: 0, rate: null },
 				],
+				byStability: [],
+				calibration: DEFAULT_FSRS_CALIBRATION,
 			},
 		};
 
@@ -238,5 +242,71 @@ describe("mastery UI rendering", () => {
 		assert.ok(analyticsHtml.includes("Stage progression over time"));
 		assert.ok(analyticsHtml.includes("Confidence calibration"));
 		assert.ok(analyticsHtml.includes("67%"));
+	});
+});
+
+describe("memory heatmap, retrievability and gate gaps (fork: continuous R(t))", async () => {
+	const { HEAT_R_HIGH, HEAT_R_LOW, gateSpecSummary, meanRetrievability, retrievabilityHeatHex } = await import("../components/mastery/helpers.ts");
+	const { MemoryHeatmapLegend } = await import("../components/mastery/memory-heatmap-legend.tsx");
+	const { GateGapList } = await import("../components/questions/gate-gap-list.tsx");
+	const { PlanDiagram } = await import("../components/plan-block.tsx");
+	const { blockLayout, chartMeasure } = await import("../components/plan-layout.ts");
+
+	it("colors R continuously from rose through amber to emerald, gray without evidence", () => {
+		const hex = /^#[0-9a-f]{6}$/;
+		assert.equal(retrievabilityHeatHex(null, "light"), "#a1a1aa");
+		assert.equal(retrievabilityHeatHex(undefined, "dark"), "#52525b");
+		assert.equal(retrievabilityHeatHex(0.1, "light"), retrievabilityHeatHex(HEAT_R_LOW, "light"));
+		assert.equal(retrievabilityHeatHex(1, "light"), retrievabilityHeatHex(HEAT_R_HIGH, "light"));
+		assert.equal(retrievabilityHeatHex(0.78, "light"), "#f59e0b");
+		assert.notEqual(retrievabilityHeatHex(0.7, "light"), retrievabilityHeatHex(0.6, "light"));
+		for (const r of [0, 0.3, 0.6, 0.85, 0.99]) assert.match(retrievabilityHeatHex(r, "dark"), hex);
+		assert.equal(meanRetrievability([{ freshness: null }]), null);
+	});
+
+	it("summarizes what a gate needs", () => {
+		assert.equal(gateSpecSummary({ nextStage: "proficient", missingCodes: [], minRung: 4, openMinRung: 3, preferredKinds: ["open", "mcq"], excludeKinds: ["tf"], excludeQuestionIds: ["q1"] }), "Rung 4+ (open 3+) · open/MCQ · new items");
+		assert.equal(gateSpecSummary({ nextStage: "familiar", missingCodes: [], maxRung: 3, preferredKinds: [] }), "Rung 1–3");
+		assert.equal(gateSpecSummary({ nextStage: null, missingCodes: [], preferredKinds: [] }), "Any question");
+	});
+
+	it("renders the legend and one gap row per topic with Generate gate items", () => {
+		const legend = renderToStaticMarkup(React.createElement(MemoryHeatmapLegend));
+		assert.ok(legend.includes("memory-heatmap-legend"));
+		assert.ok(legend.includes("78%"));
+		const gapHtml = renderToStaticMarkup(
+			React.createElement(GateGapList, {
+				gaps: [
+					{ entityKey: "topic:a", reason: "no-gate-matching-questions", category: "fragile", gateSpec: { nextStage: "proficient", missingCodes: ["transfer-proof"], minRung: 3, preferredKinds: ["open", "mcq"], excludeKinds: ["tf"] } },
+					{ entityKey: "topic:a", reason: "no-unseen-questions", category: "fragile" },
+					{ entityKey: "topic:b", reason: "no-questions", category: "fragile" },
+				],
+				titleOf: (key: string) => (key === "topic:a" ? "Limits" : "Series"),
+			}),
+		);
+		assert.equal(gapHtml.match(/data-testid="gate-gap"/g)?.length, 2);
+		assert.ok(gapHtml.includes('data-reason="no-gate-matching-questions"'));
+		assert.ok(gapHtml.includes("Toward Proficient"));
+		assert.ok(gapHtml.includes("Rung 3+ · open/MCQ"));
+		assert.equal(gapHtml.match(/data-testid="generate-gate-items"/g)?.length, 2);
+	});
+
+	it("the plan diagram paints heat boxes and R% tabs only for listed nodes", () => {
+		const nodes = [{ id: "a", title: "Limits" }, { id: "b", title: "Derivatives" }];
+		const edges = [{ from: "a", to: "b" }];
+		const html = renderToStaticMarkup(
+			React.createElement(PlanDiagram, {
+				layout: blockLayout(nodes, edges, chartMeasure),
+				nodes,
+				edges,
+				statusOf: () => "visited" as const,
+				markerId: "m",
+				nodeHeatmap: new Map([["a", { color: "#10b981", label: "93%" }]]),
+			}),
+		);
+		assert.ok(html.includes('data-testid="plan-node-heat-a"'));
+		assert.ok(html.includes('data-testid="plan-node-heat-label-a"'));
+		assert.ok(html.includes("93%"));
+		assert.ok(!html.includes("plan-node-heat-b"));
 	});
 });

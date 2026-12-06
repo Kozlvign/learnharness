@@ -13,6 +13,7 @@ import { QuestionSnippet } from "@/components/question-preview";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { createRunApi, gradeOpenApi, type QuestionRunView } from "./api";
+import { GateGapList } from "./gate-gap-list";
 import { TransitionList } from "./question-card";
 import { CONFIDENCE_LABEL, formatDuration, MISS_LABEL, MODE_LABEL, OUTCOME_LABEL, percent } from "./labels";
 
@@ -107,9 +108,10 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 			)}
 
 			{run.gaps && run.gaps.length > 0 && (
-				<p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-					No unused questions for: <span data-lh-i18n="off">{[...new Set(run.gaps.map((gap) => view.titles[gap.entityKey] ?? gap.entityKey))].join(", ")}</span>.
-				</p>
+				<section className="flex flex-col gap-2">
+					<h3 className="text-sm font-semibold">Topics that need better questions</h3>
+					<GateGapList gaps={run.gaps} titleOf={(key) => view.titles[key] ?? key} />
+				</section>
 			)}
 
 			<section className="flex flex-col gap-2">

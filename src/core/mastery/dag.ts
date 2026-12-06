@@ -8,7 +8,7 @@
  *    extends the freshness of its direct prerequisites that are already
  *    proficient or mastered (it never changes a stage or hides a miss);
  *  - root-cause radar: repeated or conceptual misses on an entity point at
- *    its weak, stale or unverified prerequisites.
+ *    its weak, stale, unverified or slow (labored fundamental) prerequisites.
  *
  * Browser-safe. Cycles in the input (chains can loop) are tolerated.
  */
@@ -23,7 +23,8 @@ import {
 	type MasteryEntityState,
 	type MasteryStage,
 } from "./contract.ts";
-import { computeFreshness, DAY_MS } from "./freshness.ts";
+import { computeFluency } from "./fluency.ts";
+import { computeFreshness, DAY_MS, stabilityOf, type FreshnessCalibration } from "./freshness.ts";
 
 /** `from` is a prerequisite of `to`. */
 export interface MasteryDagEdge {
@@ -136,10 +137,33 @@ export function ancestorsOf(dag: MasteryDag, key: string, maxDepth = 3): Array<{
 	return out;
 }
 
+/** How many entities build on `key`: direct dependents, and every
+ *  dependent reachable through the DAG (cycles tolerated). */
+export function outDegreeOf(dag: MasteryDag, key: string): { direct: number; transitive: number } {
+	const direct = new Set(dag.dependents.get(key) ?? []);
+	direct.delete(key);
+	const seen = new Set<string>([key]);
+	let frontier = [key];
+	let transitive = 0;
+	while (frontier.length > 0) {
+		const next: string[] = [];
+		for (const current of frontier) {
+			for (const child of dag.dependents.get(current) ?? []) {
+				if (seen.has(child)) continue;
+				seen.add(child);
+				transitive += 1;
+				next.push(child);
+			}
+		}
+		frontier = next;
+	}
+	return { direct: direct.size, transitive };
+}
+
 // ─── implicit refresh ───────────────────────────────────────────────────────
 
 /** A dependent's success extends a prerequisite's freshness by this share
- *  of its half-life. */
+ *  of its stability. */
 export const IMPLICIT_REFRESH_SHARE = 0.35;
 /** The rung from which an independent success counts as advanced work. */
 export const IMPLICIT_REFRESH_MIN_RUNG = 4;
@@ -151,18 +175,19 @@ export const IMPLICIT_REFRESH_MIN_RUNG = 4;
  */
 export function applyImplicitRefresh(state: MasteryEntityState, atIso: string): MasteryEntityState | null {
 	if (stageRank(state.stage) < stageRank("proficient")) return null;
-	if (!state.freshnessAnchorAt || !state.halfLifeDays) return null;
+	const stability = stabilityOf(state);
+	if (!state.freshnessAnchorAt || stability === null) return null;
 	const anchor = Date.parse(state.freshnessAnchorAt);
 	const at = Date.parse(atIso);
 	if (!Number.isFinite(anchor) || !Number.isFinite(at) || at <= anchor) return null;
-	const extended = Math.min(at, anchor + IMPLICIT_REFRESH_SHARE * state.halfLifeDays * DAY_MS);
+	const extended = Math.min(at, anchor + IMPLICIT_REFRESH_SHARE * stability * DAY_MS);
 	if (extended <= anchor) return null;
 	return { ...state, freshnessAnchorAt: new Date(extended).toISOString(), implicitRefreshAt: atIso };
 }
 
 // ─── root-cause radar ───────────────────────────────────────────────────────
 
-export type RootCauseReason = "fragile" | "familiar-only" | "due" | "open-gap" | "unverified";
+export type RootCauseReason = "fragile" | "familiar-only" | "due" | "open-gap" | "unverified" | "slow-fundamental";
 
 export interface RootCauseSuspect {
 	key: string;
@@ -188,13 +213,16 @@ export interface RootCauseOptions {
 	maxDepth?: number;
 	/** Per report. */
 	maxSuspects?: number;
+	/** The learner's calibrated curve, for `due`. */
+	calibration?: FreshnessCalibration | null;
 }
 
 /**
  * Entities with at least two recent misses, or one recent cue or
  * structural miss, and the prerequisites that may explain them: fragile,
- * only familiar, due for a recheck, with an open gap, or never verified.
- * Reports without suspects are left out. Newest miss first.
+ * only familiar, due for a recheck, with an open gap, never verified, or a
+ * proficient fundamental answered accurately but laboriously (working
+ * memory overload). Reports without suspects are left out. Newest miss first.
  */
 export function findRootCauseSuspects(
 	states: ReadonlyMap<string, MasteryEntityState>,
@@ -217,8 +245,12 @@ export function findRootCauseSuspects(
 			if (stage === "not_started") reasons.push("unverified");
 			if (stage === "attempted") reasons.push("fragile");
 			if (stage === "familiar") reasons.push("familiar-only");
-			if (pre && computeFreshness(pre, nowMs)?.state === "due") reasons.push("due");
+			if (pre && computeFreshness(pre, nowMs, options.calibration)?.state === "due") reasons.push("due");
 			if (pre && pre.openGaps.length > 0) reasons.push("open-gap");
+			if (pre && stageRank(stage) >= stageRank("proficient")) {
+				const fluency = computeFluency(pre, dag);
+				if (fluency?.isFundamental && fluency.state === "labored") reasons.push("slow-fundamental");
+			}
 			if (reasons.length > 0) suspects.push({ key: ancestor.key, distance: ancestor.distance, stage, reasons });
 		}
 		if (suspects.length === 0) continue;

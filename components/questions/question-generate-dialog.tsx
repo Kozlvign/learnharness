@@ -37,6 +37,12 @@ export interface GenerateDialogInitial {
 	prompt?: string;
 	topicId?: string;
 	links?: string[];
+	/** Fork: prefill from the Mastery drawer (a gate's formats, rungs and
+	 *  focus — docs/questions-and-mastery.md). */
+	kinds?: BankQuestionKind[];
+	rungMin?: number;
+	rungMax?: number;
+	focus?: string;
 }
 
 export function QuestionGenerateDialog({
@@ -61,11 +67,11 @@ export function QuestionGenerateDialog({
 	const [nodeIds, setNodeIds] = useState<string[]>([]);
 	const [propSearch, setPropSearch] = useState("");
 	const [propositionIds, setPropositionIds] = useState<string[]>([]);
-	const [focus, setFocus] = useState("");
+	const [focus, setFocus] = useState(initial?.focus ?? "");
 	const [count, setCount] = useState(5);
-	const [kinds, setKinds] = useState<BankQuestionKind[]>(["mcq"]);
-	const [rungMin, setRungMin] = useState(2);
-	const [rungMax, setRungMax] = useState(4);
+	const [kinds, setKinds] = useState<BankQuestionKind[]>(initial?.kinds && initial.kinds.length > 0 ? initial.kinds : ["mcq"]);
+	const [rungMin, setRungMin] = useState(initial?.rungMin ?? 2);
+	const [rungMax, setRungMax] = useState(Math.max(initial?.rungMax ?? 4, initial?.rungMin ?? 2));
 	const [difficulty, setDifficulty] = useState<QuestionDifficulty | "">("");
 	const [topicId, setTopicId] = useState(initial?.topicId ?? "");
 	const [notebookId, setNotebookId] = useState("");

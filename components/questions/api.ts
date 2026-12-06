@@ -19,6 +19,7 @@ import {
 	type QuestionCounts,
 	type QuestionDifficulty,
 	type QuestionFilter,
+	type QuestionGateSpec,
 	type QuestionGenerateSource,
 	type QuestionJobView,
 	type QuestionNotebook,
@@ -389,3 +390,13 @@ export const startExecutionDrillApi = (body: {
 	gaps?: string[];
 	forceGenerate?: boolean;
 }) => write<ExecutionDrillApiResult>("POST", "/api/questions/execution-drill", body, "Could not start execution micro-drill.");
+
+export type FluencyDrillApiResult = ExecutionDrillApiResult;
+
+/** A 5-item fluency (automaticity) micro-drill: from the bank at once, or generated. */
+export const startFluencyDrillApi = (body: { entityKey: string; title?: string; forceGenerate?: boolean }) =>
+	write<FluencyDrillApiResult>("POST", "/api/questions/fluency-drill", body, "Could not start the fluency drill.");
+
+/** Generate items that can close an entity's pending mastery gate (3 by default). */
+export const startGateGenerateApi = (body: { entityKey: string; title?: string; gateSpec?: QuestionGateSpec; count?: number }) =>
+	write<{ job: QuestionJobView }>("POST", "/api/questions/gate-generate", body, "Could not generate questions for this gate.");

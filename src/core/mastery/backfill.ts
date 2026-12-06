@@ -27,6 +27,7 @@ import {
 	CHECK_VERDICT_TOOL,
 	clipMasteryLabel,
 	graphEntityKey,
+	MASTERY_ELAPSED_MS_MAX,
 	parseCheckVerdictDetails,
 	parseEntityKey,
 	planEntityKey,
@@ -139,6 +140,7 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 			const rung = finiteNumber(args.rung);
 			const gap = text(args.gap);
 			const confidence = finiteNumber(details.confidence);
+			const elapsedMs = finiteNumber(details.elapsedMs);
 			const hintsRevealed = finiteNumber(details.hintsRevealed);
 			const hintsTotal = finiteNumber(details.hintsTotal) ?? questionHints(args).length;
 			const format =
@@ -181,6 +183,7 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 				...(gap ? { gap } : {}),
 				ref: { chatId: rec.id, callId: block.id },
 				...(label ? { label } : {}),
+				...(elapsedMs !== undefined && elapsedMs > 0 ? { elapsedMs: Math.min(MASTERY_ELAPSED_MS_MAX, Math.round(elapsedMs)) } : {}),
 			});
 		}
 	}

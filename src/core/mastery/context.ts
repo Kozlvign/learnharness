@@ -100,6 +100,11 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		.sort((a, b) => (b.recentExecutiveSlips ?? 0) - (a.recentExecutiveSlips ?? 0))
 		.slice(0, SECTION_LIMIT);
 
+	const laboredFundamentals = relevant
+		.filter((e) => e.fluency?.isFundamental === true && e.fluency.state === "labored" && stageRank(e.stage) >= stageRank("familiar"))
+		.sort((a, b) => (b.fluency?.ratio ?? 0) - (a.fluency?.ratio ?? 0) || a.key.localeCompare(b.key))
+		.slice(0, SECTION_LIMIT);
+
 	if (
 		regressed.length === 0 &&
 		overconfident.length === 0 &&
@@ -107,6 +112,7 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		dueMastered.length === 0 &&
 		rootCauses.length === 0 &&
 		executiveOverload.length === 0 &&
+		laboredFundamentals.length === 0 &&
 		frequentTerms.length === 0
 	) {
 		return undefined;
@@ -171,6 +177,16 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 			const misses = topMissClasses(e);
 			lines.push(
 				`- ${entityLabel(e)}: ${e.recentExecutiveSlips} recent slips${misses ? ` (${misses})` : ""}`,
+			);
+		}
+	}
+
+	if (laboredFundamentals.length > 0) {
+		lines.push("", "Labored fundamentals (accurate but slow — offer quick 30s fluency warmups before heavy multi-step problems):");
+		for (const e of laboredFundamentals) {
+			const fluency = e.fluency!;
+			lines.push(
+				`- ${entityLabel(e)}: ${fluency.ratio.toFixed(1)}× the expected time (median ${Math.round(fluency.medianElapsedMs / 1000)}s over ${fluency.samples} answers; ${fluency.transitiveDependents} topics build on it)`,
 			);
 		}
 	}

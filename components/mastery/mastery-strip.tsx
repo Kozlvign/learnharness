@@ -4,14 +4,24 @@
  * one compact visual block per skill/node, carrying:
  *  - Stage fill (not_started → attempted → familiar → proficient → mastered+crown)
  *  - Orthogonal freshness indicator (aging / due dot, never erasing earned stage)
+ *    and, when known, a continuous retention bar (R(t), heat-colored)
  *  - Regression / overconfident-miss marker
  *
  * Reusable across `/mastery` and (in M5) Macro/Micro Atlas cards.
  */
 import { CrownIcon, StarIcon } from "lucide-react";
 import { stageRank, type MasteryEntityView, type MasteryStage } from "@/src/core";
+import { useAppearance } from "@/components/settings/appearance";
 import { cn } from "@/lib/utils";
-import { FRESHNESS_LABEL, STAGE_LABEL, formatShortDate } from "./helpers";
+import {
+	FLUENCY_LABEL,
+	FRESHNESS_LABEL,
+	STAGE_LABEL,
+	formatFluencyRatio,
+	formatRetrievability,
+	formatShortDate,
+	retrievabilityHeatHex,
+} from "./helpers";
 
 export function MasteryStageGlyph({
 	stage,
@@ -20,6 +30,7 @@ export function MasteryStageGlyph({
 	regressed,
 	overconfident,
 	challengePassed,
+	retrievability,
 }: {
 	stage: MasteryStage;
 	size?: "sm" | "md" | "lg";
@@ -27,7 +38,10 @@ export function MasteryStageGlyph({
 	regressed?: boolean;
 	overconfident?: boolean;
 	challengePassed?: boolean;
+	/** R(t) ∈ [0, 1]: shows a continuous retention bar along the bottom edge. */
+	retrievability?: number | null;
 }) {
+	const { resolvedMode } = useAppearance();
 	const dims = size === "sm" ? "size-5" : size === "lg" ? "size-9" : "size-7";
 	const crownDims = size === "sm" ? "size-2.5" : size === "lg" ? "size-4" : "size-3.5";
 
@@ -66,6 +80,14 @@ export function MasteryStageGlyph({
 					className="absolute bottom-0.5 left-0.5 size-1.5 rounded-full bg-destructive"
 				/>
 			)}
+			{typeof retrievability === "number" && (
+				<span
+					aria-hidden
+					data-testid="mastery-retention-bar"
+					className="absolute bottom-0 left-0 h-0.5"
+					style={{ width: `${Math.round(Math.max(0, Math.min(1, retrievability)) * 100)}%`, backgroundColor: retrievabilityHeatHex(retrievability, resolvedMode) }}
+				/>
+			)}
 		</span>
 	);
 }
@@ -77,7 +99,13 @@ function tooltipFor(entity: MasteryEntityView): string {
 	}
 	if (entity.nextGate?.readyToMaster) parts.push("Ready to consolidate");
 	if (entity.highestRung) parts.push(`Rung ${entity.highestRung}`);
-	if (entity.freshness && entity.freshness.state !== "fresh") parts.push(FRESHNESS_LABEL[entity.freshness.state]);
+	if (entity.freshness) {
+		if (entity.freshness.state !== "fresh") parts.push(FRESHNESS_LABEL[entity.freshness.state]);
+		parts.push(`R ${formatRetrievability(entity.freshness.retrievability)} · S ${Math.round(entity.freshness.stabilityDays)}d`);
+	}
+	if (entity.fluency && entity.fluency.state !== "developing") {
+		parts.push(`${FLUENCY_LABEL[entity.fluency.state]} (${formatFluencyRatio(entity.fluency.ratio)})`);
+	}
 	if (entity.regressedAt && stageRank(entity.stage) < stageRank(entity.peakStage)) parts.push("Slipped back");
 	if (entity.overconfidentMissAt) parts.push("Sure and wrong");
 	if (entity.openGaps.length > 0) parts.push(`${entity.openGaps.length} open gap(s)`);
@@ -119,6 +147,7 @@ export function MasteryStrip({
 							regressed={Boolean(entity.regressedAt && stageRank(entity.stage) < stageRank(entity.peakStage))}
 							overconfident={Boolean(entity.overconfidentMissAt)}
 							challengePassed={entity.kind === "plan" && entity.challengePassed}
+							retrievability={entity.freshness?.retrievability ?? null}
 						/>
 						{showLabels && (
 							<span className="flex min-w-0 max-w-44 flex-col">
@@ -127,6 +156,8 @@ export function MasteryStrip({
 									{STAGE_LABEL[entity.stage]}
 									{entity.highestRung ? ` · R${entity.highestRung}` : ""}
 									{entity.freshness && entity.freshness.state !== "fresh" ? ` · ${FRESHNESS_LABEL[entity.freshness.state]}` : ""}
+								{entity.freshness ? ` · R ${formatRetrievability(entity.freshness.retrievability)}` : ""}
+								{entity.fluency?.state === "labored" ? ` · Slow ${formatFluencyRatio(entity.fluency.ratio)}` : ""}
 								</span>
 							</span>
 						)}

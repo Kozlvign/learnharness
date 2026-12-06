@@ -85,6 +85,9 @@ export interface CanvasNode {
 	x: number;
 	y: number;
 	label: string;
+	/** Fork (memory heatmap, docs/questions-and-mastery.md): a hex fill that
+	 *  overrides `colors.node` for this disc, its halo and its ring. */
+	color?: string;
 }
 
 /** One directed edge of the DERIVED view (chains-primary, 2026-09-30):
@@ -671,6 +674,10 @@ export class GraphCanvasRenderer {
 	private geoVersion = 0; // bump = geometry inputs changed
 	private builtVersion = -1; // version the cache was built at
 	private nodesPath: Path2D | null = null;
+	/** Fork (memory heatmap): per-node color overrides (setNodeColors) and
+	 *  the discs grouped by override color, one fill per color. */
+	private nodeColors: ReadonlyMap<string, string> | null = null;
+	private nodeColorPaths: Array<{ color: string; path: Path2D }> = [];
 	private shaftsPath: Path2D = new Path2D();
 	private headsPath: Path2D = new Path2D();
 	private regionCanvas: HTMLCanvasElement | null = null;
@@ -892,6 +899,23 @@ export class GraphCanvasRenderer {
 		);
 		ctx.font = prevFont;
 		if (changed) this.markDirty();
+	}
+
+	/** Color-only channel (fork: memory heatmap): per-node hex fills with NO
+	 *  setData — like setClusterLabels, it never touches the sim, positions
+	 *  or a pending drag commit; only the cached disc paths are regrouped.
+	 *  null (or an empty map) restores the theme's node color. */
+	setNodeColors(colors: ReadonlyMap<string, string> | null): void {
+		const next = colors && colors.size > 0 ? colors : null;
+		if (next === this.nodeColors) return;
+		this.nodeColors = next;
+		this.geoVersion++; // disc paths regroup by color
+		this.markDirty();
+	}
+
+	/** A node's fill: the heatmap override, its own color, else the theme's. */
+	private nodeColorOf(n: CanvasNode, fallback: string): string {
+		return this.nodeColors?.get(n.id) ?? n.color ?? fallback;
 	}
 
 	setVisible(visible: ReadonlySet<string> | null): void {
@@ -1344,13 +1368,23 @@ export class GraphCanvasRenderer {
 
 		// Node discs: one Path2D, one fill() per frame. Implication nodes
 		// are pure geometry — never a disc, never a label, never picked.
+		// Fork (memory heatmap): discs with a color override go into one
+		// path per color, drawn right after the default fill.
 		const nodesPath = new Path2D();
+		const byColor = new Map<string, Path2D>();
 		for (const n of data.nodes) {
 			if (!isVisible(n.id) || isImpNodeId(n.id)) continue;
-			nodesPath.moveTo(n.x + nodeR, n.y);
-			nodesPath.arc(n.x, n.y, nodeR, 0, Math.PI * 2);
+			const override = this.nodeColors?.get(n.id) ?? n.color;
+			let target = nodesPath;
+			if (override) {
+				target = byColor.get(override) ?? new Path2D();
+				byColor.set(override, target);
+			}
+			target.moveTo(n.x + nodeR, n.y);
+			target.arc(n.x, n.y, nodeR, 0, Math.PI * 2);
 		}
 		this.nodesPath = nodesPath;
+		this.nodeColorPaths = [...byColor].map(([color, path]) => ({ color, path }));
 
 		// Edge shafts + arrowheads (rendering arc, owner 2026-09-30): all
 		// arrows are PLAIN single shafts — the old double-shaft glyph is
@@ -1767,9 +1801,13 @@ export class GraphCanvasRenderer {
 			ctx.fill(this.headsPath);
 		}
 
-		// 4. Nodes: one cached Path2D, one fill.
+		// 4. Nodes: one cached Path2D, one fill (plus one per heatmap color).
 		ctx.fillStyle = data.colors.node;
 		ctx.fill(this.nodesPath);
+		for (const { color, path } of this.nodeColorPaths) {
+			ctx.fillStyle = color;
+			ctx.fill(path);
+		}
 
 		// 6. Node labels — one global gate, faded together. World-scaled
 		// with the graph (they grow as you zoom in, Obsidian-style).
@@ -1790,15 +1828,16 @@ export class GraphCanvasRenderer {
 		// drawn under the hover glow.
 		const active = this.activeId ? this.nodeById.get(this.activeId) : undefined;
 		if (active && (!this.visible || this.visible.has(active.id))) {
+			const activeColor = this.nodeColorOf(active, data.colors.node);
 			const glow = ctx.createRadialGradient(active.x, active.y, nodeR, active.x, active.y, glowOuter);
-			glow.addColorStop(0, rgbaFromHex(data.colors.node, GLOW_ALPHA));
-			glow.addColorStop(1, rgbaFromHex(data.colors.node, 0));
+			glow.addColorStop(0, rgbaFromHex(activeColor, GLOW_ALPHA));
+			glow.addColorStop(1, rgbaFromHex(activeColor, 0));
 			ctx.fillStyle = glow;
 			ctx.beginPath();
 			ctx.arc(active.x, active.y, glowOuter, 0, Math.PI * 2);
 			ctx.arc(active.x, active.y, nodeR, 0, Math.PI * 2, true);
 			ctx.fill("evenodd");
-			ctx.strokeStyle = data.colors.node;
+			ctx.strokeStyle = activeColor;
 			ctx.lineWidth = ACTIVE_RING_WIDTH_PX / k;
 			ctx.beginPath();
 			ctx.arc(active.x, active.y, nodeR * (1 + ACTIVE_RING_GAP), 0, Math.PI * 2);
@@ -1818,9 +1857,10 @@ export class GraphCanvasRenderer {
 				? null // filtered out by search — no glow on hidden nodes
 				: this.hoverNode;
 			if (n) {
+				const hoverColor = this.nodeColorOf(n, data.colors.node);
 				const glow = ctx.createRadialGradient(n.x, n.y, nodeR, n.x, n.y, glowOuter);
-				glow.addColorStop(0, rgbaFromHex(data.colors.node, GLOW_ALPHA * this.hoverFade));
-				glow.addColorStop(1, rgbaFromHex(data.colors.node, 0));
+				glow.addColorStop(0, rgbaFromHex(hoverColor, GLOW_ALPHA * this.hoverFade));
+				glow.addColorStop(1, rgbaFromHex(hoverColor, 0));
 				ctx.fillStyle = glow;
 				ctx.beginPath();
 				ctx.arc(n.x, n.y, glowOuter, 0, Math.PI * 2);

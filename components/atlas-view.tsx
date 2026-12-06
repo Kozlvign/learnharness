@@ -20,6 +20,7 @@ import {
 	PlayIcon,
 	PlusIcon,
 	SparklesIcon,
+	ThermometerIcon,
 	XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -29,6 +30,7 @@ import {
 	derivedNodeStatus,
 	deriveAtlasProgress,
 	derivePlanStatuses,
+	planEntityKey,
 	unmetPrerequisitesOf,
 	type AtlasEdge,
 	type AtlasEdgeRelation,
@@ -49,9 +51,16 @@ import { PLAN_DEPTH_LABEL, PLAN_KIND_LABEL, PLAN_KIND_TONE, PLAN_STATUS_LABEL } 
 // Fork (docs/questions-and-mastery.md — M5): Mastery Strips on Macro Atlas cards + Micro Plan switcher.
 import { fetchMasteryOverview } from "@/components/mastery/api";
 import { MasteryStrip } from "@/components/mastery/mastery-strip";
+// Fork: memory heatmap (docs/questions-and-mastery.md).
+import { formatRetrievability, meanRetrievability, retrievabilityHeatHex } from "@/components/mastery/helpers";
+import { MemoryHeatmapLegend } from "@/components/mastery/memory-heatmap-legend";
+import { useAppearance } from "@/components/settings/appearance";
 import { MicroPlanMasteryPanel, MicroPlanQuestionsPanel, planMasteryEntitiesOf } from "./atlas-mastery-tabs";
 import { SessionOpeningRitual } from "./session-opening-ritual";
 import { useServerEvent } from "./server-events";
+
+/** Fork (memory heatmap): the Atlas toggle, remembered for the tab's session. */
+const ATLAS_MEMORY_HEATMAP_STORAGE_KEY = "lh.atlas.memoryHeatmap.v1";
 
 const CARD_W = 256;
 const CARD_H = 152;
@@ -157,6 +166,25 @@ export function AtlasPopupView({
 	const [pacingTick, setPacingTick] = useState(0);
 	const [etaMode, setEtaMode] = useState<"7d" | "14d" | "manual">("14d");
 	const [manualDailyMinutes, setManualDailyMinutes] = useState<number>(120);
+	// Fork: memory heatmap (docs/questions-and-mastery.md) — shared by the
+	// macro cards and the micro DAG.
+	const [heatmapOn, setHeatmapOn] = useState(() => {
+		try {
+			return typeof window !== "undefined" && window.sessionStorage.getItem(ATLAS_MEMORY_HEATMAP_STORAGE_KEY) === "1";
+		} catch {
+			return false;
+		}
+	});
+	const toggleHeatmap = () => {
+		setHeatmapOn((on) => {
+			try {
+				window.sessionStorage.setItem(ATLAS_MEMORY_HEATMAP_STORAGE_KEY, on ? "0" : "1");
+			} catch {
+				/* storage denied: the toggle is not remembered */
+			}
+			return !on;
+		});
+	};
 
 	useEffect(() => {
 		let cancelled = false;
@@ -352,6 +380,23 @@ export function AtlasPopupView({
 								<span>Course memory</span>
 							</button>
 						)}
+						<Hint label={heatmapOn ? "Back to the usual colors" : "Color plans and nodes by how well you still remember them"} side="bottom">
+							<button
+								type="button"
+								onClick={toggleHeatmap}
+								aria-pressed={heatmapOn}
+								data-testid="atlas-memory-heatmap"
+								className={cn(
+									"inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+									heatmapOn
+										? "border-primary/60 bg-primary/10 text-foreground"
+										: "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+								)}
+							>
+								<ThermometerIcon className="size-3.5" aria-hidden="true" />
+								<span>Memory heatmap</span>
+							</button>
+						</Hint>
 						<Hint label="Close" binding="escape" side="left">
 							<button
 								type="button"
@@ -383,6 +428,7 @@ export function AtlasPopupView({
 								progress={progressMap.get(selectedPlan.id)}
 								planPacing={pacingByPlanId.get(selectedPlan.id)}
 								masteryByKey={masteryByKey}
+								heatmapOn={heatmapOn}
 								messages={messages}
 								busy={busy || focusing}
 								savingDepth={savingDepth}
@@ -413,6 +459,7 @@ export function AtlasPopupView({
 									progressMap={progressMap}
 									pacingByPlanId={pacingByPlanId}
 									masteryByKey={masteryByKey}
+									heatmapOn={heatmapOn}
 									onInspectPlan={(id) => setSelectedPlanId(id)}
 								/>
 							</>
@@ -582,6 +629,7 @@ function MacroAtlasCanvas({
 	progressMap,
 	pacingByPlanId,
 	masteryByKey,
+	heatmapOn = false,
 	onInspectPlan,
 }: {
 	chatId: string;
@@ -589,8 +637,11 @@ function MacroAtlasCanvas({
 	progressMap: ReadonlyMap<string, DerivedAtlasPlanProgress>;
 	pacingByPlanId: ReadonlyMap<string, AtlasPlanPacing>;
 	masteryByKey: ReadonlyMap<string, MasteryEntityView>;
+	/** Fork: memory heatmap — each card's top band in its nodes' mean R(t). */
+	heatmapOn?: boolean;
 	onInspectPlan: (planId: string) => void;
 }) {
+	const { resolvedMode } = useAppearance();
 	const layout = useMemo(() => computeMacroLayout(atlas.plans, atlas.edges), [atlas.plans, atlas.edges]);
 	const viewportRef = useRef<HTMLDivElement>(null);
 	const [size, setSize] = useState({ w: 0, h: 0 });
@@ -688,6 +739,7 @@ function MacroAtlasCanvas({
 				onPointerUp={endDrag}
 				onPointerCancel={endDrag}
 			>
+				{heatmapOn && <MemoryHeatmapLegend className="pointer-events-none absolute top-2 left-2 z-10" />}
 				<div
 					className="absolute top-0 left-0 origin-top-left"
 					style={{
@@ -749,6 +801,7 @@ function MacroAtlasCanvas({
 						const attentionCount = stripEntities.filter(
 							(e) => e.stage === "attempted" || e.regressedAt !== null || e.freshness?.state === "due",
 						).length;
+						const meanR = heatmapOn ? meanRetrievability(stripEntities) : null;
 						return (
 							<button
 								key={plan.id}
@@ -770,6 +823,14 @@ function MacroAtlasCanvas({
 											: "border-border/80 bg-card/90 hover:border-border",
 								)}
 							>
+								{heatmapOn && (
+									<span
+										aria-hidden
+										data-testid={`atlas-plan-heat-${plan.id}`}
+										className="absolute inset-x-0 top-0 h-1 rounded-t-xl"
+										style={{ backgroundColor: retrievabilityHeatHex(meanR, resolvedMode) }}
+									/>
+								)}
 								<div className="flex items-center gap-1.5">
 									<span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-medium", PLAN_KIND_TONE[plan.kind])}>
 										{PLAN_KIND_LABEL[plan.kind]}
@@ -777,6 +838,16 @@ function MacroAtlasCanvas({
 									<span className="rounded border border-border/60 px-1.5 py-0.5 text-[10px] text-muted-foreground">
 										{PLAN_DEPTH_LABEL[plan.depth]}
 									</span>
+									{heatmapOn && meanR !== null && (
+										<span
+											data-testid={`atlas-plan-mean-r-${plan.id}`}
+											title="Mean R(t) of the nodes with evidence"
+											className="rounded border px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
+											style={{ borderColor: retrievabilityHeatHex(meanR, resolvedMode), color: retrievabilityHeatHex(meanR, resolvedMode) }}
+										>
+											R {formatRetrievability(meanR)}
+										</span>
+									)}
 									<span className="ml-auto text-[10px] font-medium text-muted-foreground">
 										{isActive ? "Active" : PLAN_STATUS_LABEL[plan.status]}
 									</span>
@@ -886,6 +957,7 @@ function MicroPlanView({
 	progress,
 	planPacing,
 	masteryByKey,
+	heatmapOn = false,
 	messages,
 	busy,
 	savingDepth,
@@ -899,6 +971,8 @@ function MicroPlanView({
 	progress?: DerivedAtlasPlanProgress;
 	planPacing?: AtlasPlanPacing;
 	masteryByKey: ReadonlyMap<string, MasteryEntityView>;
+	/** Fork: memory heatmap — the DAG's nodes in their R(t) colors. */
+	heatmapOn?: boolean;
 	messages: readonly PopupMessage[];
 	busy: boolean;
 	savingDepth: boolean;
@@ -908,6 +982,17 @@ function MicroPlanView({
 }) {
 	const [tab, setTab] = useState<MicroPlanTab>("graph");
 	const planEntities = useMemo(() => planMasteryEntitiesOf(chatId, plan, masteryByKey), [chatId, plan, masteryByKey]);
+	const { resolvedMode } = useAppearance();
+	const nodeHeatmap = useMemo(() => {
+		if (!heatmapOn) return undefined;
+		const byKey = new Map(planEntities.map((entity) => [entity.key, entity]));
+		const heat = new Map<string, { color: string; label?: string }>();
+		for (const node of plan.tree?.nodes ?? []) {
+			const r = byKey.get(planEntityKey(chatId, node.id))?.freshness?.retrievability ?? null;
+			heat.set(node.id, { color: retrievabilityHeatHex(r, resolvedMode), ...(r !== null ? { label: formatRetrievability(r) } : {}) });
+		}
+		return heat;
+	}, [heatmapOn, planEntities, plan.tree, chatId, resolvedMode]);
 	const isActive = plan.id === atlas.activePlanId;
 	const isSeed = !(plan.tree && plan.tree.nodes.length > 0);
 	const unmet = useMemo(() => unmetPrerequisitesOf(atlas, plan.id), [atlas, plan.id]);
@@ -1214,8 +1299,10 @@ function MicroPlanView({
 							markerId={markerId}
 							pad={POPUP_PAD}
 							naturalSize
+							{...(nodeHeatmap ? { nodeHeatmap } : {})}
 						/>
 					</div>
+					{nodeHeatmap && <MemoryHeatmapLegend className="pointer-events-none absolute top-2 left-2 z-10" />}
 					<PlanLayoutProbe probe={layoutHook.probe} />
 					<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
 						<span className="text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>

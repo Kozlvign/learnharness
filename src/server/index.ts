@@ -132,6 +132,8 @@ export {
 	questionsExecutionDrillResponse,
 	questionsExtractPreflightResponse,
 	questionsExtractResponse,
+	questionsFluencyDrillResponse,
+	questionsGateGenerateResponse,
 	questionsLocalSourceResponse,
 	questionsFinishResponse,
 	questionsGeneratePreflightResponse,

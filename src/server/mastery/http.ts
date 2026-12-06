@@ -35,6 +35,7 @@ import {
 	type MasteryTimelineQuery,
 } from "../../core/mastery/views.ts";
 import { subscriptionRequestOrigin } from "../web-subscription-http.ts";
+import { backfillAttemptElapsedMsOnce } from "../questions/bank.ts";
 import {
 	masterySnapshot,
 	readMasterySettings,
@@ -114,7 +115,11 @@ export interface MasteryHttpDeps {
 }
 
 const DEFAULT_DEPS: MasteryHttpDeps = {
-	sync: () => syncMastery(),
+	sync: () => {
+		const result = syncMastery();
+		backfillAttemptElapsedMsOnce();
+		return result;
+	},
 	snapshot: () => masterySnapshot(),
 	now: () => Date.now(),
 	settings: () => readMasterySettings(),

@@ -1,13 +1,15 @@
 "use client";
 /**
  * Tab 1 of /mastery: Mastery Map (fork feature, docs/questions-and-mastery.md — M4):
- *  - Mastery Challenge banner (today's slipped, fragile, ready-to-master, fading counts)
+ *  - Mastery Challenge banner (today's slipped, fragile, ready-to-master, fading counts),
+ *    with the topics the last challenge could not serve and 1-click gate items
  *  - Root-Cause Radar card (DAG prerequisite suspects + 1-click prerequisite check)
  *  - Khan-inspired Mastery Strips grouped by Courses/Atlas, Knowledge Graph, or Bank Topics
  */
 import { useMemo, useState } from "react";
 import { GitForkIcon, LayoutGridIcon, Rows3Icon, SearchIcon, SparklesIcon } from "lucide-react";
-import type { MasteryEntityKind, MasteryEntityView } from "@/src/core";
+import type { MasteryEntityKind, MasteryEntityView, QuestionGap } from "@/src/core";
+import { GateGapList } from "@/components/questions/gate-gap-list";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -34,6 +36,7 @@ const QUICK_FILTERS: readonly MasteryQuickFilter[] = [
 	"recheck",
 	"overconfident",
 	"gaps",
+	"fluency",
 	"not_started",
 ];
 
@@ -46,6 +49,7 @@ export function MasteryMapTab({
 	onStartChallenge,
 	onCheckPrerequisites,
 	busyAction,
+	gaps = [],
 }: {
 	overview: MasteryOverviewResponse;
 	kindScope: MasteryEntityKind | "all";
@@ -55,6 +59,8 @@ export function MasteryMapTab({
 	onStartChallenge(): void;
 	onCheckPrerequisites(entityKey: string): void;
 	busyAction?: boolean;
+	/** Topics the last challenge or prerequisite check could not serve well. */
+	gaps?: readonly QuestionGap[];
 }) {
 	const [quickFilter, setQuickFilter] = useState<MasteryQuickFilter>("all");
 	const [query, setQuery] = useState("");
@@ -103,6 +109,12 @@ export function MasteryMapTab({
 				<Button size="sm" disabled={busyAction} data-testid="mastery-start-challenge" onClick={onStartChallenge}>
 					<SparklesIcon aria-hidden className="size-4" /> Start mastery challenge
 				</Button>
+				{gaps.length > 0 && (
+					<div className="flex w-full flex-col gap-1.5">
+						<p className="text-xs text-muted-foreground">Topics that need questions able to move their next gate:</p>
+						<GateGapList gaps={gaps} titleOf={(key) => byKey.get(key)?.title ?? key} />
+					</div>
+				)}
 			</section>
 
 			{/* Root-Cause Radar */}

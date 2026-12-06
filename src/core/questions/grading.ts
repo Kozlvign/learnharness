@@ -10,7 +10,7 @@
  *  - "I don't know" is a miss.
  */
 
-import { clipMasteryLabel, type MasteryEventDraft } from "../mastery/contract.ts";
+import { clipMasteryLabel, MASTERY_ELAPSED_MS_MAX, type MasteryEventDraft } from "../mastery/contract.ts";
 import type { MissClass } from "../evidence.ts";
 import {
 	questionEntityKeys,
@@ -82,5 +82,14 @@ export function masteryDraftOfAttempt(question: QuestionRecord, attempt: Questio
 		...(attempt.missClass ? { missClass: attempt.missClass } : {}),
 		ref: { questionId: question.id, attemptId: attempt.id, runId: attempt.runId },
 		...(label ? { label } : {}),
+		...(elapsedMsOfAttempt(attempt) !== undefined ? { elapsedMs: elapsedMsOfAttempt(attempt) } : {}),
 	};
+}
+
+/** The attempt's answer time as the ledger keeps it (a whole number of ms,
+ *  at most an hour), or undefined when it was not timed. */
+export function elapsedMsOfAttempt(attempt: Pick<QuestionAttempt, "elapsedMs">): number | undefined {
+	const elapsedMs = attempt.elapsedMs;
+	if (typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return undefined;
+	return Math.min(MASTERY_ELAPSED_MS_MAX, Math.round(elapsedMs));
 }

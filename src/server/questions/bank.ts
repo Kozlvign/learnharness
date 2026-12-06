@@ -54,11 +54,13 @@ import {
 	type SmartNotebookId,
 } from "../../core/questions/filter.ts";
 import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, questionMixedContext, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
-import { gradeAnswer, masteryDraftOfAttempt } from "../../core/questions/grading.ts";
+import { elapsedMsOfAttempt, gradeAnswer, masteryDraftOfAttempt } from "../../core/questions/grading.ts";
 import { buildRunReport, runAttempts, type QuestionRunReport } from "../../core/questions/report.ts";
 import {
+	amendMasteryEventsElapsedMs,
 	DEFAULT_MASTERY_SOURCES,
 	masterySnapshot,
+	readMasteryEvents,
 	readMasterySettings,
 	recordMasteryEvents,
 	syncMastery,
@@ -96,6 +98,7 @@ export const DEFAULT_QUESTION_BANK_DEPS: QuestionBankDeps = {
 			} catch (err) {
 				console.error("[questions] the mastery sync failed; using the ledger as it is:", err);
 			}
+			backfillAttemptElapsedMsOnce();
 		}
 		return masterySnapshot();
 	},
@@ -108,6 +111,56 @@ export const DEFAULT_QUESTION_BANK_DEPS: QuestionBankDeps = {
 
 function nowIso(deps: QuestionBankDeps): string {
 	return new Date(deps.now()).toISOString();
+}
+
+// ─── answer times in the ledger ─────────────────────────────────────────────
+
+/**
+ * Give the ledger the answer times of bank answers recorded before the
+ * fluency axis existed: every attempt that was timed and whose event has no
+ * `elapsedMs` gets it, under the same event (nothing is duplicated). Safe to
+ * run again; does nothing while mastery recording is off. Returns how many
+ * events were amended.
+ */
+export function backfillAttemptElapsedMs(
+	options: {
+		enabled?: () => boolean;
+		events?: () => readonly MasteryEvent[];
+		attempts?: () => readonly QuestionAttempt[];
+		amend?: (amendments: Array<{ dedupeKey: string; elapsedMs: number }>) => number;
+	} = {},
+): number {
+	if (!(options.enabled ?? (() => readMasterySettings().enabled))()) return 0;
+	const missing = new Set(
+		(options.events ?? readMasteryEvents)()
+			.filter((event) => event.source === "questions" && event.elapsedMs === undefined)
+			.map((event) => event.dedupeKey),
+	);
+	if (missing.size === 0) return 0;
+	const amendments: Array<{ dedupeKey: string; elapsedMs: number }> = [];
+	for (const attempt of (options.attempts ?? readAttempts)()) {
+		const dedupeKey = `questions:${attempt.id}`;
+		const elapsedMs = elapsedMsOfAttempt(attempt);
+		if (elapsedMs === undefined || !missing.has(dedupeKey)) continue;
+		missing.delete(dedupeKey);
+		amendments.push({ dedupeKey, elapsedMs });
+	}
+	if (amendments.length === 0) return 0;
+	return (options.amend ?? ((list) => amendMasteryEventsElapsedMs(list)))(amendments);
+}
+
+const ELAPSED_BACKFILL_DONE = Symbol.for("lh.questions.elapsedBackfill");
+
+/** `backfillAttemptElapsedMs` once per process (the first synced read). */
+export function backfillAttemptElapsedMsOnce(): void {
+	const globalState = globalThis as typeof globalThis & { [ELAPSED_BACKFILL_DONE]?: boolean };
+	if (globalState[ELAPSED_BACKFILL_DONE]) return;
+	globalState[ELAPSED_BACKFILL_DONE] = true;
+	try {
+		backfillAttemptElapsedMs();
+	} catch (err) {
+		console.error("[questions] could not add answer times to the mastery ledger:", err);
+	}
 }
 
 // ─── topics ─────────────────────────────────────────────────────────────────
@@ -343,7 +396,8 @@ function filterContext(deps: QuestionBankDeps, stats: ReadonlyMap<string, Questi
 	const context: QuestionFilterContext = { stats, topics: bank.topics, notebooks: bank.notebooks };
 	if (withMastery) {
 		try {
-			context.mastery = { states: deps.masteryView({ sync: true }).states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf() };
+			const view = deps.masteryView({ sync: true });
+			context.mastery = { states: view.states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf(), calibration: view.calibration ?? null };
 		} catch (err) {
 			console.error("[questions] could not read the mastery ledger:", err);
 		}
@@ -586,7 +640,15 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 		if (mode === "exam") questions = sampleExam(questions, size ?? 10, id);
 	} else {
 		const view = deps.masteryView({ sync: true });
-		const input = { questions: bank.questions, stats, states: view.states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf(), size: size ?? CHALLENGE_DEFAULT_SIZE };
+		const input = {
+			questions: bank.questions,
+			stats,
+			states: view.states,
+			nowMs: deps.now(),
+			dayKeyOf: deps.dayKeyOf(),
+			size: size ?? CHALLENGE_DEFAULT_SIZE,
+			calibration: view.calibration ?? null,
+		};
 		let result;
 		if (mode === "challenge") {
 			result = buildMasteryChallenge(input);
@@ -597,7 +659,12 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 		}
 		const byId = new Map(bank.questions.map((question) => [question.id, question]));
 		questions = result.picks.map((pick) => byId.get(pick.questionId)!).filter(Boolean);
-		reasons = Object.fromEntries(result.picks.map((pick) => [pick.questionId, { entityKey: pick.entityKey, category: pick.category }]));
+		reasons = Object.fromEntries(
+			result.picks.map((pick) => [
+				pick.questionId,
+				{ entityKey: pick.entityKey, category: pick.category, gateMatched: pick.gateMatched, missingCodes: pick.missingCodes },
+			]),
+		);
 		gaps = result.gaps;
 	}
 
