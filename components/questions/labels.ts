@@ -16,6 +16,7 @@ import type {
 	QuestionSort,
 	QuestionStatus,
 	SmartNotebookId,
+	TriageSubtype,
 } from "@/src/core";
 
 export const KIND_LABEL: Record<BankQuestionKind, string> = {
@@ -87,6 +88,21 @@ export const MODE_LABEL: Record<QuestionRunMode, string> = {
 	exam: "Exam",
 	challenge: "Mastery challenge",
 	root_cause: "Prerequisite check",
+	triage: "Triage sprint",
+};
+
+/** A triage item's subtype (questions/triage.ts). */
+export const TRIAGE_SUBTYPE_LABEL: Record<TriageSubtype, string> = {
+	first_move: "First move",
+	surface_trap: "Surface trap",
+	dead_end: "Dead-end radar",
+};
+
+/** What each subtype asks, for tooltips. */
+export const TRIAGE_SUBTYPE_DETAIL: Record<TriageSubtype, string> = {
+	first_move: "Which principle governs, which constraint binds, or which first move works",
+	surface_trap: "Same dressing with a different structure, or different dressings with the same one",
+	dead_end: "Whether an opening move leads somewhere or stalls",
 };
 
 export const OUTCOME_LABEL: Record<QuestionOutcome, string> = {
@@ -122,6 +138,7 @@ export const CATEGORY_LABEL: Record<ChallengeCategory, string> = {
 	regressed: "Slipped back",
 	leech: "Flashcard leech",
 	"linked-miss": "Missed in a linked concept",
+	"prereq-alert": "Prerequisite slipped",
 	fragile: "Fragile",
 	ready: "Ready to master",
 	aging: "Fading",

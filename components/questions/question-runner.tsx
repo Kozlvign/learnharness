@@ -1,7 +1,10 @@
 "use client";
 /**
  * A run of questions (fork feature, docs/questions-and-mastery.md): a
- * practice drill, an exam, a mastery challenge or a prerequisite check.
+ * practice drill, an exam, a mastery challenge, a prerequisite check or a
+ * triage sprint (a calm pace bar over each triage item). A reconsolidation
+ * check asks a confidence for every answer, whatever the setting; a sure-
+ * and-wrong answer offers its autopsy (hypercorrection-autopsy.tsx).
  *
  *  - Drill, challenge, prerequisite check: each answer is graded at once and
  *    moves the mastery ledger; the answer key follows.
@@ -42,6 +45,7 @@ import {
 	sendQuestionToAnkiApi,
 	updateQuestionApi,
 	type AnswerPayload,
+	type AutopsyInput,
 	type QuestionAnswerTransition,
 	type QuestionRunView,
 } from "./api";
@@ -50,6 +54,7 @@ import { GateGapList } from "./gate-gap-list";
 import { QuestionSideChat } from "./question-side-chat";
 import { RunReport } from "./run-report";
 import { KIND_LABEL, MODE_LABEL } from "./labels";
+import { TriageRunnerBar } from "./triage-runner-bar";
 
 /** The question bank's notebook: one pseudo-session for every run. */
 export const QUESTION_BANK_NOTEBOOK_ID = "question-bank";
@@ -91,7 +96,7 @@ function markStudy() {
 export function QuestionRunner({
 	runId,
 	startAt,
-	requireConfidence,
+	requireConfidence: requireConfidenceSetting,
 	ankiEnabled = false,
 	onGenerateMissing,
 }: {
@@ -155,6 +160,7 @@ export function QuestionRunner({
 	});
 
 	const run = view?.run ?? null;
+	const requireConfidence = requireConfidenceSetting || run?.forceConfidence === true;
 	const questions = useMemo(() => view?.questions ?? [], [view]);
 	const question = questions[index] ?? null;
 	const exam = run?.feedback === "end";
@@ -363,6 +369,15 @@ export function QuestionRunner({
 			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not save the miss.");
+		}
+	}, [attempt, question]);
+
+	const saveAutopsy = useCallback(async (autopsy: AutopsyInput | null) => {
+		if (!attempt || !question) return;
+		const result = await regradeApi(attempt.id, { autopsy });
+		if (result.attempt) {
+			const graded = result.attempt;
+			setView((prev) => (prev ? { ...prev, attempts: { ...prev.attempts, [question.id]: graded } } : prev));
 		}
 	}, [attempt, question]);
 
@@ -716,6 +731,14 @@ export function QuestionRunner({
 						</div>
 						{question ? (
 							<>
+								{run.mode === "triage" && question.triage && (
+									<TriageRunnerBar
+										key={`triage-${question.id}`}
+										meta={question.triage}
+										{...(attempt ? { answeredMs: attempt.elapsedMs } : {})}
+										priorMs={elapsed.current[question.id] ?? 0}
+									/>
+								)}
 								<QuestionCard
 									key={question.id}
 									question={question}
@@ -747,6 +770,9 @@ export function QuestionRunner({
 									onSendToAnki={() => void sendToAnki()}
 									practiceBusy={practiceBusy}
 									onStartPractice={() => void startPractice()}
+									onSaveAutopsy={saveAutopsy}
+									{...(view.bugSlugs ? { bugSlugs: view.bugSlugs } : {})}
+									keyTitles={view.titles}
 								/>
 								{sideChatFor === question.id && (
 									<QuestionSideChat

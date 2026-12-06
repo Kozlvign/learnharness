@@ -28,13 +28,14 @@ import {
 	XIcon,
 	ZapIcon,
 } from "lucide-react";
-import { messageAnchorId, stageRank, type MasteryEntityDetail } from "@/src/core";
+import { messageAnchorId, stageRank, type BugLibraryView, type MasteryEntityDetail } from "@/src/core";
 import { startExecutionDrillApi, startFluencyDrillApi, startGateGenerateApi } from "@/components/questions/api";
 import { useAppearance } from "@/components/settings/appearance";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fetchMasteryEntity } from "./api";
 import {
+	CENTRALITY_TIER_LABEL,
 	DIRECTION_LABEL,
 	FLUENCY_LABEL,
 	FRESHNESS_LABEL,
@@ -52,6 +53,7 @@ import {
 	retrievabilityHeatHex,
 } from "./helpers";
 import { MasteryStageGlyph } from "./mastery-strip";
+import { EntityBugSection } from "./bug-library-panel";
 
 export function MasteryEntityDrawer({
 	entityKey,
@@ -61,6 +63,10 @@ export function MasteryEntityDrawer({
 	onCheckPrerequisites,
 	onGenerateForEntity,
 	busyAction,
+	bugLibrary,
+	titleOf,
+	onVaccine,
+	busyPairId,
 }: {
 	entityKey: string;
 	onClose(): void;
@@ -69,6 +75,11 @@ export function MasteryEntityDrawer({
 	onCheckPrerequisites(entityKey: string): void;
 	onGenerateForEntity(entityKey: string, title: string): void;
 	busyAction?: boolean;
+	/** The Personal Bug Library and the confusable pairs (mastery/bugs.ts). */
+	bugLibrary?: BugLibraryView;
+	titleOf?(key: string): string;
+	onVaccine?(pairId: string): void;
+	busyPairId?: string | null;
 }) {
 	const router = useRouter();
 	const [detail, setDetail] = useState<MasteryEntityDetail | null>(null);
@@ -246,6 +257,26 @@ export function MasteryEntityDrawer({
 									Missed in a linked concept on {formatShortDate(entity.bridgedAlertAt)} — recheck it here.
 								</p>
 							)}
+							{entity.prereqAlert && (
+								<p data-testid="mastery-prereq-alert" className="flex flex-wrap items-center gap-1.5 text-xs text-[color:var(--lh-warning)]">
+									<TriangleAlertIcon className="size-3.5 shrink-0" />
+									{detail.prereqAlertSource ? (
+										<>
+											<span>{entity.prereqAlert.depth === 2 ? "A prerequisite two levels up slipped" : "A prerequisite slipped"}:</span>
+											<button
+												type="button"
+												onClick={() => onSelectEntity(detail.prereqAlertSource!.key)}
+												className="font-medium underline-offset-2 hover:underline"
+											>
+												<span data-lh-i18n="off">{detail.prereqAlertSource.title}</span>
+											</button>
+										</>
+									) : (
+										<span>A prerequisite slipped</span>
+									)}
+									<span>on {formatShortDate(entity.prereqAlert.at)} — recheck this before building on it.</span>
+								</p>
+							)}
 							{entity.leechAt && (
 								<p data-testid="mastery-leech" className="flex items-center gap-1.5 text-xs text-[color:var(--lh-warning)]">
 									<TriangleAlertIcon className="size-3.5 shrink-0" />
@@ -289,6 +320,19 @@ export function MasteryEntityDrawer({
 									<p className="text-[11px] text-muted-foreground">
 										{entity.freshness.calibrated ? "Curve calibrated on your own spaced re-tests." : "Default memory curve (not yet calibrated on your re-tests)."}
 									</p>
+									{entity.centrality && (
+										<p data-testid="mastery-centrality" className="text-[11px] text-muted-foreground">
+											{entity.centrality.tier ? (
+												<>
+													<span className="font-medium text-foreground">{CENTRALITY_TIER_LABEL[entity.centrality.tier]}</span> ·{" "}
+													{entity.centrality.transitiveDependents} topic{entity.centrality.transitiveDependents === 1 ? "" : "s"} build on it ({entity.centrality.directDependents} directly) ·{" "}
+												</>
+											) : (
+												"Outside the prerequisite map · "
+											)}
+											kept fresh above {formatRetrievability(entity.centrality.rTargetFresh)}, recheck below {formatRetrievability(entity.centrality.rTargetDue)}.
+										</p>
+									)}
 								</div>
 							)}
 
@@ -453,6 +497,17 @@ export function MasteryEntityDrawer({
 									})}
 								</ul>
 							</section>
+						)}
+
+						{bugLibrary && (
+							<EntityBugSection
+								library={bugLibrary}
+								entityKey={entityKey}
+								titleOf={titleOf ?? ((key) => key)}
+								onSelectEntity={onSelectEntity}
+								{...(onVaccine ? { onVaccine } : {})}
+								{...(busyPairId !== undefined ? { busyPairId } : {})}
+							/>
 						)}
 
 						{/* The same idea in the other universes (bridge.ts) */}

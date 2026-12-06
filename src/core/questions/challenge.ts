@@ -8,10 +8,14 @@
  *  - An exam samples the filtered questions with a seeded shuffle.
  *  - A mastery challenge picks one question per topic, in this order:
  *    topics that regressed, flashcard leeches, topics missed in a linked
- *    concept, fragile ones (attempted or familiar), proficient ones ready to
- *    become mastered (spaced since they became proficient), then mastered
- *    or proficient ones whose freshness is aging or due (lowest
- *    retrievability R(t) first).
+ *    concept, topics whose prerequisite was knocked out (fire.ts), fragile
+ *    ones (attempted or familiar), proficient ones ready to become mastered
+ *    (spaced since they became proficient), then mastered or proficient
+ *    ones whose freshness is aging or due by their own R target (lowest
+ *    retrievability R(t) first). Under an exam deadline (deadline.ts),
+ *    what reaches the exam below its target comes first among those, by
+ *    the expected gain on the day; a deadline's sprint (`deadlineId`)
+ *    keeps to its scope.
  *  - The question is chosen for the topic's pending gate (gate-aware):
  *    `deriveGateSpec` reads the engine's next gate and says which format and
  *    rung a correct answer must have to move it; every eligible question
@@ -30,9 +34,11 @@
  */
 
 import { ancestorsOf, findRootCauseSuspects, type MasteryDag } from "../mastery/dag.ts";
+import { deadlinePriorities } from "../mastery/deadline.ts";
 import { computeNextGate, emptyMasteryState, REPEAT_QUESTION_WINDOW_DAYS } from "../mastery/engine.ts";
+import { retrievabilityTargetsOf } from "../mastery/fire.ts";
 import { computeFreshness, DAY_MS, isMasterySpaced, MASTERY_SPACING_MIN_HOURS, type FreshnessCalibration } from "../mastery/freshness.ts";
-import { stageRank, type MasteryEntityState, type MasteryGateRequirement } from "../mastery/contract.ts";
+import { stageRank, type MasteryDeadline, type MasteryEntityState, type MasteryGateRequirement } from "../mastery/contract.ts";
 import {
 	questionEntityKeys,
 	type BankQuestionKind,
@@ -69,7 +75,7 @@ export function runMixedContext(
 /**
  * Per-question genuine mixed context:
  *  - False if the run isn't mixed or the learner revealed the hidden topic.
- *  - True for exam/challenge runs (blind & interleaved).
+ *  - True for exam/challenge/triage runs (blind & interleaved).
  *  - For sequential drills/root_cause, true only when the previous question
  *    came from a different primary topic (so blocked runs never fake interleaving).
  */
@@ -80,7 +86,7 @@ export function questionMixedContext(
 	topicRevealed = false,
 ): boolean {
 	if (!run.mixedContext || topicRevealed) return false;
-	if (run.mode === "exam" || run.mode === "challenge") return true;
+	if (run.mode === "exam" || run.mode === "challenge" || run.mode === "triage") return true;
 	const idx = questions.findIndex((q) => q.id === questionId);
 	if (idx <= 0) return true;
 	return primaryKeyOf(questions[idx]!) !== primaryKeyOf(questions[idx - 1]!);
@@ -173,6 +179,13 @@ export interface ChallengeInput {
 	size?: number;
 	/** The learner's calibrated FSRS curve (fsrs.ts), for the aging order. */
 	calibration?: FreshnessCalibration | null;
+	/** The prerequisite DAG: each entity's own R target (fire.ts). */
+	dag?: MasteryDag | null;
+	/** Exam deadlines (deadline.ts) and how to resolve their scopes. */
+	deadlines?: readonly MasteryDeadline[];
+	deadlineScopeOf?: (deadline: MasteryDeadline) => Iterable<string>;
+	/** A deadline's sprint: only its scope, ordered for its exam. */
+	deadlineId?: string;
 }
 
 interface Candidate {
@@ -182,32 +195,61 @@ interface Candidate {
 	order: number;
 }
 
-function challengeCandidates(
-	states: ReadonlyMap<string, MasteryEntityState>,
-	nowMs: number,
-	dayKeyOf: (ms: number) => string,
-	calibration?: FreshnessCalibration | null,
-): Candidate[] {
+/** The entities a deadline sprint keeps to, and each one's exam priority. */
+function deadlineContext(input: ChallengeInput): { scope: ReadonlySet<string> | null; priorities: ReadonlyMap<string, number> } {
+	const deadlines = input.deadlines ?? [];
+	if (deadlines.length === 0 || !input.deadlineScopeOf) return { scope: null, priorities: new Map() };
+	const sprint = input.deadlineId ? deadlines.find((deadline) => deadline.id === input.deadlineId) : undefined;
+	const active = sprint ? [sprint] : deadlines;
+	const priorities = deadlinePriorities(active, input.deadlineScopeOf, {
+		states: input.states,
+		nowMs: input.nowMs,
+		calibration: input.calibration,
+		dag: input.dag,
+	});
+	return { scope: sprint ? new Set(input.deadlineScopeOf(sprint)) : null, priorities };
+}
+
+function challengeCandidates(input: ChallengeInput): Candidate[] {
+	const { states, nowMs, dayKeyOf, calibration } = input;
 	const nowIso = new Date(nowMs).toISOString();
+	const { scope, priorities } = deadlineContext(input);
 	const out: Candidate[] = [];
 	for (const state of states.values()) {
-		const freshness = computeFreshness(state, nowMs, calibration);
+		if (scope && !scope.has(state.key)) continue;
+		const freshness = computeFreshness(state, nowMs, calibration, retrievabilityTargetsOf(input.dag, state.key));
+		const examPriority = priorities.get(state.key) ?? 0;
 		if (state.regressedAt && stageRank(state.stage) < stageRank(state.peakStage)) {
 			out.push({ key: state.key, category: "regressed", order: -Date.parse(state.regressedAt) });
 		} else if (state.leechAt) {
 			out.push({ key: state.key, category: "leech", order: -Date.parse(state.leechAt) });
 		} else if (state.bridgedAlertAt) {
 			out.push({ key: state.key, category: "linked-miss", order: -Date.parse(state.bridgedAlertAt) });
+		} else if (state.prereqAlertAt) {
+			out.push({ key: state.key, category: "prereq-alert", order: -Date.parse(state.prereqAlertAt) });
 		} else if ((state.stage === "attempted" || state.stage === "familiar") && state.lastGradedAt) {
 			out.push({ key: state.key, category: "fragile", order: -Date.parse(state.lastGradedAt) });
 		} else if (state.stage === "proficient" && state.openGaps.length === 0 && state.proficientAt && isMasterySpaced(state.proficientAt, nowIso, dayKeyOf)) {
 			out.push({ key: state.key, category: "ready", order: Date.parse(state.proficientAt) });
+		} else if (stageRank(state.stage) >= stageRank("proficient") && examPriority > 0) {
+			// Reaches an exam below its target: the biggest gain on the day first
+			// (negative orders sort before every retrievability).
+			out.push({ key: state.key, category: "aging", order: -examPriority });
 		} else if (stageRank(state.stage) >= stageRank("proficient") && freshness && freshness.state !== "fresh") {
 			// Lowest retrievability first: the closest to being forgotten.
 			out.push({ key: state.key, category: "aging", order: freshness.retrievability });
 		}
 	}
-	const rank: Record<ChallengeCategory, number> = { regressed: 0, leech: 1, "linked-miss": 2, fragile: 3, ready: 4, aging: 5, prerequisite: 6 };
+	const rank: Record<ChallengeCategory, number> = {
+		regressed: 0,
+		leech: 1,
+		"linked-miss": 2,
+		"prereq-alert": 3,
+		fragile: 4,
+		ready: 5,
+		aging: 6,
+		prerequisite: 7,
+	};
 	return out.sort((a, b) => rank[a.category] - rank[b.category] || a.order - b.order || a.key.localeCompare(b.key));
 }
 
@@ -321,8 +363,10 @@ export function diagnosticGateSpec(state: MasteryEntityState, nowMs: number, day
 	};
 }
 
-/** Whether a correct answer to `question` can move the gate `spec` describes. */
-export function questionMatchesGate(question: Pick<QuestionRecord, "id" | "kind" | "rung">, spec: QuestionGateSpec): boolean {
+/** Whether a correct answer to `question` can move the gate `spec` describes
+ *  (a triage item moves nothing past familiar; triage.ts). */
+export function questionMatchesGate(question: Pick<QuestionRecord, "id" | "kind" | "rung"> & Partial<Pick<QuestionRecord, "triage">>, spec: QuestionGateSpec): boolean {
+	if (question.triage && spec.nextStage !== "attempted" && spec.nextStage !== "familiar") return false;
 	if (spec.excludeKinds?.includes(question.kind)) return false;
 	if (spec.excludeQuestionIds?.includes(question.id)) return false;
 	const min = question.kind === "open" ? (spec.openMinRung ?? spec.minRung) : spec.minRung;
@@ -439,7 +483,7 @@ export function buildMasteryChallenge(input: ChallengeInput): ChallengeResult {
 	const taken = new Set<string>();
 	const picks: ChallengePick[] = [];
 	const gaps: QuestionGap[] = [];
-	for (const candidate of challengeCandidates(input.states, input.nowMs, input.dayKeyOf, input.calibration)) {
+	for (const candidate of challengeCandidates(input)) {
 		if (picks.length >= size) break;
 		const state = input.states.get(candidate.key) ?? emptyMasteryState(candidate.key);
 		const spec = deriveGateSpec(state, input.nowMs, input.dayKeyOf);
@@ -478,7 +522,7 @@ export function buildRootCauseBattery(input: RootCauseInput): ChallengeResult {
 		: ancestorsOf(input.dag, input.entityKey).filter(({ key }) => {
 				const state = input.states.get(key);
 				if (!state || stageRank(state.stage) < stageRank("proficient")) return true;
-				return computeFreshness(state, input.nowMs, input.calibration)?.state === "due";
+				return computeFreshness(state, input.nowMs, input.calibration, retrievabilityTargetsOf(input.dag, key))?.state === "due";
 			}).map(({ key }) => key);
 	const byEntity = questionsByEntity(input.questions);
 	const taken = new Set<string>();

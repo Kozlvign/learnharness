@@ -4,11 +4,12 @@
  * edges for plan nodes, reasoning chains for graph propositions.
  *
  * Two uses, both pure:
- *  - implicit refresh (FIRe): an independent success on an advanced
- *    entity extends the freshness of its prerequisites up to three levels
- *    up, less at each level, when they are already familiar or above and
- *    have no open gap and no regression (it never changes a stage or
- *    hides a miss);
+ *  - implicit refresh (FIRe, fire.ts): an independent success on an
+ *    advanced entity credits its prerequisites up to four levels up, by
+ *    the weights of the edges on the way, when they are already familiar
+ *    or above and have no open gap and no regression (it never changes a
+ *    stage or hides a miss); a knocked-out prerequisite alerts what builds
+ *    on it;
  *  - root-cause radar: repeated or conceptual misses on an entity point at
  *    its weak, stale, unverified or slow (labored fundamental) prerequisites.
  *    The search crosses the links between universes (bridge.ts) at no
@@ -29,13 +30,24 @@ import {
 	type MasteryStage,
 } from "./contract.ts";
 import type { MasteryBridgeIndex } from "./bridge.ts";
+import { retrievabilityTargetsOf } from "./fire.ts";
 import { computeFluency } from "./fluency.ts";
 import { computeFreshness, DAY_MS, stabilityOf, type FreshnessCalibration } from "./freshness.ts";
+
+/** Where an edge comes from: a plan's tree, an Atlas `requires` macro edge
+ *  (between two plans), or a reasoning chain of the knowledge graph. Sets
+ *  its FIRe weight (fire.ts). */
+export const MASTERY_DAG_EDGE_KINDS = ["plan-tree", "atlas-requires", "graph-chain"] as const;
+export type MasteryDagEdgeKind = (typeof MASTERY_DAG_EDGE_KINDS)[number];
 
 /** `from` is a prerequisite of `to`. */
 export interface MasteryDagEdge {
 	from: string;
 	to: string;
+	/** Where it comes from (absent on edges stored before kinds existed). */
+	kind?: MasteryDagEdgeKind;
+	/** An explicit encompassing weight in (0, 1], over the kind's. */
+	weight?: number;
 }
 
 export interface MasteryDag {
@@ -45,6 +57,10 @@ export interface MasteryDag {
 	dependents: ReadonlyMap<string, readonly string[]>;
 	/** Linked entities in other universes (bridge.ts): the same idea. */
 	equivalents?: ReadonlyMap<string, readonly string[]>;
+	/** Each kinded edge's kind, by `${from}\u0000${to}` (fire.ts). */
+	edgeKinds?: ReadonlyMap<string, MasteryDagEdgeKind>;
+	/** Each explicitly weighted edge's weight, by `${from}\u0000${to}`. */
+	edgeWeights?: ReadonlyMap<string, number>;
 }
 
 export const EMPTY_MASTERY_DAG: MasteryDag = { prerequisites: new Map(), dependents: new Map() };
@@ -56,6 +72,8 @@ export const BRIDGE_HOPS_MAX = 2;
 export function buildMasteryDag(edges: Iterable<MasteryDagEdge>, bridges?: Pick<MasteryBridgeIndex, "equivalents">): MasteryDag {
 	const prerequisites = new Map<string, string[]>();
 	const dependents = new Map<string, string[]>();
+	const edgeKinds = new Map<string, MasteryDagEdgeKind>();
+	const edgeWeights = new Map<string, number>();
 	const seen = new Set<string>();
 	for (const edge of edges) {
 		if (!edge.from || !edge.to || edge.from === edge.to) continue;
@@ -64,11 +82,17 @@ export function buildMasteryDag(edges: Iterable<MasteryDagEdge>, bridges?: Pick<
 		seen.add(id);
 		(prerequisites.get(edge.to) ?? prerequisites.set(edge.to, []).get(edge.to)!).push(edge.from);
 		(dependents.get(edge.from) ?? dependents.set(edge.from, []).get(edge.from)!).push(edge.to);
+		if (edge.kind && (MASTERY_DAG_EDGE_KINDS as readonly string[]).includes(edge.kind)) edgeKinds.set(id, edge.kind);
+		if (typeof edge.weight === "number" && edge.weight > 0 && edge.weight <= 1) edgeWeights.set(id, edge.weight);
 	}
-	if (!bridges || bridges.equivalents.size === 0) return { prerequisites, dependents };
+	const dag: { -readonly [K in keyof MasteryDag]: MasteryDag[K] } = { prerequisites, dependents };
+	if (edgeKinds.size > 0) dag.edgeKinds = edgeKinds;
+	if (edgeWeights.size > 0) dag.edgeWeights = edgeWeights;
+	if (!bridges || bridges.equivalents.size === 0) return dag;
 	const equivalents = new Map<string, string[]>();
 	for (const [key, list] of bridges.equivalents) equivalents.set(key, list.map((equivalent) => equivalent.key));
-	return { prerequisites, dependents, equivalents };
+	dag.equivalents = equivalents;
+	return dag;
 }
 
 /** The entities linked to `key` within `BRIDGE_HOPS_MAX` links, not
@@ -97,7 +121,7 @@ function treeEdges(chatId: string, tree: PlanTree | undefined): MasteryDagEdge[]
 	const ids = new Set(tree.nodes.map((node) => node.id));
 	return tree.edges
 		.filter((edge) => ids.has(edge.from) && ids.has(edge.to))
-		.map((edge) => ({ from: planEntityKey(chatId, edge.from), to: planEntityKey(chatId, edge.to) }));
+		.map((edge): MasteryDagEdge => ({ from: planEntityKey(chatId, edge.from), to: planEntityKey(chatId, edge.to), kind: "plan-tree" }));
 }
 
 /** Nodes with no prerequisite inside the tree, and nodes nothing inside it
@@ -135,7 +159,7 @@ export function planDagEdges(chatId: string, record: { tree?: PlanTree; atlas?: 
 			if (owner.get(sink) !== macro.from) continue;
 			for (const source of sources) {
 				if (owner.get(source) !== macro.to) continue;
-				edges.push({ from: planEntityKey(chatId, sink), to: planEntityKey(chatId, source) });
+				edges.push({ from: planEntityKey(chatId, sink), to: planEntityKey(chatId, source), kind: "atlas-requires" });
 			}
 		}
 	}
@@ -147,7 +171,7 @@ export function graphDagEdges(chains: ReadonlyArray<Pick<GraphChain, "premises" 
 	const edges: MasteryDagEdge[] = [];
 	for (const chain of chains) {
 		for (const premise of chain.premises) {
-			if (premise !== chain.conclusion) edges.push({ from: graphEntityKey(premise), to: graphEntityKey(chain.conclusion) });
+			if (premise !== chain.conclusion) edges.push({ from: graphEntityKey(premise), to: graphEntityKey(chain.conclusion), kind: "graph-chain" });
 		}
 	}
 	return edges;
@@ -205,9 +229,10 @@ export function outDegreeOf(dag: MasteryDag, key: string): { direct: number; tra
 
 // ─── implicit refresh ───────────────────────────────────────────────────────
 
-/** A dependent's success extends a prerequisite's freshness by this share
- *  of its stability, by distance: a direct prerequisite, then two and
- *  three levels up (FIRe). */
+/** @deprecated The engine credits prerequisites by edge weights (fire.ts,
+ *  `computeFireWeights`); kept for older imports. A dependent's success
+ *  extended a prerequisite's freshness by this share of its stability, by
+ *  distance: a direct prerequisite, then two and three levels up. */
 export const IMPLICIT_REFRESH_SHARES = [0.4, 0.2, 0.1] as const;
 /** The direct prerequisite's share. */
 export const IMPLICIT_REFRESH_SHARE = IMPLICIT_REFRESH_SHARES[0];
@@ -233,6 +258,7 @@ export function extendFreshnessBy(state: MasteryEntityState, atIso: string, shar
 }
 
 /**
+ * @deprecated See `applyFireImplicitCredit` (fire.ts).
  * The prerequisite's state after a dependent's independent success at
  * `atIso`, `depth` levels below it, or null when nothing changes: only
  * entities familiar or above, with no open gap and no regression, are
@@ -247,8 +273,9 @@ export function applyImplicitRefresh(state: MasteryEntityState, atIso: string, d
 	return extendFreshnessBy(state, atIso, share);
 }
 
-/** The ancestors a success on `keys` refreshes, each at its nearest
- *  distance (at most `IMPLICIT_REFRESH_MAX_DEPTH`), never one of `keys`. */
+/** @deprecated See `computeFireWeights` (fire.ts). The ancestors a success
+ *  on `keys` refreshes, each at its nearest distance (at most
+ *  `IMPLICIT_REFRESH_MAX_DEPTH`), never one of `keys`. */
 export function implicitRefreshTargets(keys: readonly string[], prerequisitesOf: (key: string) => readonly string[]): Map<string, number> {
 	const out = new Map<string, number>();
 	const own = new Set(keys);
@@ -329,7 +356,7 @@ export function findRootCauseSuspects(
 			if (stage === "not_started") reasons.push("unverified");
 			if (stage === "attempted") reasons.push("fragile");
 			if (stage === "familiar") reasons.push("familiar-only");
-			if (pre && computeFreshness(pre, nowMs, options.calibration)?.state === "due") reasons.push("due");
+			if (pre && computeFreshness(pre, nowMs, options.calibration, retrievabilityTargetsOf(dag, ancestor.key))?.state === "due") reasons.push("due");
 			if (pre && pre.openGaps.length > 0) reasons.push("open-gap");
 			if (pre && stageRank(stage) >= stageRank("proficient")) {
 				const fluency = computeFluency(pre, dag);

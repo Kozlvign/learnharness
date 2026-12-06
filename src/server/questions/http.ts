@@ -22,10 +22,14 @@
  *   POST   /api/questions/runs/<id>/finish      finish (an exam is graded now)
  *   POST   /api/questions/runs/<id>/grade       { questionId, selfGrade }: an open
  *                                               exam answer, after the exam
- *   PATCH  /api/questions/attempts/<id>         { selfGrade } | { missClass }
+ *   PATCH  /api/questions/attempts/<id>         { selfGrade } | { missClass } | { autopsy }
+ *   POST   /api/questions/reconsolidation-run   { taskIds? }: a twin per due task
+ *   POST   /api/questions/reconsolidation-twin  { taskId }: a 2-twin job
+ *   POST   /api/questions/discrimination-vaccine { pairId } | { entityA, entityB }
  *   GET    /api/questions/settings
  *   PATCH  /api/questions/settings             { requireConfidence? }
- *   GET    /api/questions/links?q=              plan nodes and propositions to link
+ *   GET    /api/questions/links?q=[&topics=1]   plan nodes and propositions to link
+ *                                               (and bank topics, when asked)
  *
  * Writes need the same-origin rule and the `x-learnharness-questions`
  * header. Errors carry `{ error }`.
@@ -85,8 +89,20 @@ import {
 	startFluencyDrill,
 	startGateGenerate,
 	startGenerateJob,
+	startTriageSprint,
 } from "./generate-pipeline.ts";
 import { readQuestionBankSettings, readQuestionJobs, saveQuestionBankSettings } from "./store.ts";
+import { knownBugSlugs, reconsolidationQueue, startDiscriminationVaccine, startReconsolidationRun, startReconsolidationTwin } from "./reconsolidation.ts";
+
+/** The queue for the bank's banner; never fails the bank's read. */
+function queueOf(deps: QuestionBankDeps): ReturnType<typeof reconsolidationQueue> {
+	try {
+		return reconsolidationQueue(deps);
+	} catch (err) {
+		console.error("[questions] could not read the reconsolidation queue:", err);
+		return { tasks: [], due: 0, missingTwins: 0 };
+	}
+}
 
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 /** A question with its solution, steps and commentary fits well inside. */
@@ -169,7 +185,7 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 		async rootResponse(request: Request): Promise<Response> {
 			const body = await guard(request);
 			if (body instanceof Response) return body;
-			if (request.method === "GET") return attempt(() => ({ ...bankOverview(deps), ankiEnabled: ankiSettings().enabled }));
+			if (request.method === "GET") return attempt(() => ({ ...bankOverview(deps), reconsolidation: queueOf(deps), ankiEnabled: ankiSettings().enabled }));
 			if (request.method === "POST") return attempt(() => ({ question: createQuestion(body, deps) }), 201);
 			return methodNotAllowed();
 		},
@@ -240,7 +256,7 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 		async runResponse(request: Request, id: string): Promise<Response> {
 			const body = await guard(request, id);
 			if (body instanceof Response) return body;
-			return attempt(() => runView(id, deps));
+			return attempt(() => ({ ...runView(id, deps), bugSlugs: knownBugSlugs(deps) }));
 		},
 
 		/** POST /api/questions/runs/<id>/answer. */
@@ -289,8 +305,9 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 		async linksResponse(request: Request): Promise<Response> {
 			const body = await guard(request);
 			if (body instanceof Response) return body;
-			const q = (new URL(request.url).searchParams.get("q") ?? "").slice(0, 200);
-			return attempt(() => ({ options: searchLinkTargets(q, deps) }));
+			const params = new URL(request.url).searchParams;
+			const q = (params.get("q") ?? "").slice(0, 200);
+			return attempt(() => ({ options: searchLinkTargets(q, deps, 30, { topics: params.get("topics") === "1" }) }));
 		},
 
 		/** POST /api/questions/sources (multipart file upload → converted source). */
@@ -359,6 +376,43 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 			if (body instanceof Response) return body;
 			return attemptAsync(async () => {
 				const result = await startFluencyDrill(body, { bankDeps: deps });
+				return json(result, result.kind === "run" ? 201 : 202);
+			});
+		},
+
+		/** POST /api/questions/triage-sprint (hybrid: instant triage run or a Commit & Check job of triage items). */
+		async triageSprintResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => {
+				const result = await startTriageSprint(body, { bankDeps: deps });
+				return json(result, result.kind === "run" ? 201 : 202);
+			});
+		},
+
+		/** POST /api/questions/reconsolidation-run (a twin per due task; the tasks with none come back). */
+		async reconsolidationRunResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => {
+				const result = startReconsolidationRun(body, deps);
+				return json(result, result.run ? 201 : 200);
+			});
+		},
+
+		/** POST /api/questions/reconsolidation-twin (2 structural twins, on the learner's click). */
+		async reconsolidationTwinResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => ({ job: await startReconsolidationTwin(body, { bankDeps: deps }) }), 202);
+		},
+
+		/** POST /api/questions/discrimination-vaccine (hybrid: instant run or contrastive jobs). */
+		async discriminationVaccineResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => {
+				const result = await startDiscriminationVaccine(body, { bankDeps: deps });
 				return json(result, result.kind === "run" ? 201 : 202);
 			});
 		},
@@ -488,6 +542,10 @@ export const questionsGeneratePreflightResponse = http.generatePreflightResponse
 export const questionsGenerateResponse = http.generateResponse;
 export const questionsExecutionDrillResponse = http.executionDrillResponse;
 export const questionsFluencyDrillResponse = http.fluencyDrillResponse;
+export const questionsTriageSprintResponse = http.triageSprintResponse;
+export const questionsReconsolidationRunResponse = http.reconsolidationRunResponse;
+export const questionsReconsolidationTwinResponse = http.reconsolidationTwinResponse;
+export const questionsDiscriminationVaccineResponse = http.discriminationVaccineResponse;
 export const questionsGateGenerateResponse = http.gateGenerateResponse;
 export const questionsJobsResponse = http.jobsResponse;
 export const questionsJobResponse = http.jobResponse;

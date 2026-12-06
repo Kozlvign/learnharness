@@ -5,6 +5,7 @@
 import {
 	stageRank,
 	type BankQuestionKind,
+	type CentralityTier,
 	type FluencyState,
 	type FreshnessState,
 	type MasteryBridgeOrigin,
@@ -117,7 +118,8 @@ export type MasteryQuickFilter =
 	| "recheck"
 	| "overconfident"
 	| "gaps"
-	| "fluency";
+	| "fluency"
+	| "prereq-alert";
 
 export const QUICK_FILTER_LABEL: Record<MasteryQuickFilter, string> = {
 	all: "All",
@@ -131,6 +133,14 @@ export const QUICK_FILTER_LABEL: Record<MasteryQuickFilter, string> = {
 	overconfident: "Sure and wrong",
 	gaps: "Open gaps",
 	fluency: "Slow fundamentals",
+	"prereq-alert": "Prerequisite slipped",
+};
+
+/** The DAG tier that sets how fresh an entity is kept (fire.ts). */
+export const CENTRALITY_TIER_LABEL: Record<CentralityTier, string> = {
+	fundamental: "Fundamental",
+	intermediate: "Intermediate",
+	leaf: "Leaf",
 };
 
 export function gateRequirementLabel(req: MasteryGateRequirement): string {
@@ -185,6 +195,8 @@ export function matchesMasteryFilter(entity: MasteryEntityView, filter: MasteryQ
 			return entity.openGaps.length > 0;
 		case "fluency":
 			return entity.fluency?.state === "labored" && entity.fluency.isFundamental;
+		case "prereq-alert":
+			return Boolean(entity.prereqAlert);
 	}
 }
 

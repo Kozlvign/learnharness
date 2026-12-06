@@ -39,6 +39,7 @@ import { GLOSSARY_TOOL } from "./glossary/contract.ts";
 import { CHECK_VERDICT_TOOL } from "./mastery/contract.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { parseWorkedExample, WORKED_EXAMPLE_TOOL, type WorkedExampleData } from "./worked-example.ts";
+import { groupWorkedExampleSubgoals, hasWorkedExampleSubgoals } from "./worked-example-fading.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 
 /** The practice join context (owner-approved, 2026-10-06 export round):
@@ -81,16 +82,25 @@ function outcomeLabel(outcome: string): string {
 
 /** Fork (docs/worked-examples.md): a worked example as Markdown — the
  *  whole solution, whatever the learner had revealed. Continuation lines of
- *  a step are indented so multi-line work stays inside its list item. */
+ *  a step are indented so multi-line work stays inside its list item. Steps
+ *  under a subgoal follow it in their own list, numbered on. */
 export function workedExampleMarkdown(example: WorkedExampleData): string {
 	const blocks: string[] = [];
 	if (example.title?.trim()) blocks.push(`**${example.title.trim()}**`);
 	if (example.source?.trim()) blocks.push(`*Source: ${example.source.trim()}*`);
 	blocks.push(`**Problem.** ${example.problem.trim()}`);
-	blocks.push(example.steps.map((step, index) => {
+	const stepLine = (step: WorkedExampleData["steps"][number], index: number) => {
 		const detail = step.detail.trim();
 		return `${index + 1}. **${step.label.trim()}**${detail ? ` — ${detail.replace(/\r?\n/g, "\n    ")}` : ""}`;
-	}).join("\n"));
+	};
+	if (hasWorkedExampleSubgoals(example)) {
+		for (const group of groupWorkedExampleSubgoals(example.steps)) {
+			if (group.subgoal) blocks.push(`*Subgoal: ${group.subgoal}*`);
+			blocks.push(group.steps.map(({ step, index }) => stepLine(step, index)).join("\n"));
+		}
+	} else {
+		blocks.push(example.steps.map(stepLine).join("\n"));
+	}
 	if (example.takeaway?.trim()) blocks.push(`**Takeaway.** ${example.takeaway.trim()}`);
 	return blocks.join("\n\n");
 }

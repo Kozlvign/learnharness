@@ -39,6 +39,14 @@ import {
 	type QuestionJobView,
 	type QuestionPreflightGenerate,
 } from "../../core/questions/jobs.ts";
+import {
+	TRIAGE_SPRINT_BANK_MIN,
+	TRIAGE_SPRINT_DEFAULT_SIZE,
+	TRIAGE_SPRINT_MAX_SIZE,
+	TRIAGE_SUBTYPES,
+	triageQuestionsInScope,
+	type TriageSubtype,
+} from "../../core/questions/triage.ts";
 import { stores } from "../stores.ts";
 import { createQuestionsBatch, createRun, DEFAULT_QUESTION_BANK_DEPS, QuestionBankError, type QuestionBankDeps } from "./bank.ts";
 import { questionBankRefusalMessage, resolveQuestionBankEngine } from "./engine.ts";
@@ -165,6 +173,9 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 		: [];
 	const executionDrill = r.executionDrill === true;
 	const fluencyDrill = r.fluencyDrill === true;
+	const triageSprint = r.triageSprint === true;
+	const reconsolidationTwin = r.reconsolidationTwin === true;
+	const discriminationVaccine = r.discriminationVaccine === true;
 
 	if (topicId && !readBank().topics.some((t) => t.id === topicId)) throw new QuestionBankError("Selected topic does not exist.", 400);
 	if (notebookId && !readBank().notebooks.some((n) => n.id === notebookId)) throw new QuestionBankError("Selected notebook does not exist.", 400);
@@ -182,6 +193,9 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 		tags,
 		...(executionDrill ? { executionDrill: true } : {}),
 		...(fluencyDrill ? { fluencyDrill: true } : {}),
+		...(triageSprint ? { triageSprint: true } : {}),
+		...(reconsolidationTwin ? { reconsolidationTwin: true } : {}),
+		...(discriminationVaccine ? { discriminationVaccine: true } : {}),
 	};
 }
 
@@ -211,16 +225,61 @@ const FLUENCY_DRILL_GUIDANCE = [
 	"- In commentary, show the fastest correct route in one line.",
 ].join("\n");
 
+const TRIAGE_SPRINT_GUIDANCE = [
+	"",
+	"STRUCTURAL TRIAGE SPRINT MODE (perceptual learning):",
+	"- Every item is mcq with `triage`: the learner recognizes the problem's structure in 10–15 seconds WITHOUT solving it. No number crunching, no long derivation.",
+	"- Realistic stems from the material's own domain (math, code, clinical cases, law, physics, business…), short enough to read in a few seconds.",
+	"- Balance the subtypes across the batch:",
+	"  · first_move: which principle governs, which constraint binds, or which first move works — including \"a premise is violated\" or \"the data are insufficient\" as the right option when true.",
+	"  · surface_trap: near-twin dressings that call for opposite principles, or different dressings that share one structure (an isomorphism); the learner must see past the surface.",
+	"  · dead_end: whether a stated opening move leads to a solution or stalls in a dead end, and why.",
+	"- Set `decisionAxis` (principle, constraint, first_step, viability, isomorphism) when it is clear.",
+	"- Distractors are the tempting structural misreadings: each keeps its `explanation` and a diagnostic `missClass`, mostly cue, discrimination or structural.",
+	"- In commentary, name the structural feature that decides the item in one or two lines.",
+].join("\n");
+
+const RECONSOLIDATION_TWIN_GUIDANCE = [
+	"",
+	"RECONSOLIDATION TWIN MODE (after a confident miss):",
+	"- The learner answered a question wrongly while sure of it. Write structural twins of that question: the same deep structure and the same deciding rule, on a new surface (another context, other values, other wording).",
+	"- Never reuse or paraphrase the original stem; a twin must stand on its own.",
+	"- Make the wrong rule the learner assumed tempting: one option (or the obvious first move) follows it, with an explanation of why it fails and missClass \"structural\".",
+	"- In commentary, state the correct rule in one line and contrast it with the wrong one.",
+].join("\n");
+
+const DISCRIMINATION_VACCINE_GUIDANCE = [
+	"",
+	"DISCRIMINATION VACCINE MODE (a confusable pair):",
+	"- The learner confuses two ideas. Every item is a minimal pair: a near-twin surface where one deciding feature points to the named idea and not to the other.",
+	"- One distractor is the answer the confused idea would give, with its explanation and missClass \"discrimination\".",
+	"- Short stems (30–60 seconds each), no long derivations.",
+	"- In commentary, name the one feature that tells the two ideas apart.",
+].join("\n");
+
 /** The title prefix of a drill preset, if any. */
 function drillTitlePrefix(params: QuestionGenerateParams): string | null {
 	if (params.executionDrill) return "Execution drill";
 	if (params.fluencyDrill) return "Fluency drill";
+	if (params.triageSprint) return "Triage sprint";
+	if (params.reconsolidationTwin) return "Reconsolidation twin";
+	if (params.discriminationVaccine) return "Discrimination vaccine";
 	return null;
 }
 
 /** Resolve the full grounding context for prompt / Atlas / Graph generation. */
 function buildGenerationContext(params: QuestionGenerateParams): BuiltGenerationContext {
-	const suffix = params.executionDrill ? EXECUTION_DRILL_GUIDANCE : params.fluencyDrill ? FLUENCY_DRILL_GUIDANCE : "";
+	const suffix = params.executionDrill
+		? EXECUTION_DRILL_GUIDANCE
+		: params.fluencyDrill
+			? FLUENCY_DRILL_GUIDANCE
+			: params.triageSprint
+				? TRIAGE_SPRINT_GUIDANCE
+				: params.reconsolidationTwin
+					? RECONSOLIDATION_TWIN_GUIDANCE
+					: params.discriminationVaccine
+						? DISCRIMINATION_VACCINE_GUIDANCE
+						: "";
 	const drillPrefix = drillTitlePrefix(params);
 	const src = params.source;
 	if (src.mode === "prompt") {
@@ -409,6 +468,7 @@ async function executeGenerateBatches(jobId: string, engine: PiEngine, deps: Gen
 						links: ctx.derivedLinks,
 						tags: params.tags,
 						existingStems,
+						...(params.triageSprint ? { triageSprint: true } : {}),
 					},
 					engine,
 					signal: controller.signal,
@@ -736,6 +796,111 @@ export async function startFluencyDrill(raw: unknown, deps: GenerateRunnerDeps =
 			links: [entityKey],
 			tags: ["fluency-drill"],
 			fluencyDrill: true,
+		},
+		deps,
+	);
+	return { kind: "job", job };
+}
+
+// ─── structural triage sprint ───────────────────────────────────────────────
+
+export type TriageSprintResult = ExecutionDrillResult;
+
+function stringList(value: unknown, max = 50): string[] {
+	return Array.isArray(value)
+		? [...new Set(value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))].slice(0, max)
+		: [];
+}
+
+/** The generation source of a sprint's scope, or null when it names none. */
+function triageGenerationSource(
+	scope: { entityKeys: string[]; topicIds: string[]; chatId?: string },
+	focus: string,
+): { source: QuestionGenerateSource; links: string[]; topicId?: string } | null {
+	const entityKey = scope.entityKeys[0];
+	if (entityKey) {
+		const parsed = parseEntityKey(entityKey);
+		if (parsed?.kind === "topic") return { source: { mode: "prompt", prompt: focus }, links: [], topicId: parsed.topicId };
+		return { source: generationSourceForEntity(entityKey, focus), links: [entityKey] };
+	}
+	const topicId = scope.topicIds[0];
+	if (topicId) return { source: { mode: "prompt", prompt: focus }, links: [], topicId };
+	if (scope.chatId) {
+		const record = stores.chatStore.getChat(scope.chatId);
+		const plan = record?.atlas?.plans.find((candidate) => candidate.id === record.atlas?.activePlanId) ?? record?.atlas?.plans.find((candidate) => candidate.tree?.nodes.length);
+		const nodes = (plan?.tree ?? record?.tree)?.nodes ?? [];
+		if (record && nodes.length > 0) {
+			return {
+				source: { mode: "atlas", chatId: record.id, ...(plan ? { planId: plan.id } : {}), nodeIds: nodes.slice(0, 20).map((node) => node.id), focus },
+				links: [],
+			};
+		}
+	}
+	return null;
+}
+
+/**
+ * A structural triage sprint (questions/triage.ts) over `{ entityKeys?,
+ * topicIds?, chatId?, subtypes?, size?, forceGenerate?, title? }`:
+ *  - When `!forceGenerate` and the bank already has ≥ 6 live triage items
+ *    in scope, starts a `triage` run of up to `size` (15) of them at once,
+ *    interleaving concepts and subtypes (zero AI calls);
+ *  - otherwise starts a Commit & Check job of `size` triage items
+ *    (`triageSprint`, tagged `triage`) about the scope's first entity, topic
+ *    or course. A scope is needed to generate.
+ */
+export async function startTriageSprint(raw: unknown, deps: GenerateRunnerDeps = {}): Promise<TriageSprintResult> {
+	const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const entityKeys = stringList(r.entityKeys).filter((key) => parseEntityKey(key) !== null);
+	const topicIds = stringList(r.topicIds);
+	const chatId = typeof r.chatId === "string" && r.chatId.trim() ? r.chatId.trim() : undefined;
+	const subtypes = stringList(r.subtypes).filter((subtype): subtype is TriageSubtype => (TRIAGE_SUBTYPES as readonly string[]).includes(subtype));
+	const size =
+		typeof r.size === "number" && Number.isInteger(r.size) ? Math.max(1, Math.min(TRIAGE_SPRINT_MAX_SIZE, r.size)) : TRIAGE_SPRINT_DEFAULT_SIZE;
+	const title = typeof r.title === "string" && r.title.trim() ? r.title.trim().slice(0, 120) : undefined;
+	const bankDeps = deps.bankDeps ?? DEFAULT_QUESTION_BANK_DEPS;
+	const bank = readBank();
+
+	if (r.forceGenerate !== true) {
+		const inScope = triageQuestionsInScope({ questions: bank.questions, entityKeys, topicIds, chatIds: chatId ? [chatId] : [], subtypes });
+		if (inScope.length >= TRIAGE_SPRINT_BANK_MIN) {
+			const { run } = createRun(
+				{
+					mode: "triage",
+					entityKeys,
+					topicIds,
+					...(chatId ? { chatIds: [chatId] } : {}),
+					subtypes,
+					size,
+					...(title ? { title: `Triage sprint · ${title}` } : {}),
+				},
+				bankDeps,
+			);
+			if (run) return { kind: "run", runId: run.id, count: run.questionIds.length, title: run.title };
+		}
+	}
+
+	const topicName = (topicId: string) => bank.topics.find((topic) => topic.id === topicId)?.name;
+	const subject = title ?? (topicIds[0] ? topicName(topicIds[0]) : undefined) ?? entityKeys[0] ?? "the selected material";
+	const focus = [
+		`Structural triage sprint for "${subject}".`,
+		"Items that train recognizing the problem's structure fast (which principle, which trap, which dead end), never solving it.",
+		subtypes.length > 0 ? `Subtypes: ${subtypes.join(", ")}.` : "Balance first_move, surface_trap and dead_end items.",
+	].join(" ");
+	const target = triageGenerationSource({ entityKeys, topicIds, ...(chatId ? { chatId } : {}) }, focus);
+	if (!target) throw new QuestionBankError("Not enough triage items yet (6 are needed). Choose a topic, a linked idea or a course to generate them.", 400);
+	if (target.topicId && !bank.topics.some((topic) => topic.id === target.topicId)) throw new QuestionBankError("Selected topic does not exist.", 400);
+	const job = await startGenerateJob(
+		{
+			source: target.source,
+			count: Math.min(QUESTION_GENERATE_COUNT_MAX, size),
+			kinds: ["mcq"],
+			rungMin: 2,
+			rungMax: 3,
+			...(target.topicId ? { topicId: target.topicId } : {}),
+			links: target.links,
+			tags: ["triage"],
+			triageSprint: true,
 		},
 		deps,
 	);

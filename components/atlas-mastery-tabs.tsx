@@ -204,6 +204,11 @@ export function MicroPlanMasteryPanel({
 												{e.overconfidentMissAt && (
 													<TriangleAlertIcon className="size-3 shrink-0 text-[color:var(--lh-warning)]" aria-label="Sure and wrong" />
 												)}
+												{e.prereqAlert && (
+													<span data-testid="atlas-node-prereq-alert" title="A prerequisite it builds on slipped: recheck this before building on it">
+														<TriangleAlertIcon className="size-3 shrink-0 text-[color:var(--lh-warning)]" aria-label="Prerequisite slipped" />
+													</span>
+												)}
 											</div>
 											<div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
 												{e.highestRung && <span>Rung {e.highestRung}</span>}
@@ -211,7 +216,15 @@ export function MicroPlanMasteryPanel({
 													<span className="text-[color:var(--lh-warning)]">{FRESHNESS_LABEL[e.freshness.state]}</span>
 												)}
 												{e.freshness && (
-													<span data-testid="atlas-node-retrievability" className="tabular-nums" title="Retrievability R(t): the chance you still recall it now">
+													<span
+														data-testid="atlas-node-retrievability"
+														className="tabular-nums"
+														title={
+															e.centrality
+																? `Retrievability R(t): the chance you still recall it now. Kept fresh above ${formatRetrievability(e.centrality.rTargetFresh)}, recheck below ${formatRetrievability(e.centrality.rTargetDue)}.`
+																: "Retrievability R(t): the chance you still recall it now"
+														}
+													>
 														R {formatRetrievability(e.freshness.retrievability)}
 													</span>
 												)}

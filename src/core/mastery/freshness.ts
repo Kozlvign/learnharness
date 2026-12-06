@@ -5,7 +5,9 @@
  * shown, freshness says how likely it still holds. It reads the continuous
  * retrievability R(t) of the FSRS curve (fsrs.ts), optionally calibrated on
  * the learner's own re-tests: fresh while R ≥ 0.90, aging while R ≥ 0.78,
- * then due ("recheck"). Time alone never lowers a stage. Pure; browser-safe.
+ * then due ("recheck"), or the entity's own bands by its centrality in the
+ * prerequisite DAG (fire.ts). Time alone never lowers a stage. Pure;
+ * browser-safe.
  */
 
 import { studyDayKey } from "../study-time/calendar.ts";
@@ -137,14 +139,27 @@ export function stabilityOf(state: Pick<MasteryEntityState, "halfLifeDays"> & Pa
 	return typeof stability === "number" && stability > 0 ? stability : null;
 }
 
+/** The retrievability bands freshness reads (fire.ts `retrievabilityTargetsOf`). */
+export interface FreshnessTargets {
+	/** Fresh while R is at least this… */
+	freshMin: number;
+	/** …due below this. */
+	dueBelow: number;
+	/** The entity's place in the DAG, echoed in the result. */
+	tier?: MasteryFreshness["centralityTier"] | null;
+}
+
 /**
  * An entity's freshness at `nowMs`, read from R(t) with the calibrated
- * curve when one is given; null below familiar (nothing to keep).
+ * curve when one is given; null below familiar (nothing to keep). With
+ * `targets` (the entity's dynamic R target by centrality, fire.ts) the
+ * bands and `dueAt` follow them; without, the default 0.90 / 0.78.
  */
 export function computeFreshness(
 	state: FreshnessInput,
 	nowMs: number,
 	calibration?: FreshnessCalibration | null,
+	targets?: FreshnessTargets | null,
 ): MasteryFreshness | null {
 	if (stageRank(state.stage) < stageRank("familiar")) return null;
 	const stability = stabilityOf(state);
@@ -155,14 +170,17 @@ export function computeFreshness(
 	const effective = stability * (calibration?.stabilityScale ?? FSRS_DEFAULT_STABILITY_SCALE);
 	const elapsedDays = Math.max(0, (nowMs - anchor) / DAY_MS);
 	const retrievability = retrievabilityAt(elapsedDays, effective, decay);
+	const freshMin = targets?.freshMin ?? RETRIEVABILITY_FRESH_MIN;
+	const dueBelow = targets?.dueBelow ?? RETRIEVABILITY_AGING_MIN;
 	return {
-		state: retrievability >= RETRIEVABILITY_FRESH_MIN ? "fresh" : retrievability >= RETRIEVABILITY_AGING_MIN ? "aging" : "due",
+		state: retrievability >= freshMin ? "fresh" : retrievability >= dueBelow ? "aging" : "due",
 		retrievability: Math.round(retrievability * 10_000) / 10_000,
 		stabilityDays: Math.round(effective * 100) / 100,
 		difficulty: Math.round((state.memoryDifficulty ?? FSRS_DEFAULT_DIFFICULTY) * 100) / 100,
 		elapsedDays: Math.round(elapsedDays * 100) / 100,
 		halfLifeDays: Math.round(intervalForRetrievability(effective, RETRIEVABILITY_HALF, decay) * 100) / 100,
-		dueAt: new Date(anchor + intervalForRetrievability(effective, RETRIEVABILITY_AGING_MIN, decay) * DAY_MS).toISOString(),
+		dueAt: new Date(anchor + intervalForRetrievability(effective, dueBelow, decay) * DAY_MS).toISOString(),
 		calibrated: calibration?.calibrated ?? false,
+		...(targets ? { targetFreshMin: freshMin, targetDueBelow: dueBelow, ...(targets.tier ? { centralityTier: targets.tier } : {}) } : {}),
 	};
 }

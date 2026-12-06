@@ -12,6 +12,9 @@
  *    grades only in prose is `ungraded`.
  *  - Practice: every concluded problem with targets (src/core/evidence.ts).
  *    Dismissed problems are no practice.
+ *  - A teach miss keeps its autopsy (bugs.ts) from `record_check_verdict`;
+ *    a confident miss with a gap slug and no bug named takes the gap as its
+ *    bug.
  *
  * Browser-safe.
  */
@@ -25,13 +28,16 @@ import { readPluginQuestionMessageAnnotation } from "../plugin-questions.ts";
 import { normalizeQuizType, questionHints, TEACH_INTENTS } from "../question-core.ts";
 import {
 	CHECK_VERDICT_TOOL,
+	CONFIDENCE_CERTAIN_FROM,
 	clipMasteryLabel,
 	graphEntityKey,
 	MASTERY_ELAPSED_MS_MAX,
+	normalizeBugSlug,
 	parseCheckVerdictDetails,
 	parseEntityKey,
 	planEntityKey,
 	type CheckVerdictRecord,
+	type MasteryAutopsy,
 	type MasteryEntity,
 	type MasteryEventDraft,
 } from "./contract.ts";
@@ -82,6 +88,26 @@ function isoOf(ms: unknown): string | null {
 }
 
 type ToolResultMessage = Extract<LhMessage, { role: "toolResult" }>;
+
+/** A teach miss's autopsy: what `record_check_verdict` named, and for a
+ *  confident miss with a gap slug and no bug named, the gap as its bug. */
+function teachAutopsyOf(
+	verdict: CheckVerdictRecord | undefined,
+	miss: { incorrect: boolean; confidence?: number; gap?: string; at: string },
+): MasteryAutopsy | undefined {
+	if (!miss.incorrect) return undefined;
+	const confident = miss.confidence !== undefined && miss.confidence >= CONFIDENCE_CERTAIN_FROM;
+	const bugSlug = verdict?.bugSlug ?? (confident ? normalizeBugSlug(miss.gap) : undefined);
+	const assumedRule = verdict?.assumedRule;
+	const confusedWithKey = verdict?.confusedWithKey;
+	if (!bugSlug && !assumedRule && !confusedWithKey) return undefined;
+	return {
+		...(assumedRule ? { assumedRule } : {}),
+		...(bugSlug ? { bugSlug } : {}),
+		...(confusedWithKey ? { confusedWithKey } : {}),
+		recordedAt: miss.at,
+	};
+}
 
 /** The session's answered teach checks tagged with a plan node. */
 export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messages">): MasteryEventDraft[] {
@@ -141,6 +167,13 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 			const gap = text(args.gap);
 			const confidence = finiteNumber(details.confidence);
 			const elapsedMs = finiteNumber(details.elapsedMs);
+			// The autopsy rides on any answered check's verdict (a quiz's too).
+			const autopsy = teachAutopsyOf(verdicts.get(block.id), {
+				incorrect: outcome === "incorrect" || outcome === "partial",
+				...(confidence !== undefined && !dontKnow ? { confidence } : {}),
+				...(gap ? { gap } : {}),
+				at,
+			});
 			const hintsRevealed = finiteNumber(details.hintsRevealed);
 			const hintsTotal = finiteNumber(details.hintsTotal) ?? questionHints(args).length;
 			const format =
@@ -184,6 +217,7 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 				ref: { chatId: rec.id, callId: block.id },
 				...(label ? { label } : {}),
 				...(elapsedMs !== undefined && elapsedMs > 0 ? { elapsedMs: Math.min(MASTERY_ELAPSED_MS_MAX, Math.round(elapsedMs)) } : {}),
+				...(autopsy ? { autopsy } : {}),
 			});
 		}
 	}

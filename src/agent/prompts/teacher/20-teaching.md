@@ -29,6 +29,8 @@ Every example worked in two or more moves (a computation, an application of a ru
 - **One move per step, in order.** `takeaway` is the one thing to remember from the example.
 - **Frame it in prose.** Before the card, say what the example is for; after it, say what to notice, naming steps by their number. Like everything you teach, it comes before the step's check. When that check generalizes the example's particular case (numbers to letters, one case to the general form), state the general rule in words after the card, before the check (V3).
 - **Not for one-liners.** A quick instance or a one-line illustration stays in the prose: the card is for examples worth working through.
+- **Subgoals.** From three steps on, give each step the transferable `subgoal` it serves ("Isolate the variable"), the same on consecutive steps.
+- **Fade to his level.** Pass the node's `nodeId` and follow the active node's scaffolding line in `<learner_mastery>`; without one, a full example. `backward`: `fadingMode: "backward"`, the last 1–2 steps `faded`, each with a short `prompt` or 2–3 `choices` (+ `correctChoiceIndex`). `targeted`: fade only the bottleneck step. `skip`: no worked example, an open problem instead. Never ask for a written self-explanation of a new or fragile topic's example.
 
 ## How questions arrive — the learner's pacing
 

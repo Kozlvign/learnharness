@@ -3,7 +3,8 @@
  * Write or change a question by hand (fork feature,
  * docs/questions-and-mastery.md): the statement, the answer (options,
  * true/false or a reference solution), hints, commentary, and what it
- * counts for in the mastery ledger (its topic and links).
+ * counts for in the mastery ledger (its topic and links). A multiple-choice
+ * question can be marked a triage item (questions/triage.ts).
  */
 import { useEffect, useId, useMemo, useState } from "react";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
@@ -18,11 +19,14 @@ import {
 	QUESTION_RUNG_MAX,
 	QUESTION_RUNG_MIN,
 	QUESTION_STEPS_MAX,
+	TRIAGE_SUBTYPES,
 	type BankQuestionKind,
 	type MissClass,
 	type QuestionDifficulty,
 	type QuestionRecord,
 	type QuestionTopic,
+	type QuestionTriageMeta,
+	type TriageSubtype,
 } from "@/src/core";
 import { HostDialog } from "@/components/host-dialog";
 import { HostMarkdown } from "@/components/host-markdown";
@@ -31,7 +35,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { createQuestionApi, createTopicApi, searchLinksApi, updateQuestionApi, type MasteryLinkOption } from "./api";
-import { DIFFICULTY_LABEL, KIND_LABEL, MISS_LABEL, RUNG_LABEL } from "./labels";
+import { DIFFICULTY_LABEL, KIND_LABEL, MISS_LABEL, RUNG_LABEL, TRIAGE_SUBTYPE_DETAIL, TRIAGE_SUBTYPE_LABEL } from "./labels";
 import { flattenTopics } from "./topics";
 
 interface OptionDraft {
@@ -62,6 +66,10 @@ interface EditorDraft {
 	sourceYear: string;
 	sourceBoard: string;
 	sourcePage: string;
+	/** The triage subtype (multiple choice only); "" when not a triage item. */
+	triage: TriageSubtype | "";
+	/** The stored metadata, kept while the subtype stays the same. */
+	triageMeta?: QuestionTriageMeta;
 }
 
 /** A new question's rung: transfer, the scale's middle (docs/rigor.md E2). */
@@ -93,6 +101,7 @@ function draftOf(question: QuestionRecord | null, topicId?: string): EditorDraft
 			sourceYear: "",
 			sourceBoard: "",
 			sourcePage: "",
+			triage: "",
 		};
 	}
 	return {
@@ -117,6 +126,8 @@ function draftOf(question: QuestionRecord | null, topicId?: string): EditorDraft
 		sourceYear: question.source?.year ? String(question.source.year) : "",
 		sourceBoard: question.source?.board ?? "",
 		sourcePage: question.source?.page ? String(question.source.page) : "",
+		triage: question.triage?.subtype ?? "",
+		...(question.triage ? { triageMeta: question.triage } : {}),
 	};
 }
 
@@ -154,6 +165,9 @@ function bodyOf(draft: EditorDraft): Record<string, unknown> {
 				...(draft.sourceBoard.trim() ? { board: draft.sourceBoard } : {}),
 				...(int(draft.sourcePage) ? { page: int(draft.sourcePage) } : {}),
 			}
+			: null,
+		triage: draft.kind === "mcq" && draft.triage
+			? { ...(draft.triageMeta?.subtype === draft.triage ? draft.triageMeta : {}), subtype: draft.triage }
 			: null,
 	};
 }
@@ -295,6 +309,22 @@ export function QuestionEditor({ question, topics, linkTitles, defaultTopicId, o
 						</select>
 					</Field>
 				</div>
+
+				{draft.kind === "mcq" && (
+					<Field label="Triage item" hint="A quick structure-recognition item for triage sprints: it counts only as light evidence.">
+						<select
+							value={draft.triage}
+							data-testid="editor-triage"
+							onChange={(event) => set({ triage: event.target.value as TriageSubtype | "" })}
+							className="h-9 rounded-md border border-border bg-background px-2 text-sm sm:max-w-xs"
+						>
+							<option value="">Not a triage item</option>
+							{TRIAGE_SUBTYPES.map((subtype) => (
+								<option key={subtype} value={subtype} title={TRIAGE_SUBTYPE_DETAIL[subtype]}>{TRIAGE_SUBTYPE_LABEL[subtype]}</option>
+							))}
+						</select>
+					</Field>
+				)}
 
 				<Field label={`Linked ideas (up to ${QUESTION_LINKS_MAX})`} hint="Plan nodes and propositions this question also counts for.">
 					<LinkPicker links={draft.links} titles={titles} onChange={(links) => set({ links })} onTitles={(next) => setTitles((prev) => ({ ...prev, ...next }))} />

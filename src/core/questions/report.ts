@@ -1,12 +1,14 @@
 /**
  * A finished run's report (fork feature, docs/questions-and-mastery.md):
  * answered, skipped and graded counts, time, results by topic and the
- * mastery changes the run's answers caused. Pure and browser-safe.
+ * mastery changes the run's answers caused; a triage sprint adds its
+ * perceptual metrics (triage.ts). Pure and browser-safe.
  */
 
 import type { MasteryDirection, MasteryStage, MasteryTransition } from "../mastery/contract.ts";
 import type { QuestionAttempt, QuestionRecord, QuestionRun } from "./contract.ts";
 import { primaryKeyOf } from "./challenge.ts";
+import { buildTriageMetrics, type TriageRunMetrics } from "./triage.ts";
 
 export interface QuestionRunTopicResult {
 	key: string;
@@ -41,6 +43,8 @@ export interface QuestionRunReport {
 	meanElapsedMs: number | null;
 	byTopic: QuestionRunTopicResult[];
 	transitions: QuestionRunTransition[];
+	/** A triage sprint's perceptual metrics. */
+	triage?: TriageRunMetrics;
 }
 
 /** The run's last attempt per question. */
@@ -94,6 +98,10 @@ export function buildRunReport(
 		topics.set(key, topic);
 	}
 	report.meanElapsedMs = report.answered > 0 ? Math.round(report.totalElapsedMs / report.answered) : null;
+	if (run.mode === "triage") {
+		const triage = buildTriageMetrics(run, questions, own);
+		if (triage) report.triage = triage;
+	}
 	report.byTopic = [...topics.values()].sort((a, b) => b.incorrect + b.partial - (a.incorrect + a.partial) || a.title.localeCompare(b.title));
 	const eventQuestion = new Map<string, string>();
 	for (const attempt of own.values()) if (attempt.masteryEventId) eventQuestion.set(attempt.masteryEventId, attempt.questionId);

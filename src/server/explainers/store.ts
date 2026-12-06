@@ -127,6 +127,9 @@ const VALID_EVENT_KINDS = new Set<ExplainerEventKind>([
 	"puzzle_revealed",
 	"chalkboard_played",
 	"demo_discovery",
+	"worked_example_step_completed",
+	"worked_example_step_revealed",
+	"worked_example_all_revealed",
 ]);
 
 export function readExplainerEvents(chatId: string): ExplainerInteractionEvent[] {

@@ -69,6 +69,14 @@ export interface QuestionGenerateParams {
 	executionDrill?: boolean;
 	/** Rapid rung 1–2 automaticity micro-drill preset (labored fundamentals). */
 	fluencyDrill?: boolean;
+	/** Structural triage items (questions/triage.ts): multiple choice with
+	 *  `triage` metadata, decided in 10–15 s without solving. */
+	triageSprint?: boolean;
+	/** Structural twins of a question missed with confidence (mastery/bugs.ts):
+	 *  same deep structure and rule, a new surface. */
+	reconsolidationTwin?: boolean;
+	/** Contrastive items for a confusable pair (mastery/bugs.ts). */
+	discriminationVaccine?: boolean;
 }
 
 export interface QuestionJobChunk {

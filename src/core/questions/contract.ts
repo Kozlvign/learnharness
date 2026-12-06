@@ -9,7 +9,8 @@
  *  - Its topic (`topicId`) and links (plan nodes, graph propositions) are
  *    the mastery entities an answer counts for.
  *  - A run is one sitting: a drill (feedback after each answer), an exam
- *    (feedback at the end), a mastery challenge or a root-cause battery.
+ *    (feedback at the end), a mastery challenge, a root-cause battery or a
+ *    triage sprint (triage.ts).
  *  - An attempt is one graded answer; it is also the ledger's evidence.
  */
 
@@ -18,10 +19,13 @@ import { MISS_CLASSES, type MissClass } from "../evidence.ts";
 import {
 	CONFIDENCE_BANDS,
 	parseEntityKey,
+	parseMasteryAutopsy,
 	type ConfidenceBand,
+	type MasteryAutopsy,
 	type MasteryGateRequirement,
 	type MasteryStage,
 } from "../mastery/contract.ts";
+import { parseQuestionTriage, withTriageTags, type QuestionTriageMeta } from "./triage.ts";
 
 /** Writes carry this header (with the same-origin rule). */
 export const QUESTIONS_HEADER = "x-learnharness-questions";
@@ -37,7 +41,7 @@ export type QuestionOrigin = (typeof QUESTION_ORIGINS)[number];
 export const QUESTION_DIFFICULTIES = ["easy", "medium", "hard"] as const;
 export type QuestionDifficulty = (typeof QUESTION_DIFFICULTIES)[number];
 
-export const QUESTION_RUN_MODES = ["drill", "exam", "challenge", "root_cause"] as const;
+export const QUESTION_RUN_MODES = ["drill", "exam", "challenge", "root_cause", "triage"] as const;
 export type QuestionRunMode = (typeof QUESTION_RUN_MODES)[number];
 
 export const QUESTION_OUTCOMES = ["correct", "partial", "incorrect"] as const;
@@ -135,6 +139,8 @@ export interface QuestionRecord {
 	flagged: boolean;
 	/** The learner's own note. */
 	note?: string;
+	/** A structural triage item (multiple choice only; triage.ts). */
+	triage?: QuestionTriageMeta;
 	archived: boolean;
 	createdAt: string;
 	updatedAt: string;
@@ -225,6 +231,8 @@ export interface QuestionAttempt {
 	masteryEventId?: string;
 	/** Set when the grade was changed after the fact. */
 	regradedAt?: string;
+	/** The learner's autopsy of a miss (mastery/bugs.ts); the grade is unchanged. */
+	autopsy?: MasteryAutopsy;
 }
 
 /** An exam answer held until the exam is finished. */
@@ -278,9 +286,10 @@ export interface QuestionGap {
 }
 
 /** Why a challenge picked a topic, in priority order: slipped back, a
- *  flashcard leech, missed in a linked concept, fragile, ready to master,
- *  fading; `prerequisite` for the root-cause battery. */
-export const CHALLENGE_CATEGORIES = ["regressed", "leech", "linked-miss", "fragile", "ready", "aging", "prerequisite"] as const;
+ *  flashcard leech, missed in a linked concept, a prerequisite knocked out
+ *  (fire.ts), fragile, ready to master, fading; `prerequisite` for the
+ *  root-cause battery. */
+export const CHALLENGE_CATEGORIES = ["regressed", "leech", "linked-miss", "prereq-alert", "fragile", "ready", "aging", "prerequisite"] as const;
 export type ChallengeCategory = (typeof CHALLENGE_CATEGORIES)[number];
 
 export interface QuestionRun {
@@ -305,6 +314,13 @@ export interface QuestionRun {
 	gaps?: QuestionGap[];
 	/** Exam answers, before the exam is finished. */
 	drafts?: Record<string, QuestionRunDraft>;
+	/** Every answer needs a confidence, whatever the setting (a
+	 *  reconsolidation check, mastery/bugs.ts). */
+	forceConfidence?: boolean;
+	/** The reconsolidation tasks the run checks. */
+	reconsolidationTaskIds?: string[];
+	/** The confusable pair a discrimination vaccine is for (`A|B`). */
+	vaccinePairId?: string;
 	createdAt: string;
 	finishedAt?: string;
 }
@@ -476,6 +492,11 @@ export function parseQuestionDraft(raw: unknown): Parsed<BankQuestionDraft> {
 		}
 		if (options.filter((option) => option.correct).length !== 1) return fail("Mark exactly one option as correct.");
 		draft.options = options;
+		const triage = parseQuestionTriage(raw.triage);
+		if (triage) {
+			draft.triage = triage;
+			draft.tags = withTriageTags(draft.tags, triage, QUESTION_TAGS_MAX);
+		}
 	} else if (kind === "tf") {
 		if (!isObject(raw.tf) || typeof raw.tf.answer !== "boolean") return fail("A true/false question needs its answer (true or false).");
 		const tf: QuestionTrueFalse = { answer: raw.tf.answer };
@@ -674,5 +695,7 @@ export function parseQuestionAttempt(raw: unknown): QuestionAttempt | null {
 	}
 	if (typeof raw.masteryEventId === "string" && raw.masteryEventId) attempt.masteryEventId = raw.masteryEventId;
 	if (typeof raw.regradedAt === "string" && Number.isFinite(Date.parse(raw.regradedAt))) attempt.regradedAt = raw.regradedAt;
+	const autopsy = outcome !== "correct" ? parseMasteryAutopsy(raw.autopsy) : undefined;
+	if (autopsy) attempt.autopsy = autopsy;
 	return attempt;
 }

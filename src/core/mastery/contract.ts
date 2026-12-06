@@ -9,6 +9,8 @@
  */
 
 import { HINT_RUNGS, MISS_CLASSES, PRACTICE_MODES, type HintRung, type MissClass, type PracticeMode } from "../evidence.ts";
+import type { CentralityTier } from "./fire.ts";
+import { TRIAGE_SUBTYPES, type TriageSubtype } from "../questions/triage.ts";
 
 /** The writes' guard header (the fork controls' same-origin pattern). */
 export const MASTERY_HEADER = "x-learnharness-mastery";
@@ -24,6 +26,11 @@ export interface CheckVerdictRecord {
 	verdict: CheckVerdict;
 	missClass?: MissClass;
 	note?: string;
+	/** The miss's autopsy (bugs.ts): the recurring bug, the rule the learner
+	 *  assumed, the idea they confused it with. Misses only. */
+	bugSlug?: string;
+	assumedRule?: string;
+	confusedWithKey?: string;
 }
 
 /** Parse a `record_check_verdict` tool result's details/output; null if invalid. */
@@ -39,7 +46,77 @@ export function parseCheckVerdictDetails(raw: unknown): CheckVerdictRecord | nul
 			? (r.missClass as MissClass)
 			: undefined;
 	const note = typeof r.note === "string" && r.note.trim().length > 0 ? r.note.trim().slice(0, 300) : undefined;
-	return { toolCallId, verdict, ...(missClass ? { missClass } : {}), ...(note ? { note } : {}) };
+	const miss = verdict !== "correct";
+	const bugSlug = miss ? normalizeBugSlug(r.bugSlug) : undefined;
+	const assumedRule = miss ? clipAssumedRule(r.assumedRule) : undefined;
+	const confusedWithKey = miss && parseEntityKey(r.confusedWithKey) ? (r.confusedWithKey as string) : undefined;
+	return {
+		toolCallId,
+		verdict,
+		...(missClass ? { missClass } : {}),
+		...(note ? { note } : {}),
+		...(bugSlug ? { bugSlug } : {}),
+		...(assumedRule ? { assumedRule } : {}),
+		...(confusedWithKey ? { confusedWithKey } : {}),
+	};
+}
+
+// ─── the autopsy of a miss (bugs.ts) ────────────────────────────────────────
+
+/** The learner's account of a miss, above all a confident one (the
+ *  hypercorrection effect): the rule they assumed, the recurring bug it
+ *  shows, the idea they confused it with. */
+export interface MasteryAutopsy {
+	/** The wrong rule assumed, in the learner's words (≤ 240 characters). */
+	assumedRule?: string;
+	/** A normalized slug of the recurring bug (`drop-domain-restriction`). */
+	bugSlug?: string;
+	/** The entity confused with, when the miss was an A↔B confusion. */
+	confusedWithKey?: string;
+	recordedAt: string;
+}
+
+export const MASTERY_ASSUMED_RULE_MAX = 240;
+export const MASTERY_BUG_SLUG_MAX = 60;
+
+/** `Drop the domain restriction!` → `drop-the-domain-restriction`; undefined
+ *  when nothing is left. */
+export function normalizeBugSlug(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const slug = raw
+		.normalize("NFKD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, MASTERY_BUG_SLUG_MAX)
+		.replace(/-+$/g, "");
+	return slug || undefined;
+}
+
+function clipAssumedRule(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const clean = raw.replace(/\s+/g, " ").trim();
+	if (!clean) return undefined;
+	return clean.length > MASTERY_ASSUMED_RULE_MAX ? `${clean.slice(0, MASTERY_ASSUMED_RULE_MAX - 1).trimEnd()}…` : clean;
+}
+
+/** An autopsy as stored or sent; undefined without a rule, a bug or a
+ *  confusion, or without a valid time. */
+export function parseMasteryAutopsy(raw: unknown): MasteryAutopsy | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const r = raw as Record<string, unknown>;
+	if (typeof r.recordedAt !== "string" || !Number.isFinite(Date.parse(r.recordedAt))) return undefined;
+	const assumedRule = clipAssumedRule(r.assumedRule);
+	const bugSlug = normalizeBugSlug(r.bugSlug);
+	const confusedWithKey = parseEntityKey(r.confusedWithKey) ? (r.confusedWithKey as string) : undefined;
+	if (!assumedRule && !bugSlug && !confusedWithKey) return undefined;
+	return {
+		...(assumedRule ? { assumedRule } : {}),
+		...(bugSlug ? { bugSlug } : {}),
+		...(confusedWithKey ? { confusedWithKey } : {}),
+		recordedAt: r.recordedAt,
+	};
 }
 
 /** The ledger's on-disk format versions. */
@@ -237,6 +314,12 @@ export interface MasteryEvent {
 	label?: string;
 	/** Time to answer, in milliseconds (the fluency axis). */
 	elapsedMs?: number;
+	/** A structural triage item (questions/triage.ts): light evidence, up to
+	 *  familiar only, timed on the perceptual fluency axis. */
+	triageSubtype?: TriageSubtype;
+	/** The miss's autopsy (bugs.ts): never changes the replay, only the bug
+	 *  library, the confusable pairs and the reconsolidation queue. */
+	autopsy?: MasteryAutopsy;
 }
 
 /** The longest answer time kept (an hour: anything longer is a forgotten tab). */
@@ -322,6 +405,10 @@ export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
 	if (typeof r.elapsedMs === "number" && Number.isInteger(r.elapsedMs) && r.elapsedMs >= 0 && r.elapsedMs <= MASTERY_ELAPSED_MS_MAX) {
 		event.elapsedMs = r.elapsedMs;
 	}
+	const triageSubtype = member(TRIAGE_SUBTYPES, r.triageSubtype);
+	if (triageSubtype) event.triageSubtype = triageSubtype;
+	const autopsy = parseMasteryAutopsy(r.autopsy);
+	if (autopsy) event.autopsy = autopsy;
 	return event;
 }
 
@@ -336,7 +423,8 @@ export const FRESHNESS_STATES = ["fresh", "aging", "due"] as const;
 export type FreshnessState = (typeof FRESHNESS_STATES)[number];
 
 export interface MasteryFreshness {
-	/** From R(t): fresh while R ≥ 0.90, aging while R ≥ 0.78, then due. */
+	/** From R(t): fresh while R ≥ 0.90, aging while R ≥ 0.78, then due (or
+	 *  the entity's own targets by its place in the DAG, fire.ts). */
 	state: FreshnessState;
 	/** The chance of recalling it now, R(t) ∈ [0, 1] (fsrs.ts). */
 	retrievability: number;
@@ -351,6 +439,12 @@ export interface MasteryFreshness {
 	dueAt: string;
 	/** Whether the curve was fitted on the learner's own re-tests. */
 	calibrated: boolean;
+	/** The dynamic R target it was read with (fire.ts): fresh from… */
+	targetFreshMin?: number;
+	/** …due below (`dueAt` is when R crosses it). */
+	targetDueBelow?: number;
+	/** Its place in the prerequisite DAG; absent outside the DAG. */
+	centralityTier?: CentralityTier;
 }
 
 /** Orthogonal to the stage and to freshness: how effortless a correct answer is. */
@@ -380,6 +474,19 @@ export interface MasteryFluency {
 	transitiveDependents: number;
 	/** A structural fundamental: many entities build on it. */
 	isFundamental: boolean;
+}
+
+/** How fast its structure is recognized (triage items; fluency.ts), apart
+ *  from how fast it is solved. */
+export interface MasteryPerceptualFluency {
+	state: FluencyState;
+	/** Median time over the recent samples, against the triage target. */
+	ratio: number;
+	medianElapsedMs: number;
+	samples: number;
+	/** Median time of the newer half minus the older half (negative is
+	 *  faster); from 4 samples on. */
+	trendMs?: number;
 }
 
 export interface MasteryRecentGraded {
@@ -503,6 +610,15 @@ export interface MasteryEntityState {
 	bridgedAlertAt: string | null;
 	/** The linked entity that raised `bridgedAlertAt`. */
 	bridgedAlertSource: string | null;
+	/** A prerequisite it builds on was knocked out (a structural miss, a
+	 *  regression from proficient, a new gap; fire.ts); cleared by an
+	 *  independent calibrated success here or the prerequisite's recovery.
+	 *  Absent on states replayed before knockouts existed. */
+	prereqAlertAt?: string | null;
+	/** The prerequisite that raised it. */
+	prereqAlertSource?: string | null;
+	/** How many levels up that prerequisite is (1 or 2). */
+	prereqAlertDepth?: number | null;
 	/** When repeated flashcard lapses marked it a leech (flashcards). */
 	leechAt: string | null;
 	/** Flashcard lapses inside the leech window when it was last marked. */
@@ -523,10 +639,14 @@ export interface MasteryEntityState {
 	recentGraded: MasteryRecentGraded[];
 	/** The last timed independent correct answers, newest last (at most FLUENCY_RECENT_MAX). */
 	recentFluency: MasteryFluencySample[];
+	/** The same for triage items, kept apart (at most
+	 *  PERCEPTUAL_FLUENCY_RECENT_MAX); absent until the first one. */
+	recentPerceptualFluency?: MasteryFluencySample[];
 }
 
 export const MASTERY_RECENT_MAX = 6;
 export const FLUENCY_RECENT_MAX = 8;
+export const PERCEPTUAL_FLUENCY_RECENT_MAX = 12;
 
 /** Why a stage changed (or a stage was reaffirmed). */
 export const MASTERY_TRANSITION_REASONS = [
@@ -586,14 +706,77 @@ export interface MasteryRetest {
 
 // ─── settings ───────────────────────────────────────────────────────────────
 
+/**
+ * An exam or deadline (fork feature, docs/questions-and-mastery.md, "Exam
+ * deadlines"): the reviews of its scope are ordered to maximize the expected
+ * retrievability on the day (deadline.ts).
+ */
+export interface MasteryDeadline {
+	id: string;
+	/** A course (a session with its Atlas) or a bank root topic. */
+	scopeKind: "chat" | "topic";
+	/** The session id or the topic id. */
+	scopeId: string;
+	title: string;
+	/** The day, `YYYY-MM-DD` (local time). */
+	targetDate: string;
+	/** The retrievability wanted on the day (default 0.90, 0.75–0.97). */
+	targetR?: number;
+}
+
+export const MASTERY_DEADLINES_MAX = 20;
+export const MASTERY_DEADLINE_TITLE_MAX = 120;
+export const DEADLINE_TARGET_R_DEFAULT = 0.9;
+export const DEADLINE_TARGET_R_MIN = 0.75;
+export const DEADLINE_TARGET_R_MAX = 0.97;
+
+const DEADLINE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A deadline, validated; null for anything malformed. */
+export function parseMasteryDeadline(raw: unknown): MasteryDeadline | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Record<string, unknown>;
+	const id = typeof r.id === "string" && DEADLINE_ID_RE.test(r.id) ? r.id : null;
+	const scopeKind = r.scopeKind === "chat" || r.scopeKind === "topic" ? r.scopeKind : null;
+	const scopeId = typeof r.scopeId === "string" && KEY_PART_RE.test(r.scopeId) ? r.scopeId : null;
+	const title = typeof r.title === "string" ? r.title.replace(/\s+/g, " ").trim() : "";
+	const date = typeof r.targetDate === "string" ? DATE_RE.exec(r.targetDate) : null;
+	if (!id || !scopeKind || !scopeId || !title || title.length > MASTERY_DEADLINE_TITLE_MAX || !date) return null;
+	const [year, month, day] = [Number(date[1]), Number(date[2]), Number(date[3])];
+	const check = new Date(Date.UTC(year, month - 1, day));
+	if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+	const deadline: MasteryDeadline = { id, scopeKind, scopeId, title, targetDate: r.targetDate as string };
+	if (typeof r.targetR === "number" && Number.isFinite(r.targetR)) {
+		if (r.targetR < DEADLINE_TARGET_R_MIN || r.targetR > DEADLINE_TARGET_R_MAX) return null;
+		deadline.targetR = Math.round(r.targetR * 100) / 100;
+	}
+	return deadline;
+}
+
 export interface MasterySettings {
 	/** Record new evidence automatically. Off keeps the ledger as it is. */
 	enabled: boolean;
+	/** Exams and deadlines (absent when there are none). */
+	deadlines?: MasteryDeadline[];
 }
 
 export const DEFAULT_MASTERY_SETTINGS: MasterySettings = { enabled: true };
 
 export function parseMasterySettings(raw: unknown): MasterySettings {
 	const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-	return { enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_MASTERY_SETTINGS.enabled };
+	const settings: MasterySettings = { enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_MASTERY_SETTINGS.enabled };
+	if (Array.isArray(r.deadlines)) {
+		const seen = new Set<string>();
+		const deadlines: MasteryDeadline[] = [];
+		for (const item of r.deadlines) {
+			const deadline = parseMasteryDeadline(item);
+			if (!deadline || seen.has(deadline.id)) continue;
+			seen.add(deadline.id);
+			deadlines.push(deadline);
+			if (deadlines.length >= MASTERY_DEADLINES_MAX) break;
+		}
+		if (deadlines.length > 0) settings.deadlines = deadlines;
+	}
+	return settings;
 }

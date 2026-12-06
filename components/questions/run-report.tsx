@@ -2,12 +2,13 @@
 /**
  * A finished run's report (fork feature, docs/questions-and-mastery.md):
  * accuracy, time, results by topic, the mastery changes the run caused,
- * open exam answers still to grade, and a way back into the misses.
+ * open exam answers still to grade, and a way back into the misses; a
+ * triage sprint adds its perceptual metrics.
  */
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon, CircleHelpIcon, MinusIcon, XIcon } from "lucide-react";
-import type { MissClass, QuestionOutcome, QuestionRecord } from "@/src/core";
+import type { MissClass, QuestionOutcome, QuestionRecord, TriageRunMetrics } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { QuestionSnippet } from "@/components/question-preview";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,8 @@ import { cn } from "@/lib/utils";
 import { createRunApi, gradeOpenApi, type QuestionRunView } from "./api";
 import { GateGapList } from "./gate-gap-list";
 import { TransitionList } from "./question-card";
-import { CONFIDENCE_LABEL, formatDuration, MISS_LABEL, MODE_LABEL, OUTCOME_LABEL, percent } from "./labels";
+import { CONFIDENCE_LABEL, formatDuration, MISS_LABEL, MODE_LABEL, OUTCOME_LABEL, percent, TRIAGE_SUBTYPE_LABEL } from "./labels";
+import { formatTriageSeconds } from "./triage-runner-bar";
 
 export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(): void }) {
 	const router = useRouter();
@@ -60,6 +62,8 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 				<Tile label="Mean time" value={report.meanElapsedMs === null ? "—" : formatDuration(report.meanElapsedMs)} detail="per question" />
 				<Tile label="Total time" value={formatDuration(report.totalElapsedMs)} detail="answering" />
 			</div>
+
+			{report.triage && <TriageMetrics metrics={report.triage} />}
 
 			{pending.length > 0 && (
 				<section className="flex flex-col gap-3">
@@ -146,6 +150,39 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 				<Button variant="ghost" onClick={() => router.push("/questions")}>Back to the bank</Button>
 			</div>
 		</div>
+	);
+}
+
+/** A triage sprint's perceptual metrics (questions/triage.ts). */
+function TriageMetrics({ metrics }: { metrics: TriageRunMetrics }) {
+	const delta = metrics.speedDeltaMs;
+	return (
+		<section data-testid="triage-metrics" className="flex flex-col gap-3">
+			<div className="flex flex-col gap-0.5">
+				<h3 className="text-sm font-semibold">Perceptual triage metrics</h3>
+				<p className="text-xs text-muted-foreground">How fast you recognized each problem&apos;s structure. Triage answers count as light evidence: they never prove proficiency.</p>
+			</div>
+			<div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+				<Tile label="Triage accuracy" value={percent(metrics.correct, metrics.answered)} detail={`${metrics.correct} of ${metrics.answered} right`} />
+				<Tile label="Median time" value={metrics.medianElapsedMs === null ? "—" : formatTriageSeconds(metrics.medianElapsedMs)} detail="per item" />
+				<Tile label="Right within target" value={`${Math.round(metrics.withinTargetShare * 100)}%`} detail="of the items answered" />
+				<Tile
+					label="Speed change"
+					value={delta === undefined ? "—" : `${delta > 0 ? "+" : delta < 0 ? "−" : ""}${formatTriageSeconds(Math.abs(delta))}`}
+					detail={delta === undefined ? "needs 4 answers" : delta < 0 ? "faster in the second half" : delta > 0 ? "slower in the second half" : "same pace"}
+				/>
+			</div>
+			<ul className="flex flex-col gap-1.5" data-testid="triage-by-subtype">
+				{metrics.bySubtype.map((row) => (
+					<li key={row.subtype} className="flex flex-wrap items-center gap-3 text-sm">
+						<span className="min-w-0 flex-1">{TRIAGE_SUBTYPE_LABEL[row.subtype]}</span>
+						<span className="tabular-nums text-muted-foreground">{`${row.correct}/${row.answered} right`}</span>
+						<span className="tabular-nums text-muted-foreground">{row.medianElapsedMs === null ? "—" : formatTriageSeconds(row.medianElapsedMs)}</span>
+						<span className="tabular-nums text-muted-foreground">{`${row.withinTarget} within target`}</span>
+					</li>
+				))}
+			</ul>
+		</section>
 	);
 }
 

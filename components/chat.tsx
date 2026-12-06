@@ -2434,8 +2434,9 @@ export function Chat({
 		<CitationActionsContext.Provider value={citationActions}>
 		<SidePanelContext.Provider value={sidePanelControls}>
 		{/* Fork (docs/worked-examples.md): a worked example's progress, shared
-		    by its card in the transcript and its copy in the side panel. */}
-		<WorkedExampleRevealProvider>
+		    by its card in the transcript and its copy in the side panel, and
+		    kept across a reload of the tab. */}
+		<WorkedExampleRevealProvider chatId={chatId}>
 		{/* Fork (docs/multimodal-explainers.md): in-place recasts, shared card state, and voice loop. */}
 		<ExplainerSessionProvider chatId={chatId}>
 		{/* Fork (docs/glossary.md): inline terms and popovers on tutor surfaces. */}

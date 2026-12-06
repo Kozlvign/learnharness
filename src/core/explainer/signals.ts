@@ -20,7 +20,21 @@ export type ExplainerEventKind =
 	| "puzzle_completed"
 	| "puzzle_revealed"
 	| "chalkboard_played"
-	| "demo_discovery";
+	| "demo_discovery"
+	// Fork (docs/worked-examples.md, "Fading and subgoals"): a faded step of a
+	// worked example completed (`ok`: on their own, or partly / a wrong
+	// choice), revealed without an attempt, or every step opened at once.
+	| "worked_example_step_completed"
+	| "worked_example_step_revealed"
+	| "worked_example_all_revealed";
+
+/** The worked-example kinds (their `sourceId` is the call id, their label
+ *  `<title> · step N`). */
+export const WORKED_EXAMPLE_EVENT_KINDS: readonly ExplainerEventKind[] = [
+	"worked_example_step_completed",
+	"worked_example_step_revealed",
+	"worked_example_all_revealed",
+];
 
 export interface ExplainerInteractionEvent {
 	id: string;
@@ -37,11 +51,66 @@ export interface ExplainerInteractionEvent {
 	attempts?: number;
 }
 
+/** One worked example's faded steps in a digest (the audit reads it). */
+export interface WorkedExampleSignalSummary {
+	sourceId: string;
+	title?: string;
+	/** Faded steps completed on their own. */
+	completed: number;
+	/** Completed partly, or with a wrong choice. */
+	partial: number;
+	/** Revealed without an attempt. */
+	revealed: number;
+	/** Every step opened at once. */
+	allRevealed?: boolean;
+}
+
 export interface ExplainerSignalDigest {
 	text: string;
 	details: {
 		eventIds: string[];
+		workedExamples?: WorkedExampleSignalSummary[];
 	};
+}
+
+/** `<title> · step N (direct reveal)` → `<title>`. */
+function workedExampleTitleOf(label: string | undefined): string | undefined {
+	const title = label?.replace(/\s·\sstep\s\d+.*$/u, "").trim();
+	return title || undefined;
+}
+
+/** The worked-example events, by example, in first-seen order. */
+export function summarizeWorkedExampleEvents(events: readonly ExplainerInteractionEvent[]): WorkedExampleSignalSummary[] {
+	const byExample = new Map<string, WorkedExampleSignalSummary>();
+	for (const event of events) {
+		if (!WORKED_EXAMPLE_EVENT_KINDS.includes(event.kind)) continue;
+		let summary = byExample.get(event.sourceId);
+		if (!summary) {
+			summary = { sourceId: event.sourceId, completed: 0, partial: 0, revealed: 0 };
+			byExample.set(event.sourceId, summary);
+		}
+		const title = workedExampleTitleOf(event.label);
+		if (title && !summary.title) summary.title = title;
+		if (event.kind === "worked_example_step_completed") {
+			if (event.ok === true) summary.completed += 1;
+			else summary.partial += 1;
+		} else if (event.kind === "worked_example_step_revealed") {
+			summary.revealed += 1;
+		} else {
+			summary.allRevealed = true;
+		}
+	}
+	return [...byExample.values()];
+}
+
+function workedExampleLine(summary: WorkedExampleSignalSummary): string {
+	const parts: string[] = [];
+	if (summary.completed > 0) parts.push(`completed ${summary.completed} faded step${summary.completed === 1 ? "" : "s"} on their own`);
+	if (summary.partial > 0) parts.push(`${summary.partial} only partly or with a wrong choice`);
+	if (summary.revealed > 0) parts.push(`revealed ${summary.revealed} faded step${summary.revealed === 1 ? "" : "s"} without attempting`);
+	if (summary.allRevealed) parts.push("opened every step at once");
+	const name = summary.title ? ` "${summary.title}"` : "";
+	return `- Worked example${name}: ${parts.join("; ")}.`;
 }
 
 /** Collects event ids already delivered to the tutor in prior `explainer-signal` markers. */
@@ -114,6 +183,10 @@ export function buildExplainerSignal(
 		}
 	}
 
+	// 5. Worked examples' faded steps (docs/worked-examples.md).
+	const workedExamples = summarizeWorkedExampleEvents(fresh);
+	for (const summary of workedExamples.slice(-3)) lines.push(workedExampleLine(summary));
+
 	// If only single casual clicks occurred, don't inject noise into the tutor context
 	if (lines.length === 0) return null;
 
@@ -126,6 +199,6 @@ export function buildExplainerSignal(
 
 	return {
 		text,
-		details: { eventIds: fresh.map((e) => e.id) },
+		details: { eventIds: fresh.map((e) => e.id), ...(workedExamples.length > 0 ? { workedExamples } : {}) },
 	};
 }

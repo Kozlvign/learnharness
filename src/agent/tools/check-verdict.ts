@@ -8,11 +8,16 @@
  * ledger a structured verdict (`correct | partial | incorrect`) and optional
  * `missClass` instead of treating every non-empty `explain` response as
  * ungraded or automatically correct.
+ *
+ * On a miss it also takes the miss's autopsy (bugs.ts): the recurring bug,
+ * the rule the learner assumed, the idea they confused it with. They feed
+ * the Personal Bug Library, the confusable pairs and the reconsolidation
+ * queue; the grade is unchanged.
  */
 import { Type, type Static } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore } from "../../core/ports.ts";
-import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, type CheckVerdict } from "../../core/mastery/contract.ts";
+import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, parseEntityKey, normalizeBugSlug, MASTERY_ASSUMED_RULE_MAX, type CheckVerdict } from "../../core/mastery/contract.ts";
 import { normalizeQuizType } from "../../core/question-core.ts";
 import type { MissClass } from "../../core/evidence.ts";
 import { readPluginQuestionMessageAnnotation } from "../../core/plugin-questions.ts";
@@ -50,6 +55,24 @@ export const checkVerdictInputSchema = Type.Object({
 		Type.String({
 			maxLength: 300,
 			description: "Optional brief internal note on what was solid or missing (never shown to the learner).",
+		}),
+	),
+	bugSlug: Type.Optional(
+		Type.String({
+			maxLength: 80,
+			description:
+				"Misses only: a short kebab-case slug for the recurring bug behind the miss (e.g. `drop-domain-restriction`, `swap-necessary-sufficient`); reuse a slug from <learner_mastery> when it is the same bug.",
+		}),
+	),
+	assumedRule: Type.Optional(
+		Type.String({
+			maxLength: MASTERY_ASSUMED_RULE_MAX,
+			description: "Misses only: the wrong rule the learner said (or showed) they assumed, in one short line.",
+		}),
+	),
+	confusedWithKey: Type.Optional(
+		Type.String({
+			description: "Misses only: the mastery key (`plan:<chatId>:<nodeId>`, `graph:<id>`, `topic:<id>`) of the idea the learner confused this one with.",
 		}),
 	),
 });
@@ -167,6 +190,10 @@ export function checkVerdictTool(ctx: CheckVerdictToolContext): AgentTool<typeof
 			const verdict: CheckVerdict = input.verdict;
 			const missClass: MissClass | undefined = verdict !== "correct" ? input.missClass : undefined;
 			const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, 300) : undefined;
+			const miss = verdict !== "correct";
+			const bugSlug = miss ? normalizeBugSlug(input.bugSlug) : undefined;
+			const assumedRule = miss && typeof input.assumedRule === "string" && input.assumedRule.trim() ? input.assumedRule.trim().slice(0, MASTERY_ASSUMED_RULE_MAX) : undefined;
+			const confusedWithKey = miss && parseEntityKey(input.confusedWithKey) ? input.confusedWithKey!.trim() : undefined;
 			return {
 				text: `Recorded verdict "${verdict}" for check ${toolCallId}.`,
 				details: {
@@ -175,6 +202,9 @@ export function checkVerdictTool(ctx: CheckVerdictToolContext): AgentTool<typeof
 					verdict,
 					...(missClass ? { missClass } : {}),
 					...(note ? { note } : {}),
+					...(bugSlug ? { bugSlug } : {}),
+					...(assumedRule ? { assumedRule } : {}),
+					...(confusedWithKey ? { confusedWithKey } : {}),
 				},
 			};
 		}),

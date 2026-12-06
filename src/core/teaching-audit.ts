@@ -24,8 +24,11 @@ import { ASK_PURPOSES, normalizeOptions, normalizeQuizType, questionHints, resol
 import { CREATE_COURSE_TOOL } from "./course.ts";
 import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasNodeIndex, deriveAtlasProgressLh } from "./atlas.ts";
 import type { CourseAtlas } from "./contracts/atlas.ts";
-import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
+import { parseWorkedExample, WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
+import { effectiveFadingMode, fadedStepIndexes, groupWorkedExampleSubgoals, parseWorkedExamplePrescription, type WorkedExampleScaffold } from "./worked-example-fading.ts";
+import { EXPLAINER_SIGNAL_CUSTOM_TYPE } from "./explainer/signals.ts";
 import { EXPLAINER_TOOL, parseExplainer, type ExplainerKind } from "./explainer/contract.ts";
+import { CHECK_VERDICT_TOOL, CONFIDENCE_CERTAIN_FROM, parseCheckVerdictDetails } from "./mastery/contract.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
 type ToolResult = Extract<LhMessage, { role: "toolResult" }>;
@@ -137,6 +140,39 @@ export interface AuditAtlasSummary {
 	mutations: Array<{ index: number; tool: string; action: string; ok: boolean }>;
 }
 
+/** One worked_example card (fork, docs/worked-examples.md, "Fading and
+ *  subgoals"): its fading, subgoals, the scaffold in force and what the
+ *  learner did with its faded steps (the explainer-signal markers). */
+export interface AuditWorkedExample {
+	index: number;
+	callId: string;
+	title?: string;
+	nodeId?: string;
+	mode: "full" | "backward" | "targeted";
+	steps: number;
+	fadedSteps: number;
+	/** Subgoal groups. */
+	subgoals: number;
+	/** The scaffold the learner's mastery prescribed for its node. */
+	prescribed?: WorkedExampleScaffold;
+	completed: number;
+	partial: number;
+	revealed: number;
+	allRevealed: boolean;
+}
+
+/** Fork (docs/rigor.md, L6): a teach check missed at 80% confidence or
+ *  more, with the autopsy its verdict recorded (mastery/bugs.ts). */
+export interface AuditConfidentMiss {
+	index: number;
+	callId: string;
+	nodeId?: string;
+	confidence: number;
+	bugSlug?: string;
+	assumedRule?: string;
+	confusedWithKey?: string;
+}
+
 export interface AuditReport {
 	id: string;
 	title: string;
@@ -154,6 +190,10 @@ export interface AuditReport {
 	visuals: AuditVisual[];
 	/** Fork (docs/multimodal-explainers.md): count of valid explainer cards by kind. */
 	explainers: Partial<Record<ExplainerKind, number>>;
+	/** Fork (docs/worked-examples.md): the session's worked examples. */
+	workedExamples?: AuditWorkedExample[];
+	/** Fork (docs/rigor.md, L6): the confident misses and their autopsies. */
+	confidentMisses?: AuditConfidentMiss[];
 	atlas?: AuditAtlasSummary;
 	/** Share of teach questions carrying an intent tag (0–1). */
 	tagCoverage: number;
@@ -641,6 +681,22 @@ export function auditChat(record: AuditRecord): AuditReport {
 		if (teachesNewCore(turn) || hasExplainer) previousModality = modality;
 	}
 
+	// WE1 — worked examples, their fading and what the learner did with it
+	// (fork, docs/worked-examples.md, "Fading and subgoals"): a full example
+	// on a node the learner's mastery said to skip (proficient and automatic,
+	// or mastered and fresh) is a review lead (expertise reversal).
+	const workedExamples = auditWorkedExamples(messages, results);
+	const confidentMisses = auditConfidentMisses(messages, questions);
+	for (const example of workedExamples) {
+		if (example.mode === "full" && example.prescribed === "skip") {
+			flags.push({
+				rule: "WE1",
+				index: example.index,
+				message: `worked_example completo${example.title ? ` (“${clip(example.title, 60)}”)` : ""} no nó ${example.nodeId ?? "?"}, que o domínio mandava pular (proficient com fluência automática, ou mastered recente): possível expertise reversal; conferir na transcrição.`,
+			});
+		}
+	}
+
 	// V1 — every delivered visual/demo/shown image/inline Mermaid diagram is
 	// accompanied by verbal-anchoring prose (review lead; quality of V1–V4 is
 	// checked in the transcript).
@@ -721,9 +777,89 @@ export function auditChat(record: AuditRecord): AuditReport {
 		coursesCreated,
 		visuals,
 		explainers,
+		...(workedExamples.length > 0 ? { workedExamples } : {}),
+		...(confidentMisses.length > 0 ? { confidentMisses } : {}),
 		...(atlasSummary ? { atlas: atlasSummary } : {}),
 		tagCoverage,
 	};
+}
+
+/** L6 — the teach checks missed at 80% confidence or more (graded wrong,
+ *  or a recorded miss verdict), each with its verdict's autopsy. */
+function auditConfidentMisses(messages: readonly LhMessage[], questions: readonly AuditQuestion[]): AuditConfidentMiss[] {
+	const verdicts = new Map<string, ReturnType<typeof parseCheckVerdictDetails>>();
+	for (const message of messages) {
+		if (message.role !== "toolResult" || message.isError || message.toolName !== CHECK_VERDICT_TOOL) continue;
+		const parsed = parseCheckVerdictDetails(message.details);
+		if (parsed) verdicts.set(parsed.toolCallId, parsed);
+	}
+	const out: AuditConfidentMiss[] = [];
+	for (const q of questions) {
+		if (q.phase !== "teach" || q.type !== "check" || !q.answered || q.dismissed || q.dontKnow) continue;
+		if (q.confidence === undefined || q.confidence < CONFIDENCE_CERTAIN_FROM) continue;
+		const verdict = verdicts.get(q.callId);
+		const missed = verdict ? verdict.verdict !== "correct" : q.correct === false;
+		if (!missed) continue;
+		out.push({
+			index: q.index,
+			callId: q.callId,
+			...(q.nodeId ? { nodeId: q.nodeId } : {}),
+			confidence: q.confidence,
+			...(verdict?.bugSlug ? { bugSlug: verdict.bugSlug } : {}),
+			...(verdict?.assumedRule ? { assumedRule: verdict.assumedRule } : {}),
+			...(verdict?.confusedWithKey ? { confusedWithKey: verdict.confusedWithKey } : {}),
+		});
+	}
+	return out;
+}
+
+// ─── Worked examples (WE1) ───────────────────────────────────────────────────
+
+/** The session's accepted worked_example cards, with the learner's faded
+ *  steps summed from the explainer-signal markers. */
+function auditWorkedExamples(messages: readonly LhMessage[], results: ReadonlyMap<string, { message: ToolResult; index: number }>): AuditWorkedExample[] {
+	const telemetry = new Map<string, { completed: number; partial: number; revealed: number; allRevealed: boolean }>();
+	for (const m of messages) {
+		if (m.role !== "custom" || m.customType !== EXPLAINER_SIGNAL_CUSTOM_TYPE) continue;
+		const list = (m.details as { workedExamples?: unknown } | null)?.workedExamples;
+		if (!Array.isArray(list)) continue;
+		for (const item of list) {
+			if (!item || typeof item !== "object" || typeof (item as { sourceId?: unknown }).sourceId !== "string") continue;
+			const entry = item as { sourceId: string; completed?: unknown; partial?: unknown; revealed?: unknown; allRevealed?: unknown };
+			const sum = telemetry.get(entry.sourceId) ?? { completed: 0, partial: 0, revealed: 0, allRevealed: false };
+			sum.completed += num(entry.completed) ?? 0;
+			sum.partial += num(entry.partial) ?? 0;
+			sum.revealed += num(entry.revealed) ?? 0;
+			sum.allRevealed ||= entry.allRevealed === true;
+			telemetry.set(entry.sourceId, sum);
+		}
+	}
+	const out: AuditWorkedExample[] = [];
+	messages.forEach((m, index) => {
+		if (m.role !== "assistant") return;
+		for (const block of (m as Assistant).content) {
+			if (block.type !== "toolCall" || block.name !== WORKED_EXAMPLE_TOOL) continue;
+			const result = results.get(block.id);
+			if (!result || result.message.isError) continue;
+			const example = parseWorkedExample(result.message.details) ?? parseWorkedExample(block.arguments);
+			if (!example) continue;
+			const prescription = parseWorkedExamplePrescription((result.message.details as { prescribed?: unknown } | null)?.prescribed);
+			const done = telemetry.get(block.id) ?? { completed: 0, partial: 0, revealed: 0, allRevealed: false };
+			out.push({
+				index,
+				callId: block.id,
+				...(example.title ? { title: example.title } : {}),
+				...(example.nodeId ?? prescription?.nodeId ? { nodeId: example.nodeId ?? prescription?.nodeId } : {}),
+				mode: effectiveFadingMode(example),
+				steps: example.steps.length,
+				fadedSteps: fadedStepIndexes(example).length,
+				subgoals: groupWorkedExampleSubgoals(example.steps).filter((group) => group.subgoal !== null).length,
+				...(prescription ? { prescribed: prescription.scaffold } : {}),
+				...done,
+			});
+		}
+	});
+	return out;
 }
 
 // ─── Delivery (P1, P2, P3) ───────────────────────────────────────────────────
@@ -1037,6 +1173,22 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 	}
 	L.push("");
 
+	L.push("## Erros confiantes e autópsias (L6)", "");
+	const confidentMisses = report.confidentMisses ?? [];
+	if (confidentMisses.length === 0) L.push("Nenhuma checagem errada com confiança ≥ 80%.");
+	else {
+		const withAutopsy = confidentMisses.filter((miss) => miss.bugSlug || miss.assumedRule);
+		L.push(`- Checagens erradas com confiança ≥ 80%: ${confidentMisses.length}`);
+		L.push(`- Com autópsia (bug ou regra assumida): ${pct(withAutopsy.length, confidentMisses.length)}`);
+		const confusions = confidentMisses.filter((miss) => miss.confusedWithKey).length;
+		if (confusions > 0) L.push(`- Com confusão registrada: ${confusions}`);
+		const slugs = [...new Set(confidentMisses.map((miss) => miss.bugSlug).filter((slug): slug is string => Boolean(slug)))];
+		if (slugs.length > 0) L.push(`- Bugs: ${slugs.join(", ")}`);
+		const missing = confidentMisses.filter((miss) => !miss.bugSlug && !miss.assumedRule);
+		if (missing.length > 0) L.push(`- Sem autópsia (perguntar a regra assumida antes de corrigir): ${missing.map((miss) => `#${miss.index}${miss.nodeId ? ` (${miss.nodeId})` : ""}`).join(", ")}`);
+	}
+	L.push("");
+
 	L.push("## Partes do plano (E7, L5)", "");
 	const nodesSeen = [...new Set(teach.map((q) => q.nodeId).filter((x): x is string => !!x))];
 	if (nodesSeen.length === 0) L.push("Nenhuma pergunta de ensino.");
@@ -1078,6 +1230,25 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 	L.push(explainerEntries.length
 		? explainerEntries.map(([kind, n]) => `- ${kind}: ${n}`).join("\n")
 		: "Nenhum explicador multimodal emitido na sessão.");
+	L.push("");
+
+	L.push("## Exemplos resolvidos: fading e subgoals (WE1)", "");
+	const worked = report.workedExamples ?? [];
+	if (worked.length === 0) L.push("Nenhum worked_example na sessão.");
+	else {
+		const byMode = (mode: AuditWorkedExample["mode"]) => worked.filter((example) => example.mode === mode).length;
+		const faded = worked.reduce((sum, example) => sum + example.fadedSteps, 0);
+		const done = worked.reduce((sum, example) => ({ completed: sum.completed + example.completed, partial: sum.partial + example.partial, revealed: sum.revealed + example.revealed }), { completed: 0, partial: 0, revealed: 0 });
+		const SCAFFOLD_LABELS: Record<WorkedExampleScaffold, string> = { full: "completo", backward: "backward", targeted: "targeted", skip: "pular" };
+		L.push(`- Por modo: completo ${byMode("full")} · backward ${byMode("backward")} · targeted ${byMode("targeted")}`);
+		L.push(`- Com subgoals: ${worked.filter((example) => example.subgoals > 0).length} de ${worked.length} (${worked.filter((example) => example.steps >= 3).length} com 3 passos ou mais)`);
+		L.push(`- Passos esmaecidos: ${faded} · feitos sozinho: ${done.completed} · parcialmente ou escolha errada: ${done.partial} · revelados sem tentar: ${done.revealed}${worked.some((example) => example.allRevealed) ? ` · “Show all” com passos pendentes: ${worked.filter((example) => example.allRevealed).length}` : ""}`);
+		if (faded > 0 && done.completed + done.partial + done.revealed === 0) L.push("- Sem telemetria dos passos esmaecidos (o aluno ainda não interagiu, ou os sinais não foram entregues).");
+		L.push("", row(["Msg", "Título", "Nó", "Modo", "Passos", "Esmaecidos", "Subgoals", "Prescrito", "Sozinho / parcial / revelado"]), row(["---", "---", "---", "---", "---", "---", "---", "---", "---"]));
+		for (const example of worked) {
+			L.push(row([example.index, clip(example.title ?? "—", 50), nodeName(example.nodeId), example.mode, example.steps, example.fadedSteps, example.subgoals, example.prescribed ? SCAFFOLD_LABELS[example.prescribed] : "—", `${example.completed} / ${example.partial} / ${example.revealed}`]));
+		}
+	}
 	L.push("");
 
 	L.push("## Ancoragem visual (V1–V4)", "");

@@ -8,6 +8,8 @@
  *  - An open answer is graded by the learner against the solution
  *    (correct, partial or incorrect, with an optional miss class).
  *  - "I don't know" is a miss.
+ *  - A triage item's answer (or any answer in a triage sprint) carries its
+ *    subtype: the ledger takes it as light evidence (triage.ts).
  */
 
 import { clipMasteryLabel, MASTERY_ELAPSED_MS_MAX, type MasteryEventDraft } from "../mastery/contract.ts";
@@ -83,7 +85,16 @@ export function masteryDraftOfAttempt(question: QuestionRecord, attempt: Questio
 		ref: { questionId: question.id, attemptId: attempt.id, runId: attempt.runId },
 		...(label ? { label } : {}),
 		...(elapsedMsOfAttempt(attempt) !== undefined ? { elapsedMs: elapsedMsOfAttempt(attempt) } : {}),
+		...triageSubtypeOf(question, attempt),
+		...(attempt.autopsy && attempt.outcome !== "correct" ? { autopsy: attempt.autopsy } : {}),
 	};
+}
+
+/** The triage subtype the evidence carries: the question's, or, for an
+ *  item answered in a triage sprint without one, `first_move`. */
+function triageSubtypeOf(question: Pick<QuestionRecord, "triage">, attempt: Pick<QuestionAttempt, "mode">): Pick<MasteryEventDraft, "triageSubtype"> {
+	if (question.triage) return { triageSubtype: question.triage.subtype };
+	return attempt.mode === "triage" ? { triageSubtype: "first_move" } : {};
 }
 
 /** The attempt's answer time as the ledger keeps it (a whole number of ms,

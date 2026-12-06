@@ -15,6 +15,8 @@
  */
 import { stageRank } from "./contract.ts";
 import type { MasteryEntityView, MasteryOverview } from "./views.ts";
+import { workedExampleScaffoldFor, workedExampleScaffoldLine } from "../worked-example-fading.ts";
+import { bugLibraryContextLines, type BugLibraryView } from "./bugs.ts";
 
 const SECTION_LIMIT = 5;
 
@@ -35,6 +37,12 @@ export interface MasteryContextOptions {
 	keys?: ReadonlySet<string>;
 	/** Titles of entities outside the overview (an alert's source). */
 	titleOf?: (key: string) => string | undefined;
+	/** Teach mode: the plan node the lesson is on (its cursor), for the
+	 *  worked-example scaffold (worked-example-fading.ts). */
+	activeNodeId?: string;
+	/** The Personal Bug Library and the confusable pairs (bugs.ts): at most 3
+	 *  of each, those touching the digest's entities first. */
+	bugLibrary?: Pick<BugLibraryView, "bugs" | "pairs">;
 }
 
 function shortDay(iso: string | null): string {
@@ -77,9 +85,11 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		.sort((a, b) => b.count - a.count || a.term.localeCompare(b.term))
 		.slice(0, SECTION_LIMIT);
 
-	if (relevant.length === 0 && frequentTerms.length === 0) return undefined;
 	const relevantKeys = new Set(relevant.map((e) => e.key));
 	const byKey = new Map(overview.entities.map((e) => [e.key, e]));
+	const titleOf = (key: string) => byKey.get(key)?.title ?? options.titleOf?.(key) ?? key;
+	const bugLines = options.bugLibrary ? bugLibraryContextLines(options.bugLibrary, titleOf, { relevant: (key) => relevantKeys.has(key) }) : null;
+	if (relevant.length === 0 && frequentTerms.length === 0 && !bugLines) return undefined;
 
 	const regressed = relevant
 		.filter((e) => e.regressedAt !== null && stageRank(e.stage) < stageRank(e.peakStage))
@@ -94,6 +104,11 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 	const linkedAlerts = relevant
 		.filter((e) => e.bridgedAlertAt)
 		.sort((a, b) => (b.bridgedAlertAt ?? "").localeCompare(a.bridgedAlertAt ?? ""))
+		.slice(0, SECTION_LIMIT);
+
+	const prereqAlerts = relevant
+		.filter((e) => e.prereqAlert)
+		.sort((a, b) => (b.prereqAlert?.at ?? "").localeCompare(a.prereqAlert?.at ?? "") || a.key.localeCompare(b.key))
 		.slice(0, SECTION_LIMIT);
 
 	const leeches = relevant
@@ -135,7 +150,16 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		.sort((a, b) => (b.fluency?.ratio ?? 0) - (a.fluency?.ratio ?? 0) || a.key.localeCompare(b.key))
 		.slice(0, SECTION_LIMIT);
 
+	// The active node's worked-example scaffold (expertise reversal), when it
+	// is anything but the default full example.
+	const activeNode =
+		options.mode === "teach" && options.activeNodeId
+			? overview.entities.find((e) => !e.missing && e.kind === "plan" && e.nodeId === options.activeNodeId && (!options.chatId || e.chatId === options.chatId))
+			: undefined;
+	const scaffoldLine = activeNode && workedExampleScaffoldFor(activeNode) !== "full" ? workedExampleScaffoldLine(options.activeNodeId!, activeNode) : null;
+
 	if (
+		!scaffoldLine &&
 		regressed.length === 0 &&
 		overconfident.length === 0 &&
 		readyToMaster.length === 0 &&
@@ -145,12 +169,13 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		laboredFundamentals.length === 0 &&
 		frequentTerms.length === 0 &&
 		linkedAlerts.length === 0 &&
+		prereqAlerts.length === 0 &&
 		leeches.length === 0 &&
-		lessonGaps.length === 0
+		lessonGaps.length === 0 &&
+		!bugLines
 	) {
 		return undefined;
 	}
-	const titleOf = (key: string) => byKey.get(key)?.title ?? options.titleOf?.(key) ?? key;
 
 	const lines: string[] = [
 		"<learner_mastery>",
@@ -181,6 +206,14 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		lines.push("", "The same idea failed elsewhere (a conceptual or confident miss in another course, the question bank or practice — check it before building on it):");
 		for (const e of linkedAlerts) {
 			lines.push(`- ${entityLabel(e)}: missed as ${e.bridgedAlertSource ? titleOf(e.bridgedAlertSource) : "a linked concept"} ${shortDay(e.bridgedAlertAt ?? null)}`);
+		}
+	}
+
+	if (prereqAlerts.length > 0) {
+		lines.push("", "A prerequisite they build on was knocked out (a structural miss, a regression or a new gap there — recheck these before building on them):");
+		for (const e of prereqAlerts) {
+			const alert = e.prereqAlert!;
+			lines.push(`- ${entityLabel(e)}: rests on ${alert.source ? titleOf(alert.source) : "a prerequisite"}${alert.depth === 2 ? " (two levels up)" : ""}, knocked out ${shortDay(alert.at)}`);
 		}
 	}
 
@@ -256,6 +289,12 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		for (const item of frequentTerms) {
 			lines.push(`- ${item.term} (${item.count}×)`);
 		}
+	}
+
+	if (bugLines) lines.push(...bugLines);
+
+	if (scaffoldLine) {
+		lines.push("", "Active node scaffolding (expertise reversal — how much of a worked example to show on the node the lesson is on):", scaffoldLine);
 	}
 
 	lines.push("</learner_mastery>");

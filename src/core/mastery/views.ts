@@ -18,6 +18,7 @@ import {
 	type MasteryFluency,
 	type MasteryFreshness,
 	type MasteryNextGate,
+	type MasteryPerceptualFluency,
 	type MasteryRetest,
 	type MasteryStage,
 	type MasteryTransition,
@@ -38,7 +39,8 @@ import {
 import type { MasteryBridgeIndex, MasteryBridgeOrigin } from "./bridge.ts";
 import { findRootCauseSuspects, type MasteryDag, type RootCauseReport } from "./dag.ts";
 import { computeNextGate, emptyMasteryState } from "./engine.ts";
-import { computeFluency } from "./fluency.ts";
+import { centralityProfileOf, type CentralityTier } from "./fire.ts";
+import { computeFluency, computePerceptualFluency } from "./fluency.ts";
 import { computeFreshness, DAY_MS, type FreshnessCalibration } from "./freshness.ts";
 import { DEFAULT_FSRS_CALIBRATION, type FsrsCalibration } from "./fsrs.ts";
 
@@ -69,6 +71,9 @@ export interface MasteryEntityView extends MasteryEntity {
 	freshness: MasteryFreshness | null;
 	/** How effortless its correct answers are (null without a timed answer). */
 	fluency: MasteryFluency | null;
+	/** How fast its structure is recognized (triage items); absent without
+	 *  a timed triage answer. */
+	perceptualFluency?: MasteryPerceptualFluency;
 	openGaps: string[];
 	counts: MasteryCounts;
 	missClasses: MasteryEntityState["missClasses"];
@@ -82,11 +87,26 @@ export interface MasteryEntityView extends MasteryEntity {
 	 *  not yet answered by a success here (bridge.ts). */
 	bridgedAlertAt?: string;
 	bridgedAlertSource?: string;
+	/** A prerequisite it builds on was knocked out (fire.ts): a structural
+	 *  miss, a regression from proficient, or a new gap. */
+	prereqAlert?: { at: string; source?: string; depth?: number };
+	/** Its place in the prerequisite DAG and the retrievability it is kept
+	 *  at (fire.ts; present when the view had the DAG). */
+	centrality?: MasteryCentralityView;
 	/** Repeated flashcard lapses (flashcards). */
 	leechAt?: string;
 	leechCount?: number;
 	/** Transparent progress and requirements for reaching the next stage. */
 	nextGate: MasteryNextGate;
+}
+
+export interface MasteryCentralityView {
+	directDependents: number;
+	transitiveDependents: number;
+	/** Null outside the DAG (the default bands). */
+	tier: CentralityTier | null;
+	rTargetFresh: number;
+	rTargetDue: number;
 }
 
 function trailingExecutiveSlips(recentGraded: MasteryEntityState["recentGraded"]): number {
@@ -104,6 +124,12 @@ function trailingExecutiveSlips(recentGraded: MasteryEntityState["recentGraded"]
 }
 
 /** An entity with no snapshot (its key alone). */
+/** The view's perceptual fluency field, when there is a triage sample. */
+function perceptualFluencyOf(state: MasteryEntityState): { perceptualFluency?: MasteryPerceptualFluency } {
+	const perceptualFluency = computePerceptualFluency(state);
+	return perceptualFluency ? { perceptualFluency } : {};
+}
+
 function fallbackEntity(key: string, state: MasteryEntityState | undefined): MasteryEntity {
 	const parsed = parseEntityKey(key);
 	const kind: MasteryEntityKind = parsed?.kind ?? "plan";
@@ -137,6 +163,7 @@ export function masteryEntityView(
 ): MasteryEntityView {
 	const s = state ?? emptyMasteryState(entity.key);
 	const recentExecutiveSlips = trailingExecutiveSlips(s.recentGraded);
+	const profile = context.dag ? centralityProfileOf(context.dag, entity.key) : null;
 	return {
 		...entity,
 		stage: s.stage,
@@ -146,8 +173,9 @@ export function masteryEntityView(
 		highestRung: s.highestRung,
 		lastEventAt: s.lastEventAt,
 		lastGradedAt: s.lastGradedAt,
-		freshness: computeFreshness(s, nowMs, context.calibration),
+		freshness: computeFreshness(s, nowMs, context.calibration, profile),
 		fluency: computeFluency(s, context.dag),
+		...perceptualFluencyOf(s),
 		openGaps: [...s.openGaps],
 		counts: { ...s.counts },
 		missClasses: { ...s.missClasses },
@@ -157,6 +185,26 @@ export function masteryEntityView(
 		challengePassed: s.challengePassed,
 		...(recentExecutiveSlips > 0 ? { recentExecutiveSlips } : {}),
 		...(s.bridgedAlertAt ? { bridgedAlertAt: s.bridgedAlertAt, ...(s.bridgedAlertSource ? { bridgedAlertSource: s.bridgedAlertSource } : {}) } : {}),
+		...(s.prereqAlertAt
+			? {
+					prereqAlert: {
+						at: s.prereqAlertAt,
+						...(s.prereqAlertSource ? { source: s.prereqAlertSource } : {}),
+						...(typeof s.prereqAlertDepth === "number" ? { depth: s.prereqAlertDepth } : {}),
+					},
+				}
+			: {}),
+		...(profile
+			? {
+					centrality: {
+						directDependents: profile.directDependents,
+						transitiveDependents: profile.transitiveDependents,
+						tier: profile.tier,
+						rTargetFresh: profile.freshMin,
+						rTargetDue: profile.dueBelow,
+					},
+				}
+			: {}),
 		...(s.leechAt && (s.leechCount ?? 0) > 0 ? { leechAt: s.leechAt, leechCount: s.leechCount } : {}),
 		nextGate: computeNextGate(s, nowMs, dayKeyOf),
 	};
@@ -254,6 +302,8 @@ export interface MasteryEntityDetail {
 	rootCause: RootCauseReport | null;
 	/** The root-cause suspects as links (they may be in other universes). */
 	suspects: MasteryEntityLink[];
+	/** The knocked-out prerequisite behind `entity.prereqAlert` (fire.ts). */
+	prereqAlertSource?: MasteryEntityLink;
 }
 
 /** One entity's history; null when the ledger knows nothing about it. */
@@ -270,7 +320,7 @@ export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string,
 			kind: otherEntity.kind,
 			title: otherEntity.title,
 			stage: otherState?.stage ?? "not_started",
-			freshness: otherState ? (computeFreshness(otherState, nowMs, ledger.calibration)?.state ?? null) : null,
+			freshness: otherState ? (computeFreshness(otherState, nowMs, ledger.calibration, centralityProfileOf(ledger.dag, other))?.state ?? null) : null,
 			...(otherEntity.missing ? { missing: otherEntity.missing } : {}),
 		};
 	};
@@ -290,6 +340,7 @@ export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string,
 		linked: (ledger.bridges?.equivalents.get(key) ?? []).map((equivalent) => ({ ...link(equivalent.key), origin: equivalent.origin })),
 		rootCause,
 		suspects: (rootCause?.suspects ?? []).map((suspect) => link(suspect.key)),
+		...(state?.prereqAlertAt && state.prereqAlertSource ? { prereqAlertSource: link(state.prereqAlertSource) } : {}),
 	};
 }
 

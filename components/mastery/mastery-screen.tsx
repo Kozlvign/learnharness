@@ -31,7 +31,7 @@ import {
 } from "@/src/core";
 import { TopBar } from "@/components/top-bar";
 import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
-import { createRunApi } from "@/components/questions/api";
+import { createRunApi, startDiscriminationVaccineApi, startReconsolidationRunApi } from "@/components/questions/api";
 import { fetchStudyTimeStats } from "@/components/study-time/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -77,6 +77,8 @@ export function MasteryScreen({
 	const [notice, setNotice] = useState<string | null>(null);
 	/** Topics the last challenge or prerequisite check could not serve well. */
 	const [runGaps, setRunGaps] = useState<QuestionGap[]>([]);
+	/** The confusable pair whose vaccine is starting. */
+	const [busyPairId, setBusyPairId] = useState<string | null>(null);
 
 	const loadOverview = useCallback(async () => {
 		try {
@@ -147,12 +149,12 @@ export function MasteryScreen({
 		}
 	};
 
-	const startChallenge = async () => {
+	const startChallenge = async (deadlineId?: string) => {
 		setBusyAction(true);
 		setError(null);
 		setRunGaps([]);
 		try {
-			const res = await createRunApi({ mode: "challenge" });
+			const res = await createRunApi({ mode: "challenge", ...(deadlineId ? { deadlineId } : {}) });
 			if (!res.run) {
 				setRunGaps(res.gaps);
 				setError("No unused questions fit a mastery challenge yet. Add or generate questions for your topics in the Question bank.");
@@ -184,6 +186,46 @@ export function MasteryScreen({
 			setBusyAction(false);
 		}
 	};
+
+	/** A reconsolidation check over the due tasks (mastery/bugs.ts). */
+	const startReconsolidation = async () => {
+		setBusyAction(true);
+		setError(null);
+		setNotice(null);
+		try {
+			const res = await startReconsolidationRunApi();
+			if (res.run) {
+				router.push(`/questions?run=${encodeURIComponent(res.run.id)}`);
+				return;
+			}
+			setNotice("No unseen twin in the bank yet: generate one from the banner in the Question bank.");
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not start the reconsolidation check.");
+		} finally {
+			setBusyAction(false);
+		}
+	};
+
+	/** A 3-minute discrimination vaccine for a confusable pair. */
+	const startVaccine = async (pairId: string) => {
+		setBusyPairId(pairId);
+		setError(null);
+		setNotice(null);
+		try {
+			const res = await startDiscriminationVaccineApi({ pairId });
+			if (res.kind === "run") {
+				router.push(`/questions?run=${encodeURIComponent(res.runId)}`);
+				return;
+			}
+			setNotice("Writing contrastive items for the vaccine. Start it again when the jobs are done.");
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not start the discrimination vaccine.");
+		} finally {
+			setBusyPairId(null);
+		}
+	};
+
+	const entityTitleOf = (key: string) => overview?.entities.find((entity) => entity.key === key)?.title ?? key;
 
 	const practiceEntity = (entityKey: string) => {
 		const parsed = parseEntityKey(entityKey);
@@ -344,9 +386,14 @@ export function MasteryScreen({
 								selectedKey={selectedKey}
 								onSelectEntity={setSelectedKey}
 								onStartChallenge={() => void startChallenge()}
+								onReviewForExam={(deadlineId) => void startChallenge(deadlineId)}
+								onDeadlinesChanged={() => void loadOverview()}
 								onCheckPrerequisites={(key) => void checkPrerequisites(key)}
 								busyAction={busyAction}
 								gaps={runGaps}
+								onReconsolidate={() => void startReconsolidation()}
+								onVaccine={(pairId) => void startVaccine(pairId)}
+								busyPairId={busyPairId}
 							/>
 						) : tab === "evolution" ? (
 							<MasteryEvolutionTab
@@ -359,7 +406,16 @@ export function MasteryScreen({
 								loading={loadingTimeline && !timeline}
 							/>
 						) : timeline ? (
-							<MasteryAnalyticsTab timeline={timeline} studyStats={studyStats} days={days} />
+							<MasteryAnalyticsTab
+								timeline={timeline}
+								studyStats={studyStats}
+								days={days}
+								{...(overview.bugLibrary ? { bugLibrary: overview.bugLibrary } : {})}
+								titleOf={entityTitleOf}
+								onSelectEntity={setSelectedKey}
+								onVaccine={(pairId) => void startVaccine(pairId)}
+								busyPairId={busyPairId}
+							/>
 						) : (
 							<p role="status" className="py-8 text-sm text-muted-foreground">Loading diagnosis…</p>
 						)}
@@ -375,6 +431,10 @@ export function MasteryScreen({
 						onCheckPrerequisites={(key) => void checkPrerequisites(key)}
 						onGenerateForEntity={generateForEntity}
 						busyAction={busyAction}
+						{...(overview?.bugLibrary ? { bugLibrary: overview.bugLibrary } : {})}
+						titleOf={entityTitleOf}
+						onVaccine={(pairId) => void startVaccine(pairId)}
+						busyPairId={busyPairId}
 					/>
 				)}
 			</div>

@@ -138,8 +138,8 @@ describe("implicit credit requests", () => {
 		assert.equal(fire.earnsImplicitCredit(ev(["graph:p1"], T0, { source: "practice", practiceMode: "recall" })), false);
 	});
 
-	it("credits the proposition and linked ones at 1, prerequisites at 0.40, 0.20, 0.10", () => {
-		// graph:p4 ← graph:p3 ← graph:p2 ← plan:c:n1 (the success) ↔ graph:p1; graph:p5 is four levels up.
+	it("credits the proposition and linked ones at 1, prerequisites by FIRe path weight (0.50, 0.25, 0.13, 0.06)", () => {
+		// graph:p5 ← graph:p4 ← graph:p3 ← graph:p2 ← plan:c:n1 (the success) ↔ graph:p1; graph:p6 is five levels up.
 		const links = bridge.buildMasteryBridgeIndex([{ a: "plan:c:n1", b: "graph:p1", origin: "provenance", weight: 1 }]);
 		const graph = dag.buildMasteryDag(
 			[
@@ -147,6 +147,7 @@ describe("implicit credit requests", () => {
 				{ from: "graph:p3", to: "graph:p2" },
 				{ from: "graph:p4", to: "graph:p3" },
 				{ from: "graph:p5", to: "graph:p4" },
+				{ from: "graph:p6", to: "graph:p5" },
 				{ from: "topic:t", to: "plan:c:n1" },
 			],
 			links,
@@ -158,7 +159,7 @@ describe("implicit credit requests", () => {
 		assert.equal(requests[0]!.at, T0);
 		assert.deepEqual(
 			Object.fromEntries(requests[0]!.credits.map((c) => [c.propositionId, c.weight])),
-			{ p1: 1, p2: 0.4, p3: 0.2, p4: 0.1 },
+			{ p1: 1, p2: 0.5, p3: 0.25, p4: 0.13, p5: 0.06 },
 		);
 	});
 });

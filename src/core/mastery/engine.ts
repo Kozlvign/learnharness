@@ -29,6 +29,11 @@
  *    a counted miss is a lapse. Freshness (freshness.ts) reads R(t) from S.
  *  - Timed independent correct answers feed the fluency axis (fluency.ts),
  *    which never changes a stage or an evidence weight.
+ *  - FIRe and knockout (fire.ts): an advanced calibrated success credits
+ *    the prerequisites (weighted paths up to four levels, capped at 65%;
+ *    a small stability bonus when spaced); a structural miss, a regression
+ *    from proficient or a new gap alerts the dependents two levels down
+ *    (`prereqAlertAt`, a stability cap). Neither moves a stage.
  *  - Flashcards: 3 "Again" ratings within 14 days, or 2 in a row on one
  *    cue, make the entity a leech; 2 independent successes elsewhere, or
  *    2 spaced "Good"/"Easy" ratings, clear it.
@@ -58,8 +63,23 @@ import {
 	type MasteryTransition,
 	type MasteryTransitionReason,
 } from "./contract.ts";
-import { applyImplicitRefresh, extendFreshnessBy, IMPLICIT_REFRESH_MIN_RUNG, implicitRefreshTargets } from "./dag.ts";
-import { FLUENCY_AUTOMATIC_MAX_RATIO, fluencySampleOf, pushFluencySample } from "./fluency.ts";
+import { extendFreshnessBy, IMPLICIT_REFRESH_MIN_RUNG } from "./dag.ts";
+import {
+	applyFireImplicitCredit,
+	applyKnockout,
+	clearPrereqAlert,
+	computeFireWeights,
+	knockoutRecovered,
+	knockoutTargets,
+	knockoutTriggered,
+} from "./fire.ts";
+import {
+	FLUENCY_AUTOMATIC_MAX_RATIO,
+	fluencySampleOf,
+	perceptualFluencySampleOf,
+	pushFluencySample,
+	pushPerceptualFluencySample,
+} from "./fluency.ts";
 import {
 	baseHalfLifeOf,
 	DAY_MS,
@@ -83,6 +103,12 @@ export interface MasteryEngineOptions {
 	dayKeyOf?: (ms: number) => string;
 	/** Direct prerequisites of an entity, for the implicit refresh. */
 	prerequisitesOf?: (key: string) => readonly string[];
+	/** The FIRe weight of the edge `from` (a prerequisite) → `to` (fire.ts
+	 *  `fireEdgeWeight`); the default weight without it. */
+	edgeWeightOf?: (from: string, to: string) => number;
+	/** Direct dependents of an entity, for the knockout alerts (none
+	 *  without it). */
+	dependentsOf?: (key: string) => readonly string[];
 	/** Multi-entity attenuation (1.0 for primary target, lower for secondary links). */
 	entityWeight?: number;
 	/** Entities linked to an entity (bridge.ts), for the propagation. */
@@ -109,6 +135,11 @@ export const BRIDGE_PROPAGATION_WEIGHT = 0.5;
 export const BRIDGE_ITEM_PREFIX = "bridge:";
 /** A verbatim repeat refreshes by this share of the half-life. */
 const REPEAT_REFRESH_SHARE = 0.35;
+/** A triage hit's base weight toward familiar (questions/triage.ts): it
+ *  never counts toward proficient or mastered. */
+export const TRIAGE_FAMILIAR_WEIGHT = 0.45;
+/** A triage hit on an entity familiar or above refreshes by this share. */
+export const TRIAGE_REFRESH_SHARE = 0.25;
 /** Flashcard lapses this recent count toward a leech… */
 export const LEECH_WINDOW_DAYS = 14;
 /** …this many make one… */
@@ -196,6 +227,7 @@ function cloneState(state: MasteryEntityState): MasteryEntityState {
 		missClasses: { ...state.missClasses },
 		recentGraded: [...state.recentGraded],
 		recentFluency: [...(state.recentFluency ?? [])],
+		...(state.recentPerceptualFluency ? { recentPerceptualFluency: [...state.recentPerceptualFluency] } : {}),
 	};
 }
 
@@ -254,6 +286,15 @@ export function evidenceWeightOf(
 ): { familiarWeight: number; independentWeight: number } {
 	if (band === "guess" || assistance === "heavy" || event.dontKnow) {
 		return { familiarWeight: 0, independentWeight: 0 };
+	}
+
+	// A triage hit (recognizing the structure, not producing the solution):
+	// light evidence toward familiar only.
+	if (event.triageSubtype) {
+		const confMult = band === "unsure" ? 0.55 : band === "certain" ? 1.0 : 0.85;
+		const weighted = TRIAGE_FAMILIAR_WEIGHT * confMult * entityWeight;
+		const helped = assistance === "light" || event.givenAway;
+		return { familiarWeight: round2(helped ? weighted * 0.55 : weighted), independentWeight: 0 };
 	}
 
 	const rung = event.rung;
@@ -566,8 +607,9 @@ export function applyMasteryEvent(
 		s.masteredHasDayStrong = false;
 	};
 
-	// A spaced re-test of something already proficient or mastered.
-	if (graded && event.source !== "flashcards" && stageRank(from) >= stageRank("proficient") && spaced(s.freshnessAnchorAt)) {
+	// A spaced re-test of something already proficient or mastered (a
+	// triage item tests recognition, not the memory being re-tested).
+	if (graded && event.source !== "flashcards" && !event.triageSubtype && stageRank(from) >= stageRank("proficient") && spaced(s.freshnessAnchorAt)) {
 		retest = {
 			at: event.at,
 			entityKey: s.key,
@@ -625,7 +667,11 @@ export function applyMasteryEvent(
 		const guess = band === "guess";
 		const unsure = band === "unsure";
 		const calibrated = independent && !guess && !unsure;
-		const strongTransfer = calibrated && isTransfer(event);
+		// A triage hit is light evidence (questions/triage.ts): toward familiar,
+		// a small refresh and the perceptual fluency axis; never production.
+		const triage = event.triageSubtype !== undefined;
+		const production = !triage;
+		const strongTransfer = calibrated && production && isTransfer(event);
 		const { familiarWeight, independentWeight } = isRecentRepeat
 			? { familiarWeight: 0, independentWeight: 0 }
 			: evidenceWeightOf(event, band, assistance, entityWeight);
@@ -633,32 +679,41 @@ export function applyMasteryEvent(
 		s.counts.correct += 1;
 		if (independent) s.counts.independent += 1;
 		else if (assistance !== "none") s.counts.assisted += 1;
-		// Fluency: timed independent non-guess answers (never changes a stage).
-		const fluencySample = independent && !guess ? fluencySampleOf(event) : null;
+		// Fluency: timed independent non-guess answers (never changes a stage);
+		// a triage answer's time goes to the perceptual axis.
+		const fluencySample = independent && !guess && production ? fluencySampleOf(event) : null;
 		if (fluencySample) s.recentFluency = pushFluencySample(s.recentFluency, fluencySample);
+		const perceptualSample = independent && !guess && triage ? perceptualFluencySampleOf(event) : null;
+		if (perceptualSample) s.recentPerceptualFluency = pushPerceptualFluencySample(s.recentPerceptualFluency ?? [], perceptualSample);
 		if (guess) {
 			s.counts.luckyGuesses += 1;
 			s.luckyGuessAt = event.at;
 		} else if (strongTransfer && !isRecentRepeat) {
 			s.luckyGuessAt = null;
 		}
-		if (calibrated && !isRecentRepeat && typeof event.rung === "number") {
+		if (calibrated && production && !isRecentRepeat && typeof event.rung === "number") {
 			s.highestRung = Math.max(s.highestRung ?? 0, event.rung);
 		}
 
-		// A calibrated success here answers a linked entity's alert.
-		if (calibrated && !isRecentRepeat) {
+		// A calibrated success here answers a linked entity's alert, and a
+		// knocked-out prerequisite's (fire.ts).
+		if (calibrated && production && !isRecentRepeat) {
 			s.bridgedAlertAt = null;
 			s.bridgedAlertSource = null;
+			if (s.prereqAlertAt) {
+				s.prereqAlertAt = null;
+				s.prereqAlertSource = null;
+				s.prereqAlertDepth = null;
+			}
 		}
 		// Independent successes outside flashcards clear a leech.
-		if (s.leechAt && independent && !guess) {
+		if (s.leechAt && independent && !guess && production) {
 			s.leechRecoveryHits = (s.leechRecoveryHits ?? 0) + 1;
 			if (s.leechRecoveryHits >= LEECH_RECOVERY_TARGET) clearLeech(s);
 		}
 
 		// Recovery streak for clearing overconfidentMissAt after 2 calibrated hits.
-		if (calibrated && !isRecentRepeat) {
+		if (calibrated && production && !isRecentRepeat) {
 			s.confidentRecoveryStreak += 1;
 			if (s.overconfidentMissAt !== null && s.confidentRecoveryStreak >= OVERCONFIDENT_RECOVERY_STREAK) {
 				s.overconfidentMissAt = null;
@@ -724,10 +779,11 @@ export function applyMasteryEvent(
 		} else if (stage === "attempted") {
 			if (s.familiarEvidence >= FAMILIAR_THRESHOLD) promote("familiar", capped);
 		} else if (stage === "familiar") {
-			if (meetsProficientGate) promote("proficient", "independent-transfer");
+			if (meetsProficientGate && production) promote("proficient", "independent-transfer");
 		} else if (stage === "proficient") {
 			if (
 				calibrated &&
+				production &&
 				event.mixedContext &&
 				s.openGaps.length === 0 &&
 				masterySpaced(s.proficientAt)
@@ -775,9 +831,14 @@ export function applyMasteryEvent(
 				reason = "reaffirmed";
 			}
 			s.freshnessAnchorAt = later(s.freshnessAnchorAt, event.at);
+		} else if (triage && !isRecentRepeat && !guess && assistance !== "heavy" && stageRank(stage) >= stageRank("familiar")) {
+			// A triage hit: a small freshness nudge, never FSRS growth.
+			const nudged = extendFreshnessBy(s, event.at, TRIAGE_REFRESH_SHARE);
+			if (nudged) s.freshnessAnchorAt = nudged.freshnessAnchorAt;
 		}
 		refreshesPrerequisites =
 			!isRecentRepeat &&
+			production &&
 			calibrated &&
 			((event.rung ?? 0) >= IMPLICIT_REFRESH_MIN_RUNG || stageRank(stage) >= stageRank("proficient"));
 		s.consecutiveCareless = 0;
@@ -989,7 +1050,7 @@ export function bridgedEffectOf(
 	if (event.outcome !== "correct" || event.source === "flashcards") return null;
 	const independent = assistanceOf(event) === "none" && !event.givenAway && !event.dontKnow;
 	const calibrated = independent && band !== "guess" && band !== "unsure";
-	if (!calibrated || !isTransfer(event)) return null;
+	if (!calibrated || !isTransfer(event) || event.triageSubtype) return null;
 	if (isRecentRepeatOf(source.before, event, itemKeyOf(event))) return null;
 	return "credit";
 }
@@ -1183,16 +1244,37 @@ function applyToReplay(replay: MasteryReplay, event: MasteryEvent, engineOptions
 			if (applied.refreshesPrerequisites) refreshing.push(key);
 		}
 
-		// FIRe: the prerequisites up to three levels up, each once, at its
-		// nearest distance. Evidence about a prerequisite itself wins over
-		// the credit.
+		// FIRe (fire.ts): the prerequisites up to four levels up, each once,
+		// by the combined weight of the paths that reach it. Evidence about a
+		// prerequisite itself wins over the credit.
 		if (refreshing.length > 0 && options.prerequisitesOf) {
-			const targets = implicitRefreshTargets(refreshing, options.prerequisitesOf);
-			for (const [prerequisite, depth] of targets) {
+			const credits = computeFireWeights(refreshing, {
+				prerequisitesOf: options.prerequisitesOf,
+				...(options.edgeWeightOf ? { edgeWeightOf: options.edgeWeightOf } : {}),
+			});
+			for (const [prerequisite, credit] of credits) {
 				if (event.entityKeys.includes(prerequisite)) continue;
 				const current = states.get(prerequisite);
-				const refreshed = current ? applyImplicitRefresh(current, event.at, depth) : null;
+				const refreshed = current ? applyFireImplicitCredit(current, event.at, credit.weight, { dayKeyOf: engineOptions.dayKeyOf }) : null;
 				if (refreshed) states.set(prerequisite, refreshed);
+			}
+		}
+
+		// Knockout (fire.ts): a prerequisite knocked out alerts what builds on
+		// it; its recovery clears the alerts it raised. Never an entity the
+		// event names (its own evidence speaks for it).
+		if (options.dependentsOf) {
+			for (const source of sources) {
+				const triggered = knockoutTriggered(event, source.before, source.after);
+				const recovered = !triggered && knockoutRecovered(source.before, source.after);
+				if (!triggered && !recovered) continue;
+				for (const [dependent, depth] of knockoutTargets(source.key, options.dependentsOf)) {
+					if (event.entityKeys.includes(dependent)) continue;
+					const current = states.get(dependent);
+					if (!current) continue;
+					const next = triggered ? applyKnockout(current, event.at, source.key, depth) : clearPrereqAlert(current, source.key);
+					if (next) states.set(dependent, next);
+				}
 			}
 		}
 

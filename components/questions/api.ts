@@ -9,6 +9,7 @@ import {
 	type BankQuestionDraft,
 	type BankQuestionKind,
 	type ConfidenceBand,
+	type MasteryAutopsy,
 	type MasteryDirection,
 	type MasteryStage,
 	type MasteryTransition,
@@ -35,7 +36,9 @@ import {
 	type QuestionSourceSummary,
 	type QuestionStats,
 	type QuestionTopic,
+	type ReconsolidationTask,
 	type SmartNotebookId,
+	type TriageSubtype,
 } from "@/src/core";
 
 const WRITE_HEADERS = { "Content-Type": "application/json", [QUESTIONS_HEADER]: "1" };
@@ -88,6 +91,20 @@ export interface QuestionBankOverview {
 	smart: Record<SmartNotebookId, number>;
 	tags: Array<{ tag: string; count: number }>;
 	runs: Array<{ id: string; mode: QuestionRunMode; title: string; total: number; answered: number; createdAt: string; finishedAt?: string }>;
+	/** Checks due after confident misses (absent on older servers). */
+	reconsolidation?: ReconsolidationQueueView;
+}
+
+export interface ReconsolidationTaskView extends ReconsolidationTask {
+	title: string;
+	confusedWithTitle?: string;
+	hasTwin: boolean;
+}
+
+export interface ReconsolidationQueueView {
+	tasks: ReconsolidationTaskView[];
+	due: number;
+	missingTwins: number;
 }
 
 export interface QuestionDetail extends QuestionListItem {
@@ -103,6 +120,8 @@ export interface QuestionRunView {
 	report: QuestionRunReport | null;
 	topicPaths: Record<string, string[]>;
 	titles: Record<string, string>;
+	/** The bug slugs the learner has named, for the autopsy's chips. */
+	bugSlugs?: string[];
 }
 
 export interface QuestionAnswerTransition {
@@ -123,7 +142,7 @@ export interface AnswerResult {
 
 export interface MasteryLinkOption {
 	key: string;
-	kind: "plan" | "graph";
+	kind: "plan" | "graph" | "topic";
 	title: string;
 	context?: string;
 }
@@ -142,8 +161,9 @@ export interface AnswerPayload {
 
 export type RunRequest =
 	| { mode: "drill" | "exam"; filter?: QuestionFilter; sort?: QuestionSort; questionIds?: string[]; startAt?: string; size?: number; timeLimitMinutes?: number; title?: string }
-	| { mode: "challenge"; size?: number }
-	| { mode: "root_cause"; entityKey: string; size?: number };
+	| { mode: "challenge"; size?: number; deadlineId?: string }
+	| { mode: "root_cause"; entityKey: string; size?: number }
+	| { mode: "triage"; questionIds?: string[]; entityKeys?: string[]; topicIds?: string[]; chatIds?: string[]; subtypes?: TriageSubtype[]; size?: number; title?: string };
 
 export const fetchQuestionBank = () => get<QuestionBankOverview>("/api/questions", "Could not load the question bank.");
 
@@ -189,7 +209,12 @@ export const finishRunApi = (runId: string) => write<QuestionRunView>("POST", `/
 export const gradeOpenApi = (runId: string, body: { questionId: string; selfGrade: { outcome: QuestionOutcome; missClass?: MissClass } }) =>
 	write<AnswerResult>("POST", `/api/questions/runs/${id(runId)}/grade`, body, "Could not save the grade.");
 
-export const regradeApi = (attemptId: string, body: { selfGrade: { outcome: QuestionOutcome; missClass?: MissClass } } | { missClass: MissClass | null }) =>
+export type AutopsyInput = Partial<Pick<MasteryAutopsy, "assumedRule" | "bugSlug" | "confusedWithKey">>;
+
+export const regradeApi = (
+	attemptId: string,
+	body: { selfGrade: { outcome: QuestionOutcome; missClass?: MissClass } } | { missClass: MissClass | null } | { autopsy: AutopsyInput | null },
+) =>
 	write<AnswerResult>("PATCH", `/api/questions/attempts/${id(attemptId)}`, body, "Could not change the grade.");
 
 export const fetchQuestionSettingsApi = () =>
@@ -202,7 +227,8 @@ export const saveQuestionSettingsApi = (patch: {
 	thinkingLevel?: QuestionBankSettings["thinkingLevel"] | null;
 }) => write<{ settings: QuestionBankSettings }>("PATCH", "/api/questions/settings", patch, "Could not save the settings.");
 
-export const searchLinksApi = (q: string) => get<{ options: MasteryLinkOption[] }>(`/api/questions/links?q=${encodeURIComponent(q)}`, "Could not search.");
+export const searchLinksApi = (q: string, options: { topics?: boolean } = {}) =>
+	get<{ options: MasteryLinkOption[] }>(`/api/questions/links?q=${encodeURIComponent(q)}${options.topics ? "&topics=1" : ""}`, "Could not search.");
 
 // ─── M3: PDF extraction, Commit & Check generation, jobs, capture & escalation
 
@@ -396,6 +422,47 @@ export type FluencyDrillApiResult = ExecutionDrillApiResult;
 /** A 5-item fluency (automaticity) micro-drill: from the bank at once, or generated. */
 export const startFluencyDrillApi = (body: { entityKey: string; title?: string; forceGenerate?: boolean }) =>
 	write<FluencyDrillApiResult>("POST", "/api/questions/fluency-drill", body, "Could not start the fluency drill.");
+
+export type TriageSprintApiResult = ExecutionDrillApiResult;
+
+/** A structural triage sprint: from the bank's triage items at once (6 or
+ *  more in scope), or a Commit & Check job that writes them. */
+export const startTriageSprintApi = (body: {
+	entityKeys?: string[];
+	topicIds?: string[];
+	chatId?: string;
+	subtypes?: TriageSubtype[];
+	size?: number;
+	title?: string;
+	forceGenerate?: boolean;
+}) => write<TriageSprintApiResult>("POST", "/api/questions/triage-sprint", body, "Could not start the triage sprint.");
+
+export interface MissingTwin {
+	taskId: string;
+	entityKey: string;
+	title: string;
+	bugSlug?: string;
+	assumedRule?: string;
+	originQuestionId?: string;
+}
+
+/** A reconsolidation check: one unseen twin per due task (confidence
+ *  required). The tasks without a twin come back. */
+export const startReconsolidationRunApi = (body: { taskIds?: string[] } = {}) =>
+	write<{ run: QuestionRun | null; missingTwins: MissingTwin[] }>("POST", "/api/questions/reconsolidation-run", body, "Could not start the reconsolidation check.");
+
+/** Two structural twins of a confidently missed question (a job). */
+export const startReconsolidationTwinApi = (taskId: string) =>
+	write<{ job: QuestionJobView }>("POST", "/api/questions/reconsolidation-twin", { taskId }, "Could not generate the twins.");
+
+export type DiscriminationVaccineApiResult =
+	| { kind: "run"; runId: string; count: number; title: string }
+	| { kind: "job"; job: QuestionJobView; jobs: QuestionJobView[] };
+
+/** A 3-minute discrimination vaccine for a confusable pair: from the bank
+ *  at once, or two jobs of contrastive items. */
+export const startDiscriminationVaccineApi = (body: { pairId: string; forceGenerate?: boolean }) =>
+	write<DiscriminationVaccineApiResult>("POST", "/api/questions/discrimination-vaccine", body, "Could not start the discrimination vaccine.");
 
 /** Generate items that can close an entity's pending mastery gate (3 by default). */
 export const startGateGenerateApi = (body: { entityKey: string; title?: string; gateSpec?: QuestionGateSpec; count?: number }) =>

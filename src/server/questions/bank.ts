@@ -8,8 +8,8 @@
  * model.
  */
 
-import type { MasteryEvent, MasteryEventDraft, MasteryEntity } from "../../core/mastery/contract.ts";
-import { parseEntityKey } from "../../core/mastery/contract.ts";
+import type { MasteryDeadline, MasteryEvent, MasteryEventDraft, MasteryEntity } from "../../core/mastery/contract.ts";
+import { parseEntityKey, parseMasteryAutopsy } from "../../core/mastery/contract.ts";
 import { MISS_CLASSES } from "../../core/evidence.ts";
 import { graphMasteryEntity, type MasteryEntityDraft } from "../../core/mastery/backfill.ts";
 import type { MasteryLedgerView } from "../../core/mastery/views.ts";
@@ -17,6 +17,7 @@ import { defaultDayKeyOf } from "../../core/mastery/freshness.ts";
 import {
 	isQuestionId,
 	newQuestionBankId,
+	questionEntityKeys,
 	parseNotebookName,
 	parseQuestionAnswerInput,
 	parseQuestionDraft,
@@ -56,6 +57,7 @@ import {
 import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, questionMixedContext, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
 import { elapsedMsOfAttempt, gradeAnswer, masteryDraftOfAttempt } from "../../core/questions/grading.ts";
 import { buildRunReport, runAttempts, type QuestionRunReport } from "../../core/questions/report.ts";
+import { buildTriageSprint, isTriageQuestion, TRIAGE_SPRINT_DEFAULT_SIZE, TRIAGE_SUBTYPES, type TriageSubtype } from "../../core/questions/triage.ts";
 import {
 	amendMasteryEventsElapsedMs,
 	DEFAULT_MASTERY_SOURCES,
@@ -67,6 +69,7 @@ import {
 	upsertMasteryEntities,
 } from "../mastery/store.ts";
 import { announceQuestions, appendAttempts, mutateBank, mutateRuns, readAttempts, readBank, readQuestionBankSettings, readQuestionStats } from "./store.ts";
+import { deadlineScopeResolver } from "../mastery/deadlines.ts";
 import { deduplicateCapturedQuestionsForChat } from "./capture.ts";
 
 export class QuestionBankError extends Error {
@@ -85,6 +88,8 @@ export interface QuestionBankDeps {
 	upsertEntities(drafts: MasteryEntityDraft[], retire?: string[]): void;
 	dayKeyOf(): (ms: number) => string;
 	graphNodes(): Array<{ id: string; name: string; statement?: string }>;
+	/** Exam deadlines (deadline.ts), for the challenge's order; none without it. */
+	deadlines?(): readonly MasteryDeadline[];
 }
 
 export const DEFAULT_QUESTION_BANK_DEPS: QuestionBankDeps = {
@@ -107,6 +112,7 @@ export const DEFAULT_QUESTION_BANK_DEPS: QuestionBankDeps = {
 	},
 	dayKeyOf: () => defaultDayKeyOf(DEFAULT_MASTERY_SOURCES.dayStartHour()),
 	graphNodes: () => DEFAULT_MASTERY_SOURCES.readGraph().nodes,
+	deadlines: () => readMasterySettings().deadlines ?? [],
 };
 
 function nowIso(deps: QuestionBankDeps): string {
@@ -397,7 +403,7 @@ function filterContext(deps: QuestionBankDeps, stats: ReadonlyMap<string, Questi
 	if (withMastery) {
 		try {
 			const view = deps.masteryView({ sync: true });
-			context.mastery = { states: view.states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf(), calibration: view.calibration ?? null };
+			context.mastery = { states: view.states, nowMs: deps.now(), dayKeyOf: deps.dayKeyOf(), calibration: view.calibration ?? null, dag: view.dag };
 		} catch (err) {
 			console.error("[questions] could not read the mastery ledger:", err);
 		}
@@ -406,7 +412,7 @@ function filterContext(deps: QuestionBankDeps, stats: ReadonlyMap<string, Questi
 }
 
 /** Display titles for mastery keys: the ledger's snapshot, else the topic. */
-function titleResolver(deps: QuestionBankDeps, view?: MasteryLedgerView): (key: string) => string {
+export function titleResolver(deps: QuestionBankDeps, view?: MasteryLedgerView): (key: string) => string {
 	const topics = new Map(readBank().topics.map((topic) => [topicMasteryKey(topic.id), topic.name]));
 	let entities: Readonly<Record<string, MasteryEntity>> = {};
 	try {
@@ -551,14 +557,15 @@ export function questionDetail(id: string, deps: QuestionBankDeps): QuestionDeta
 
 export interface MasteryLinkOption {
 	key: string;
-	kind: "plan" | "graph";
+	/** "topic": a bank topic, only when asked for (the autopsy's "Confused with…"). */
+	kind: "plan" | "graph" | "topic";
 	title: string;
 	/** The course or session (plan nodes), or the statement (propositions). */
 	context?: string;
 }
 
 /** Plan nodes and propositions to link a question to. */
-export function searchLinkTargets(query: string, deps: QuestionBankDeps, limit = 30): MasteryLinkOption[] {
+export function searchLinkTargets(query: string, deps: QuestionBankDeps, limit = 30, options: { topics?: boolean } = {}): MasteryLinkOption[] {
 	const words = normalizeSearch(query).split(" ").filter(Boolean);
 	const matches = (text: string) => {
 		const haystack = normalizeSearch(text);
@@ -566,6 +573,14 @@ export function searchLinkTargets(query: string, deps: QuestionBankDeps, limit =
 	};
 	const out: MasteryLinkOption[] = [];
 	const seen = new Set<string>();
+	if (options.topics) {
+		const topics = readBank().topics;
+		for (const topic of topics) {
+			const path = topicPath(topics, topic.id);
+			if (!matches(path.join(" "))) continue;
+			out.push({ key: topicMasteryKey(topic.id), kind: "topic", title: topic.name, ...(path.length > 1 ? { context: path.slice(0, -1).join(" › ") } : {}) });
+		}
+	}
 	for (const entity of Object.values(safe(() => deps.masteryView().entities, {} as Record<string, MasteryEntity>))) {
 		if (entity.kind !== "plan" || entity.missing) continue;
 		const context = [entity.courseTitle ?? entity.chatTitle, entity.planTitle].filter(Boolean).join(" › ");
@@ -598,18 +613,35 @@ const RUN_TITLES: Record<QuestionRunMode, string> = {
 	exam: "Exam",
 	challenge: "Mastery challenge",
 	root_cause: "Prerequisite check",
+	triage: "Triage sprint",
 };
+
+/** A list of strings from a request (at most `max`). */
+function stringsOf(value: unknown, max = 50): string[] {
+	return Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))].slice(0, max) : [];
+}
 
 /**
  * Start a run.
  *  drill  { filter, sort, questionIds?, startAt? }  every matching question, in
  *         order (from startAt on)
  *  exam   { filter, size, timeLimitMinutes? }  a seeded sample, graded at the end
- *  challenge { size? }  what most needs consolidating
+ *  challenge { size?, deadlineId? }  what most needs consolidating (a
+ *         deadline's sprint: its scope, ordered for its exam)
  *  root_cause { entityKey, size? }  the prerequisites behind a topic's misses
+ *  triage { questionIds? | entityKeys?, topicIds?, chatIds?, subtypes?, size? }  a
+ *         structural triage sprint (triage.ts): the given triage items, or
+ *         up to 15 in scope, interleaving concepts and subtypes
  * Returns the run, or null with the gaps when nothing could be picked.
+ * `extra` (server callers only, never a request): a reconsolidation check's
+ * forced confidence and tasks, a discrimination vaccine's pair, and a
+ * blind context for a run that is mixed by design.
  */
-export function createRun(raw: unknown, deps: QuestionBankDeps): { run: QuestionRun | null; gaps: NonNullable<QuestionRun["gaps"]> } {
+export function createRun(
+	raw: unknown,
+	deps: QuestionBankDeps,
+	extra: Pick<QuestionRun, "forceConfidence" | "reconsolidationTaskIds" | "vaccinePairId"> & { mixedContext?: boolean } = {},
+): { run: QuestionRun | null; gaps: NonNullable<QuestionRun["gaps"]> } {
 	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 	const mode = (QUESTION_RUN_MODES as readonly string[]).includes(r.mode as string) ? (r.mode as QuestionRunMode) : null;
 	if (!mode) throw new QuestionBankError(`mode must be one of ${QUESTION_RUN_MODES.join(", ")}.`, 400);
@@ -621,6 +653,7 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 	let reasons: QuestionRun["reasons"];
 	let gaps: NonNullable<QuestionRun["gaps"]> = [];
 	let entityKey: string | undefined;
+	let deadlineTitle: string | undefined;
 
 	if (mode === "drill" || mode === "exam") {
 		const live = new Map(bank.questions.map((question) => [question.id, question]));
@@ -638,8 +671,33 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 			if (start > 0) questions = questions.slice(start);
 		}
 		if (mode === "exam") questions = sampleExam(questions, size ?? 10, id);
+	} else if (mode === "triage") {
+		if (Array.isArray(r.questionIds)) {
+			const live = new Map(bank.questions.map((question) => [question.id, question]));
+			questions = r.questionIds
+				.filter(isQuestionId)
+				.map((questionId) => live.get(questionId))
+				.filter((question): question is QuestionRecord => Boolean(question) && isTriageQuestion(question!));
+		} else {
+			questions = buildTriageSprint({
+				questions: bank.questions,
+				stats,
+				entityKeys: stringsOf(r.entityKeys).filter((key) => parseEntityKey(key) !== null),
+				topicIds: stringsOf(r.topicIds).filter(isQuestionId),
+				chatIds: stringsOf(r.chatIds).filter(isQuestionId),
+				subtypes: stringsOf(r.subtypes).filter((subtype): subtype is TriageSubtype => (TRIAGE_SUBTYPES as readonly string[]).includes(subtype)),
+				size: size ?? TRIAGE_SPRINT_DEFAULT_SIZE,
+				seed: id,
+			});
+		}
 	} else {
 		const view = deps.masteryView({ sync: true });
+		const deadlines = safe(() => deps.deadlines?.() ?? [], [] as readonly MasteryDeadline[]);
+		if (r.deadlineId !== undefined) {
+			const deadline = mode === "challenge" && typeof r.deadlineId === "string" ? deadlines.find((candidate) => candidate.id === r.deadlineId) : undefined;
+			if (!deadline) throw new QuestionBankError("No such deadline.", 404);
+			deadlineTitle = deadline.title;
+		}
 		const input = {
 			questions: bank.questions,
 			stats,
@@ -648,6 +706,9 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 			dayKeyOf: deps.dayKeyOf(),
 			size: size ?? CHALLENGE_DEFAULT_SIZE,
 			calibration: view.calibration ?? null,
+			dag: view.dag,
+			...(deadlines.length > 0 ? { deadlines, deadlineScopeOf: deadlineScopeResolver(view) } : {}),
+			...(deadlineTitle !== undefined ? { deadlineId: r.deadlineId as string } : {}),
 		};
 		let result;
 		if (mode === "challenge") {
@@ -671,7 +732,12 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 	questions = questions.slice(0, QUESTION_RUN_MAX);
 	if (questions.length === 0) return { run: null, gaps };
 	if (mode === "exam" || mode === "challenge") questions = interleaveByTopic(questions);
-	const title = typeof r.title === "string" && r.title.trim() ? r.title.trim().slice(0, 120) : RUN_TITLES[mode];
+	const title =
+		typeof r.title === "string" && r.title.trim()
+			? r.title.trim().slice(0, 120)
+			: deadlineTitle !== undefined
+				? `Exam review: ${deadlineTitle}`.slice(0, 120)
+				: RUN_TITLES[mode];
 	const minutes = typeof r.timeLimitMinutes === "number" && Number.isInteger(r.timeLimitMinutes) && r.timeLimitMinutes >= 1 && r.timeLimitMinutes <= 600 ? r.timeLimitMinutes : undefined;
 	const run: QuestionRun = {
 		id,
@@ -679,8 +745,11 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 		title,
 		questionIds: questions.map((question) => question.id),
 		feedback: mode === "exam" ? "end" : "immediate",
-		mixedContext: runMixedContext(questions, mode),
+		mixedContext: extra.mixedContext ?? runMixedContext(questions, mode),
 		...(mode === "exam" && minutes ? { timeLimitMs: minutes * 60_000 } : {}),
+		...(extra.forceConfidence ? { forceConfidence: true } : {}),
+		...(extra.reconsolidationTaskIds && extra.reconsolidationTaskIds.length > 0 ? { reconsolidationTaskIds: [...extra.reconsolidationTaskIds] } : {}),
+		...(extra.vaccinePairId ? { vaccinePairId: extra.vaccinePairId } : {}),
 		...(entityKey ? { entityKey } : {}),
 		...(reasons && Object.keys(reasons).length > 0 ? { reasons } : {}),
 		...(gaps.length > 0 ? { gaps } : {}),
@@ -800,7 +869,7 @@ export function answerInRun(runId: string, raw: unknown, deps: QuestionBankDeps)
 	if (!run.questionIds.includes(input.value.questionId)) throw new QuestionBankError("The question is not in this run.", 400);
 	const question = bank.questions.find((candidate) => candidate.id === input.value.questionId);
 	if (!question) throw new QuestionBankError("The question was deleted.", 409);
-	if (readQuestionBankSettings().requireConfidence && !input.value.confidence && input.value.answer.kind !== "dontKnow") {
+	if ((run.forceConfidence || readQuestionBankSettings().requireConfidence) && !input.value.confidence && input.value.answer.kind !== "dontKnow") {
 		throw new QuestionBankError("Say how sure you are: guess, unsure or certain.", 400);
 	}
 	const at = nowIso(deps);
@@ -915,14 +984,33 @@ export function gradeOpenAnswer(runId: string, raw: unknown, deps: QuestionBankD
 	return { attempt, transitions: transitionsOf([attempt], deps) };
 }
 
-/** Change a graded answer: an open answer's grade, or the miss class. The
- *  ledger evidence is replaced (same dedupe key). */
+/** Change a graded answer: an open answer's grade, the miss class, or a
+ *  miss's autopsy (`{ autopsy: { assumedRule?, bugSlug?, confusedWithKey? } }`,
+ *  null clears it; mastery/bugs.ts). The ledger evidence is replaced (same
+ *  dedupe key). */
 export function regradeAttempt(attemptId: string, raw: unknown, deps: QuestionBankDeps): AnswerResult {
 	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 	const attempt = readAttempts().find((candidate) => candidate.id === attemptId);
 	if (!attempt) throw new QuestionBankError("No such answer.", 404);
 	const question = readBank().questions.find((candidate) => candidate.id === attempt.questionId);
 	if (!question) throw new QuestionBankError("The question was deleted.", 409);
+	if (r.autopsy !== undefined && r.selfGrade === undefined && r.missClass === undefined) {
+		// An autopsy describes the miss; it is not a new grade.
+		if (attempt.outcome === "correct") throw new QuestionBankError("Only a miss has an autopsy.", 400);
+		const next: QuestionAttempt = { ...attempt };
+		if (r.autopsy === null) {
+			delete next.autopsy;
+		} else {
+			const autopsy = parseMasteryAutopsy(r.autopsy && typeof r.autopsy === "object" ? { ...(r.autopsy as Record<string, unknown>), recordedAt: nowIso(deps) } : null);
+			if (!autopsy) throw new QuestionBankError("Write the rule you assumed, name the bug, or pick what you confused it with.", 400);
+			if (autopsy.confusedWithKey && questionEntityKeys(question).includes(autopsy.confusedWithKey)) {
+				throw new QuestionBankError("Pick another idea than the question's own.", 400);
+			}
+			next.autopsy = autopsy;
+		}
+		commitAttempts([{ question, attempt: next }], deps);
+		return { attempt: next, transitions: transitionsOf([next], deps) };
+	}
 	// The ledger event keeps its dedupe key; a re-recorded one replaces it.
 	const next: QuestionAttempt = { ...attempt, regradedAt: nowIso(deps) };
 	if (r.selfGrade !== undefined) {

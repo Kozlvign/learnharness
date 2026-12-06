@@ -17,6 +17,7 @@ import {
 	Trash2Icon,
 	WandSparklesIcon,
 	XIcon,
+	ZapIcon,
 } from "lucide-react";
 import {
 	SMART_NOTEBOOKS,
@@ -42,6 +43,7 @@ import {
 	fetchQuestionBank,
 	fetchQuestionJobsApi,
 	saveQuestionSettingsApi,
+	startTriageSprintApi,
 	updateNotebookApi,
 	updateTopicApi,
 	type QuestionBankOverview,
@@ -54,6 +56,7 @@ import { QuestionExtractDialog } from "./question-extract-dialog";
 import { QuestionGenerateDialog, type GenerateDialogInitial } from "./question-generate-dialog";
 import { QuestionJobsBar } from "./question-jobs-bar";
 import { QuestionRunner } from "./question-runner";
+import { ReconsolidationBanner } from "./reconsolidation-banner";
 import { MODE_LABEL, SMART_DETAIL, SMART_LABEL } from "./labels";
 import { flattenTopics } from "./topics";
 
@@ -122,6 +125,7 @@ export function QuestionsScreen({
 	const [jobs, setJobs] = useState<QuestionJobView[]>([]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
 	const [panelOpen, setPanelOpen] = useState(true);
 
 	useEffect(() => {
@@ -196,6 +200,30 @@ export function QuestionsScreen({
 		}
 	}, [router]);
 
+	/** A structural triage sprint over the selected topic or linked idea
+	 *  (the whole bank otherwise): at once from the bank's triage items, or a
+	 *  job that writes them. */
+	const startTriage = useCallback(async () => {
+		setBusy(true);
+		setError(null);
+		setNotice(null);
+		try {
+			const topicIds = filter.topicIds ?? [];
+			const entityKeys = filter.links ?? [];
+			const result = await startTriageSprintApi({ ...(topicIds.length > 0 ? { topicIds } : {}), ...(entityKeys.length > 0 ? { entityKeys } : {}) });
+			if (result.kind === "run") {
+				router.push(`/questions?run=${encodeURIComponent(result.runId)}`);
+				return;
+			}
+			setNotice("Writing triage items. Start the sprint again when the job is done.");
+			void loadOverview();
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not start the triage sprint.");
+		} finally {
+			setBusy(false);
+		}
+	}, [filter.topicIds, filter.links, router, loadOverview]);
+
 	const act = useCallback(async (operation: () => Promise<unknown>) => {
 		setError(null);
 		try {
@@ -229,6 +257,9 @@ export function QuestionsScreen({
 						</Button>
 						<Button size="sm" variant="outline" disabled={busy} data-testid="start-challenge" onClick={() => void startRun({ mode: "challenge" })} title="The questions that most move your mastery now: slipped topics, fragile ones, ones ready to master and fading ones.">
 							<SparklesIcon aria-hidden className="size-4" /> Mastery challenge
+						</Button>
+						<Button size="sm" variant="outline" disabled={busy} data-testid="start-triage" onClick={() => void startTriage()} title="Quick items that train recognizing a problem's structure (first move, surface trap, dead end) without solving it. Uses the selected topic when there is one.">
+							<ZapIcon aria-hidden className="size-4" /> Triage sprint
 						</Button>
 						<Button size="sm" data-testid="new-question" onClick={() => setEditing({ question: null })}>
 							<PlusIcon aria-hidden className="size-4" /> New question
@@ -266,6 +297,19 @@ export function QuestionsScreen({
 					<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 						<QuestionJobsBar jobs={jobs} onChanged={() => void loadOverview()} />
 						{overviewError && <p role="alert" className="px-5 pt-3 text-sm text-destructive">{overviewError}</p>}
+						{overview?.reconsolidation && (
+							<ReconsolidationBanner
+								queue={overview.reconsolidation}
+								onRun={(id) => router.push(`/questions?run=${encodeURIComponent(id)}`)}
+								onNotice={(message) => {
+									setError(null);
+									setNotice(message);
+								}}
+								onError={(message) => setError(message)}
+								onChanged={() => void loadOverview()}
+							/>
+						)}
+						{notice && <p role="status" data-testid="questions-notice" className="px-5 pt-3 text-sm text-muted-foreground">{notice}</p>}
 						{overview && !overview.masteryEnabled && (
 							<p className="border-b border-border px-5 py-2 text-xs text-muted-foreground">
 								Mastery recording is off (Settings): answers are kept here but do not move your mastery.

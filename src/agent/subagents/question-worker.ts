@@ -56,6 +56,18 @@ const missClassSchema = Type.Union([
 	Type.Literal("structural"),
 ]);
 const kindSchema = Type.Union([Type.Literal("mcq"), Type.Literal("tf"), Type.Literal("open")]);
+const triageSchema = Type.Object(
+	{
+		subtype: Type.Union([Type.Literal("first_move"), Type.Literal("surface_trap"), Type.Literal("dead_end")], {
+			description: "first_move: the governing principle, binding constraint or first step; surface_trap: same dressing, different structure (or the reverse); dead_end: whether an opening move leads anywhere.",
+		}),
+		targetMs: Type.Optional(Type.Integer({ minimum: 3_000, maximum: 60_000, description: "Target decision time in ms (default 12000; 15000 for surface_trap)." })),
+		decisionAxis: Type.Optional(
+			Type.Union([Type.Literal("principle"), Type.Literal("constraint"), Type.Literal("first_step"), Type.Literal("viability"), Type.Literal("isomorphism")]),
+		),
+	},
+	{ description: "Only for structural triage items (mcq): what the learner must recognize, without solving." },
+);
 const difficultySchema = Type.Union([Type.Literal("easy"), Type.Literal("medium"), Type.Literal("hard")]);
 const outcomeSchema = Type.Union([Type.Literal("correct"), Type.Literal("partial"), Type.Literal("incorrect")]);
 
@@ -112,6 +124,7 @@ const commitCheckQuestionSchema = Type.Object({
 		minLength: 5,
 		description: "Check step: for mcq/tf confirm unambiguous single answer key; for open confirm unambiguous grading criteria.",
 	}),
+	triage: Type.Optional(triageSchema),
 });
 
 const generatePayloadSchema = Type.Object({
@@ -161,7 +174,7 @@ function normalizeStemKey(stem: string): string {
 
 /** Convert one raw worker item into a validated `BankQuestionDraft`. */
 export function buildDraftFromWorkerItem(
-	item: RawQuestionItem,
+	item: RawQuestionItem & { triage?: Static<typeof triageSchema> },
 	defaults: {
 		origin: "extracted" | "generated";
 		topicId?: string;
@@ -187,6 +200,7 @@ export function buildDraftFromWorkerItem(
 		...(item.commentary ? { commentary: item.commentary } : {}),
 		...(item.answer ? { answer: item.answer } : {}),
 		...(Array.isArray(item.steps) && item.steps.length > 0 ? { steps: item.steps } : {}),
+		...(item.kind === "mcq" && item.triage ? { triage: item.triage } : {}),
 		flagged: false,
 		archived: false,
 	};
@@ -376,6 +390,8 @@ export interface GenerateBatchInput {
 	links: readonly string[];
 	tags: readonly string[];
 	existingStems?: readonly string[];
+	/** Structural triage items: every one multiple choice with `triage`. */
+	triageSprint?: boolean;
 }
 
 export function validateGeneratedBatch(
@@ -408,6 +424,9 @@ export function validateGeneratedBatch(
 			if (distractors.some((d) => !d.explanation?.trim() || !d.missClass)) {
 				problems.push(`questions[${index}]: every wrong MCQ option must include both explanation and diagnostic missClass.`);
 			}
+		}
+		if (input.triageSprint && (item.kind !== "mcq" || !item.triage?.subtype)) {
+			problems.push(`questions[${index}]: a triage item must be mcq with triage.subtype (first_move, surface_trap or dead_end).`);
 		}
 		const stemKey = normalizeStemKey(item.stem ?? "");
 		if (existing.has(stemKey)) problems.push(`questions[${index}]: duplicates an existing question in the bank; write a fresh variant.`);
@@ -444,6 +463,7 @@ export async function generateQuestionsCommitCheck(opts: {
 		`COUNT: Generate exactly ${input.count} distinct ${input.count === 1 ? "question" : "questions"}.`,
 		`ALLOWED KINDS: ${input.kinds.join(", ")}`,
 		`RUNG RANGE: ${input.rungMin} to ${input.rungMax}`,
+		...(input.triageSprint ? ["FORMAT: structural triage items — every question is mcq and carries `triage` (subtype, optional decisionAxis)."] : []),
 		...(input.difficulty ? [`DIFFICULTY: ${input.difficulty}`] : []),
 		...(input.style ? [`EXAM STYLE / BOARD: ${fence(input.style)}`] : []),
 		"",
