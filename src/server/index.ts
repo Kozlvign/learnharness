@@ -75,6 +75,7 @@ export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 // Fork: Anki cards (docs/anki.md).
 export { ankiCardResponse, ankiReorganizeResponse, ankiResponse, ankiStatus, ankiSyncResponse } from "./anki/http.ts";
+export { readAnkiLedger } from "./anki/store.ts";
 // Fork: study time (docs/study-time.md).
 export {
 	studyTimeActionResponse,
@@ -111,6 +112,7 @@ export {
 	glossaryMuteResponse,
 	glossarySettingsResponse,
 	glossaryViewResponse,
+	readGlossaryViewForChat,
 } from "./glossary/http.ts";
 // Fork: multi-plan Atlas (docs/atlas.md).
 export { patchChatAtlas, type AtlasPatchResult } from "./atlas.ts";

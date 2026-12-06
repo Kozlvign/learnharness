@@ -76,9 +76,16 @@ export function sideThreadReducer(state: SideThreadState | null, action: SideThr
 	return { ...state, answering: false, error: action.error, failedQuestion: action.question };
 }
 
-export function useSideThread(chatId: string, messages: readonly LhMessage[], getWorking?: () => string) {
+export function useSideThread(
+	chatId: string,
+	messages: readonly LhMessage[],
+	getWorking?: () => string,
+	initialThreads?: SideChatThread[],
+	skipInitialFetch = false,
+) {
 	const [state, dispatch] = useReducer(sideThreadReducer, null);
-	const [threads, setThreads] = useState<SideChatThread[]>([]);
+	const [threads, setThreads] = useState<SideChatThread[]>(() => initialThreads ?? []);
+	const seededRef = useRef(skipInitialFetch && initialThreads !== undefined);
 	const stateRef = useRef(state); stateRef.current = state;
 	const messagesRef = useRef(messages); messagesRef.current = messages;
 	const threadsRef = useRef(threads); threadsRef.current = threads;
@@ -115,7 +122,14 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 				answering: Object.hasOwn(payload.answering, thread.id), text: payload.answering[thread.id] ?? "" });
 		} catch { /* a later change/resync retries a detached view's read */ }
 	}, [chatId]);
-	useEffect(() => { void refresh(); return () => { refreshSerial.current++; connection.current?.controller.abort(); }; }, [refresh]);
+	useEffect(() => {
+		if (seededRef.current) {
+			seededRef.current = false;
+			return () => { refreshSerial.current++; connection.current?.controller.abort(); };
+		}
+		void refresh();
+		return () => { refreshSerial.current++; connection.current?.controller.abort(); };
+	}, [refresh]);
 	useServerEvent("side-chats-changed", (event) => { if (event.chatId === chatId) void refresh(); });
 	useServerEvent("record-changed", (event) => { if (event.chatId === chatId) void refresh(); });
 	useServerResync(() => { void refresh(); });

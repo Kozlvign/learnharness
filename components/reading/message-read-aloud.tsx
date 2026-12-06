@@ -6,7 +6,7 @@
  * collapsed `[!DETAILS]` blocks, code and diagrams are not read.
  */
 import { SquareIcon, Volume2Icon } from "lucide-react";
-import { useMemo } from "react";
+import { memo, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { speechTextFromMarkdown, tutorLocale, type SpeechLocale } from "@/src/core";
 import { useLanguage } from "@/components/i18n/language-provider";
@@ -19,7 +19,7 @@ export function useSpeechLocale(): SpeechLocale {
 	return settings ? tutorLocale(settings) : "en";
 }
 
-export function MessageReadAloud({ id, markdown, hidden = false }: {
+export const MessageReadAloud = memo(function MessageReadAloud({ id, markdown, hidden = false }: {
 	/** The message's id: one message reads at a time. */
 	id: string;
 	/** The message's Markdown (its text parts). */
@@ -31,8 +31,16 @@ export function MessageReadAloud({ id, markdown, hidden = false }: {
 	const speaking = useSpeakingId() === id;
 	const { prefs } = useReadingPrefs();
 	const locale = useSpeechLocale();
-	const text = useMemo(() => speechTextFromMarkdown(markdown, locale), [markdown, locale]);
-	if (!available || hidden || !text) return null;
+	const hasContent = markdown.trim().length > 0;
+	const handleClick = useCallback(() => {
+		if (speaking) {
+			stopReadAloud();
+			return;
+		}
+		const text = speechTextFromMarkdown(markdown, locale);
+		if (text) readAloud(id, text, prefs.tts, locale);
+	}, [speaking, markdown, locale, id, prefs.tts]);
+	if (!available || hidden || !hasContent) return null;
 	return (
 		<div className="flex">
 			<button
@@ -42,7 +50,7 @@ export function MessageReadAloud({ id, markdown, hidden = false }: {
 				aria-pressed={speaking}
 				aria-label={speaking ? "Stop reading" : "Read aloud"}
 				title={speaking ? "Stop reading (Esc)" : "Read aloud"}
-				onClick={() => (speaking ? stopReadAloud() : readAloud(id, text, prefs.tts, locale))}
+				onClick={handleClick}
 				className={cn(
 					"lh-no-drag flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-ui text-xs text-muted-foreground transition-[opacity,color] hover:bg-accent hover:text-foreground focus-visible:opacity-100",
 					speaking ? "opacity-100 text-foreground" : "opacity-0 group-hover:opacity-100",
@@ -53,4 +61,4 @@ export function MessageReadAloud({ id, markdown, hidden = false }: {
 			</button>
 		</div>
 	);
-}
+});

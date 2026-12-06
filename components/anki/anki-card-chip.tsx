@@ -28,6 +28,7 @@ import {
 	type ArtifactPartProps,
 } from "@/src/core";
 import { ANKI_REQUEST_FAILED, loadAnkiCard, removeAnkiCard } from "./api";
+import { useOptionalAnkiSession } from "./anki-session-context";
 import { ankiCardCanRemove, ankiCardReason, ankiCardRemovesNote, ankiCardStatusLabel } from "./card-record";
 
 /** While the card waits to reach Anki, its status is read once more after
@@ -162,27 +163,30 @@ function AnkiCardChipLive({ input, cardId }: { input: AnkiCardToolInput; cardId:
 	const live = useAnkiCardLive(cardId);
 	const rechecked = useRef(false);
 
-	// One more look while the card waits to reach Anki.
+	// One more look while the card waits to reach Anki (only when standalone;
+	// inside a session, AnkiSessionProvider already listens to anki-changed).
 	const status = live.record?.status;
-	const { read } = live;
+	const { read, hasSession } = live;
 	useEffect(() => {
-		if ((status !== "queued" && status !== "waiting") || rechecked.current) return;
+		if (hasSession || (status !== "queued" && status !== "waiting") || rechecked.current) return;
 		const timer = setTimeout(() => {
 			rechecked.current = true;
 			void read();
 		}, ANKI_CHIP_RECHECK_MS);
 		return () => clearTimeout(timer);
-	}, [status, read]);
+	}, [hasSession, status, read]);
 
 	return <AnkiCardChipView input={input} {...live.viewProps} />;
 }
 
-/** A card's ledger record, read on mount, and the view's open / Remove
- *  state: the tutor's card in the chat and a probe question's card share
- *  it. `read` asks again (only the newest answer is shown). */
+/** A card's ledger record, read on mount (or O(1) from the shared session
+ *  context when inside a session), and the view's open / Remove state: the
+ *  tutor's card in the chat and a probe question's card share it. `read` asks
+ *  again (only the newest answer is shown). */
 export function useAnkiCardLive(cardId: string) {
+	const session = useOptionalAnkiSession();
 	const [open, setOpen] = useState(false);
-	const [record, setRecord] = useState<AnkiCardRecord | null | undefined>(undefined);
+	const [localRecord, setLocalRecord] = useState<AnkiCardRecord | null | undefined>(undefined);
 	const [confirming, setConfirming] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -190,24 +194,30 @@ export function useAnkiCardLive(cardId: string) {
 	// Only the newest request's answer is shown.
 	const latest = useRef(0);
 
+	const record = session ? (session.byId.get(cardId) ?? null) : localRecord;
+
 	const read = useCallback(async () => {
+		if (session) {
+			await session.refresh();
+			return;
+		}
 		const ticket = ++latest.current;
 		try {
 			const next = await loadAnkiCard(cardId);
-			if (alive.current && ticket === latest.current) setRecord(next);
+			if (alive.current && ticket === latest.current) setLocalRecord(next);
 		} catch {
 			// The status is a courtesy: a failed read keeps what was shown.
-			if (alive.current && ticket === latest.current) setRecord((current) => (current === undefined ? null : current));
+			if (alive.current && ticket === latest.current) setLocalRecord((current) => (current === undefined ? null : current));
 		}
-	}, [cardId]);
+	}, [cardId, session]);
 
 	useEffect(() => {
 		alive.current = true;
-		void read();
+		if (!session) void read();
 		return () => {
 			alive.current = false;
 		};
-	}, [read]);
+	}, [read, session]);
 
 	const remove = async () => {
 		setConfirming(false);
@@ -217,7 +227,8 @@ export function useAnkiCardLive(cardId: string) {
 		try {
 			const next = await removeAnkiCard(cardId);
 			const removed = next.cards.find((card) => card.id === cardId) ?? (record ? { ...record, status: "removed" as const } : null);
-			if (alive.current && ticket === latest.current) setRecord(removed);
+			if (session) session.setCard(cardId, removed);
+			else if (alive.current && ticket === latest.current) setLocalRecord(removed);
 		} catch (failure) {
 			if (alive.current) setError(failure instanceof Error && failure.message ? failure.message : ANKI_REQUEST_FAILED);
 		} finally {
@@ -232,7 +243,7 @@ export function useAnkiCardLive(cardId: string) {
 		busy,
 		error,
 		onToggle: () => {
-			if (!open) void read();
+			if (!open && !session) void read();
 			setOpen(!open);
 		},
 		onRemoveAsk: (asking) => {
@@ -241,5 +252,5 @@ export function useAnkiCardLive(cardId: string) {
 		},
 		onRemove: () => void remove(),
 	};
-	return { record, read, viewProps };
+	return { record, read, viewProps, hasSession: session !== null };
 }

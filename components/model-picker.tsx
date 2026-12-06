@@ -40,12 +40,29 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  * changing the new-session default. Unpicked reads "—" (the
  * no-factory-fallback language: the UI never presents a default model).
  */
-export function ModelControl({ chatId, onModelChange }: { chatId?: string; onModelChange?: (model: string | undefined) => void }) {
+export function ModelControl({
+	chatId,
+	onModelChange,
+	initialSettings,
+	initialModels,
+}: {
+	chatId?: string;
+	onModelChange?: (model: string | undefined) => void;
+	/** Server-seeded session settings (`null` means known absent / legacy). */
+	initialSettings?: ChatSettings | null;
+	/** Server-seeded global models settings (fallback for legacy sessions). */
+	initialModels?: ModelsSettings | null;
+}) {
 	const { catalog, refresh } = useModelCatalog();
-	const [models, setModels] = useState<ModelsSettings | undefined>();
+	const [models, setModels] = useState<ModelsSettings | undefined>(initialModels ?? undefined);
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
-	const [session, setSession] = useState<{ settings?: ChatSettings }>();
+	const [session, setSession] = useState<{ settings?: ChatSettings } | undefined>(
+		chatId && initialSettings !== undefined ? { settings: initialSettings ?? undefined } : undefined,
+	);
+	const seededRef = useRef(
+		(chatId ? initialSettings !== undefined : true) && initialModels !== undefined,
+	);
 	const [open, setOpen] = useState<"model" | "thinking" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -60,7 +77,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// reads the models section alone.
 	const readRecord = useCallback(() => {
 		if (chatId) {
-			fetch(`/api/chats/${chatId}`)
+			fetch(`/api/chats/${encodeURIComponent(chatId)}?view=settings`)
 				.then((r) => { if (!r.ok) throw new Error(`session read failed: ${r.status}`); return r.json() as Promise<{ settings?: ChatSettings }>; })
 				.then((body) => setSession({ settings: body.settings }))
 				.catch(() => {
@@ -78,6 +95,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	}, [chatId]);
 
 	useEffect(() => {
+		if (seededRef.current) {
+			seededRef.current = false;
+			return;
+		}
 		readRecord();
 	}, [readRecord]);
 
