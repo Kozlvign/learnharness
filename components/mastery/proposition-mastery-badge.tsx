@@ -5,7 +5,8 @@
  *
  * Uses a module-level cache (same pattern as components/proposition-evidence.tsx)
  * so opening a node card has zero layout flash, and revalidates quietly on
- * mount and on `mastery-changed` server events.
+ * mount and on `mastery-changed` server events. The same cache feeds the
+ * graph's memory heatmap (`useGraphMasteryMap`).
  */
 import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -13,7 +14,7 @@ import { ListChecksIcon, SparklesIcon } from "lucide-react";
 import { graphEntityKey, type MasteryEntityView } from "@/src/core";
 import { fetchMasteryOverview } from "./api";
 import { MasteryStageGlyph } from "./mastery-strip";
-import { FRESHNESS_LABEL, STAGE_LABEL } from "./helpers";
+import { FLUENCY_LABEL, FRESHNESS_LABEL, STAGE_LABEL, formatFluencyRatio, formatRetrievability } from "./helpers";
 import { queryQuestionsApi } from "@/components/questions/api";
 import { useServerEvent } from "@/components/server-events";
 import { cn } from "@/lib/utils";
@@ -44,6 +45,19 @@ function subscribe(fn: () => void): () => void {
 	return () => {
 		listeners.delete(fn);
 	};
+}
+
+/** The graph propositions' mastery views by entity key (null until loaded),
+ *  kept current on `mastery-changed`. Shared with the proposition badge. */
+export function useGraphMasteryMap(enabled = true): GraphMasteryMap | null {
+	const map = useSyncExternalStore(subscribe, () => masteryMap, () => null);
+	useEffect(() => {
+		if (enabled) void loadGraphMastery();
+	}, [enabled]);
+	useServerEvent("mastery-changed", () => {
+		if (enabled) void loadGraphMastery();
+	});
+	return enabled ? map : null;
 }
 
 const countCache = new Map<string, number>();
@@ -114,6 +128,19 @@ export function PropositionMasteryBadge({
 								)}
 							>
 								· {FRESHNESS_LABEL[entity.freshness.state]}
+							</span>
+						)}
+						{entity.freshness && (
+							<span data-testid="proposition-retrievability" className="tabular-nums text-muted-foreground">
+								· R {formatRetrievability(entity.freshness.retrievability)}
+							</span>
+						)}
+						{entity.fluency && entity.fluency.state !== "developing" && (
+							<span
+								data-testid="proposition-fluency"
+								className={cn(entity.fluency.state === "labored" ? "text-[color:var(--lh-warning)]" : "text-muted-foreground")}
+							>
+								· {entity.fluency.state === "labored" ? `Slow ${formatFluencyRatio(entity.fluency.ratio)}` : FLUENCY_LABEL[entity.fluency.state]}
 							</span>
 						)}
 					</Link>

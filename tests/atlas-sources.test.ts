@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { detectChatPdfPaths, parsePlanSourcePageRanges } from "../src/core/atlas-sources.ts";
 import { masteryContextNote } from "../src/core/mastery/context.ts";
+import { DEFAULT_FSRS_CALIBRATION } from "../src/core/mastery/fsrs.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-atlas-src-"));
@@ -73,6 +74,7 @@ describe("Atlas sources detection, page-range parsing, local source caching & gl
 				eventCount: 0,
 				counts: { plan: emptyStages, graph: emptyStages, topic: emptyStages },
 				freshness: { fresh: 0, aging: 0, due: 0 },
+				calibration: DEFAULT_FSRS_CALIBRATION,
 				entities: [],
 				rootCauses: [],
 			},

@@ -71,8 +71,8 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImpo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { BookOpenTextIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import { BookOpenTextIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, ThermometerIcon, WaypointsIcon } from "lucide-react";
+import { graphEntityKey, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, isImpNodeId, type GraphRenderSettings } from "./graph-canvas.ts";
 // Fork: zoom buttons.
@@ -92,7 +92,10 @@ import { ToolContentResponse } from "@/components/ai-elements/message";
 // Fork: practice evidence (docs/evidence.md).
 import { PropositionEvidence } from "@/components/proposition-evidence";
 // Fork: mastery badge & question bank action (docs/questions-and-mastery.md — M5).
-import { PropositionMasteryBadge } from "@/components/mastery/proposition-mastery-badge";
+import { PropositionMasteryBadge, useGraphMasteryMap } from "@/components/mastery/proposition-mastery-badge";
+// Fork: memory heatmap (docs/questions-and-mastery.md).
+import { retrievabilityHeatHex } from "@/components/mastery/helpers";
+import { MemoryHeatmapLegend } from "@/components/mastery/memory-heatmap-legend";
 // Fork: study sheets (docs/study-sheets.md).
 import { kbdEventForAction, type StudySheetsOverview } from "@/src/core";
 import { StudySheetPanel } from "@/components/study-sheets/study-sheet-panel";
@@ -144,6 +147,8 @@ const NODE_COLOR_TOKEN = "--primary";
 /** Per-device graph camera persistence (zoom+pan view state). v1 in the
  *  key: the stored shape is the renderer's d3 transform {k, x, y}. */
 const CAMERA_STORAGE_KEY = "lh.graph.camera.v1";
+/** Fork (memory heatmap): the toggle, remembered for the tab's session. */
+const MEMORY_HEATMAP_STORAGE_KEY = "lh.graph.memoryHeatmap.v1";
 
 // ---- Render settings (the settings-panel controls) ------------------------
 //
@@ -859,6 +864,7 @@ export function GraphChromeRow({
 	changeSettings,
 	onOpenChains,
 	studySheets,
+	heatmap,
 }: {
 	isEmpty: boolean;
 	query: string;
@@ -877,6 +883,9 @@ export function GraphChromeRow({
 	/** Fork: study sheets (docs/study-sheets.md) — "Generate missing
 	 *  sheets", shown while some node has no sheet or sheets are queued. */
 	studySheets?: { missing: number; pending: number; onGenerate: () => void };
+	/** Fork: memory heatmap (docs/questions-and-mastery.md) — colors the
+	 *  nodes by their continuous retrievability R(t). */
+	heatmap?: { on: boolean; onToggle: () => void };
 }) {
 	return (
 		<>
@@ -921,6 +930,23 @@ export function GraphChromeRow({
 						</button>
 					</Hint>
 				</div>
+			{/* Fork: memory heatmap (docs/questions-and-mastery.md). */}
+			{!isEmpty && heatmap && (
+				<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+					<Hint label={heatmap.on ? "Back to the usual node colors" : "Color the nodes by how well you still remember them"} side="bottom">
+						<button
+							type="button"
+							onClick={heatmap.onToggle}
+							aria-pressed={heatmap.on}
+							data-testid="graph-memory-heatmap"
+							className={`flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors hover:bg-accent ${heatmap.on ? "bg-accent text-foreground" : "text-muted-foreground"}`}
+						>
+							<ThermometerIcon className="size-3" />
+							Memory heatmap
+						</button>
+					</Hint>
+				</div>
+			)}
 			{/* Fork: study sheets (docs/study-sheets.md). */}
 			{!isEmpty && studySheets && (studySheets.missing > 0 || studySheets.pending > 0) && (
 				<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
@@ -1061,6 +1087,25 @@ export function GraphView({
 	const cardRef = useRef<HTMLDivElement | null>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
+	// Fork: memory heatmap (docs/questions-and-mastery.md).
+	const [heatmapOn, setHeatmapOn] = useState(() => {
+		try {
+			return typeof window !== "undefined" && window.sessionStorage.getItem(MEMORY_HEATMAP_STORAGE_KEY) === "1";
+		} catch {
+			return false;
+		}
+	});
+	const toggleHeatmap = useCallback(() => {
+		setHeatmapOn((on) => {
+			try {
+				window.sessionStorage.setItem(MEMORY_HEATMAP_STORAGE_KEY, on ? "0" : "1");
+			} catch {
+				/* storage denied: the toggle is not remembered */
+			}
+			return !on;
+		});
+	}, []);
+	const graphMastery = useGraphMasteryMap(heatmapOn);
 	const [selected, setSelected] = useState<Selection | null>(null);
 	// The latest snapshot for the renderer's click callbacks (they are
 	// constructed once, so they read through this ref, never a closure).
@@ -1691,6 +1736,25 @@ export function GraphView({
 		rendererRef.current?.setActiveNode(sheetPanel.open ? sheetPanel.nodeId : null);
 	}, [sheetPanel.open, sheetPanel.nodeId, isEmpty]);
 
+	// Fork: memory heatmap (docs/questions-and-mastery.md) — per-node colors
+	// from R(t), on their own channel (no setData: the sim and any drag
+	// survive). R is quantized to 2% so the canvas batches few fill paths.
+	useEffect(() => {
+		const renderer = rendererRef.current;
+		if (!renderer) return;
+		if (!heatmapOn || !snapshot) {
+			renderer.setNodeColors(null);
+			return;
+		}
+		const colorsById = new Map<string, string>();
+		for (const node of snapshot.nodes) {
+			if (isImpNodeId(node.id)) continue;
+			const r = graphMastery?.get(graphEntityKey(node.id))?.freshness?.retrievability ?? null;
+			colorsById.set(node.id, retrievabilityHeatHex(r === null ? null : Math.round(r * 50) / 50, resolvedMode));
+		}
+		renderer.setNodeColors(colorsById);
+	}, [heatmapOn, graphMastery, snapshot, resolvedMode, isEmpty]);
+
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Measure before paint, then keep
 	// the same placement policy when rich content or the container resizes.
@@ -1843,8 +1907,10 @@ export function GraphView({
 					changeSettings={changeSettings}
 					onOpenChains={() => setChainsOpen(true)}
 					studySheets={sheetOverview ? { missing: sheetOverview.missingCount, pending: sheetsPending, onGenerate: generateMissingSheets } : undefined}
+					heatmap={{ on: heatmapOn, onToggle: toggleHeatmap }}
 				/>
 			</div>
+			{heatmapOn && !isEmpty && <MemoryHeatmapLegend />}
 
 			<NotesImportErrors errors={notesImport.errors} />
 			<NotesImportNotices notices={notesImport.notices} />

@@ -46,6 +46,7 @@ import {
 	type QuestionRunView,
 } from "./api";
 import { cardHasAnswer, emptyCardState, QuestionCard, type CardState } from "./question-card";
+import { GateGapList } from "./gate-gap-list";
 import { QuestionSideChat } from "./question-side-chat";
 import { RunReport } from "./run-report";
 import { KIND_LABEL, MODE_LABEL } from "./labels";
@@ -686,7 +687,10 @@ export function QuestionRunner({
 			<div className="flex min-h-0 flex-1">
 				<div ref={scrollRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
 					<div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-5 py-6">
-						{run.gaps && run.gaps.length > 0 && index === 0 && (
+						{run.gaps && run.gaps.length > 0 && index === 0 && run.gaps.some((gap) => gap.gateSpec) && (
+							<GateGapList gaps={run.gaps} titleOf={(key) => view.titles[key] ?? key} />
+						)}
+						{run.gaps && run.gaps.length > 0 && index === 0 && !run.gaps.some((gap) => gap.gateSpec) && (
 							<div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
 								<span>
 									No unused questions for: <span data-lh-i18n="off">{[...new Set(run.gaps.map((gap) => view.titles[gap.entityKey] ?? gap.entityKey))].join(", ")}</span>.

@@ -46,7 +46,7 @@ export function parseCheckVerdictDetails(raw: unknown): CheckVerdictRecord | nul
 export const MASTERY_EVENTS_VERSION = 1;
 export const MASTERY_ENTITIES_VERSION = 1;
 export const MASTERY_SYNC_VERSION = 1;
-export const MASTERY_SNAPSHOT_VERSION = 1;
+export const MASTERY_SNAPSHOT_VERSION = 2;
 
 // ─── stages ─────────────────────────────────────────────────────────────────
 
@@ -233,7 +233,12 @@ export interface MasteryEvent {
 	ref?: MasteryEventRef;
 	/** A short snippet of the question, for the history. */
 	label?: string;
+	/** Time to answer, in milliseconds (the fluency axis). */
+	elapsedMs?: number;
 }
+
+/** The longest answer time kept (an hour: anything longer is a forgotten tab). */
+export const MASTERY_ELAPSED_MS_MAX = 3_600_000;
 
 /** The longest label kept. */
 export const MASTERY_LABEL_MAX = 160;
@@ -312,6 +317,9 @@ export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
 	}
 	const label = clipMasteryLabel(typeof r.label === "string" ? r.label : undefined);
 	if (label) event.label = label;
+	if (typeof r.elapsedMs === "number" && Number.isInteger(r.elapsedMs) && r.elapsedMs >= 0 && r.elapsedMs <= MASTERY_ELAPSED_MS_MAX) {
+		event.elapsedMs = r.elapsedMs;
+	}
 	return event;
 }
 
@@ -326,11 +334,50 @@ export const FRESHNESS_STATES = ["fresh", "aging", "due"] as const;
 export type FreshnessState = (typeof FRESHNESS_STATES)[number];
 
 export interface MasteryFreshness {
+	/** From R(t): fresh while R ≥ 0.90, aging while R ≥ 0.78, then due. */
 	state: FreshnessState;
+	/** The chance of recalling it now, R(t) ∈ [0, 1] (fsrs.ts). */
+	retrievability: number;
+	/** The effective stability (calibrated): days until R drops to 0.90. */
+	stabilityDays: number;
+	/** The memory difficulty D ∈ [1, 10]. */
+	difficulty: number;
 	elapsedDays: number;
+	/** Days until R drops to 0.50 (kept for older readers). */
 	halfLifeDays: number;
-	/** When it turns `due` ("recheck"). */
+	/** When it turns `due` ("recheck"): R crosses 0.78. */
 	dueAt: string;
+	/** Whether the curve was fitted on the learner's own re-tests. */
+	calibrated: boolean;
+}
+
+/** Orthogonal to the stage and to freshness: how effortless a correct answer is. */
+export const FLUENCY_STATES = ["automatic", "developing", "labored"] as const;
+export type FluencyState = (typeof FLUENCY_STATES)[number];
+
+/** One timed independent correct answer. */
+export interface MasteryFluencySample {
+	at: string;
+	elapsedMs: number;
+	/** The time expected for its format and rung. */
+	expectedMs: number;
+	/** elapsedMs / expectedMs, winsorized to [0.1, 6]. */
+	ratio: number;
+}
+
+export interface MasteryFluency {
+	state: FluencyState;
+	/** Median normalized time over the recent samples. */
+	ratio: number;
+	/** Median raw time over the recent samples, in milliseconds. */
+	medianElapsedMs: number;
+	samples: number;
+	/** Entities that list it as a direct prerequisite. */
+	directDependents: number;
+	/** Entities that depend on it, directly or not. */
+	transitiveDependents: number;
+	/** A structural fundamental: many entities build on it. */
+	isFundamental: boolean;
 }
 
 export interface MasteryRecentGraded {
@@ -403,7 +450,12 @@ export interface MasteryEntityState {
 	proficientAt: string | null;
 	/** Freshness is measured from here. */
 	freshnessAnchorAt: string | null;
+	/** Mirrors `stabilityDays` (kept for older readers). */
 	halfLifeDays: number | null;
+	/** The FSRS stability S: days until R drops to 0.90 (fsrs.ts). */
+	stabilityDays: number | null;
+	/** The FSRS difficulty D ∈ [1, 10]. */
+	memoryDifficulty: number;
 	/** The last implicit refresh from a dependent's success (the DAG). */
 	implicitRefreshAt: string | null;
 	/** Gap slugs opened by repairs and not yet re-verified. */
@@ -447,9 +499,12 @@ export interface MasteryEntityState {
 	missClasses: Partial<Record<MissClass, number>>;
 	/** The last graded events, newest last (at most MASTERY_RECENT_MAX). */
 	recentGraded: MasteryRecentGraded[];
+	/** The last timed independent correct answers, newest last (at most FLUENCY_RECENT_MAX). */
+	recentFluency: MasteryFluencySample[];
 }
 
 export const MASTERY_RECENT_MAX = 6;
+export const FLUENCY_RECENT_MAX = 8;
 
 /** Why a stage changed (or a stage was reaffirmed). */
 export const MASTERY_TRANSITION_REASONS = [
@@ -500,6 +555,9 @@ export interface MasteryRetest {
 	stageBefore: MasteryStage;
 	elapsedDays: number;
 	held: boolean;
+	/** The replayed stability and difficulty before the re-test (calibration). */
+	stabilityBefore: number;
+	difficultyBefore: number;
 }
 
 // ─── settings ───────────────────────────────────────────────────────────────

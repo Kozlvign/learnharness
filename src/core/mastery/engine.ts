@@ -22,14 +22,20 @@
  *  - Misses lower the stage by what they show and partially roll back progress;
  *    recovering peakStage clears `regressedAt`, and 2 independent calibrated
  *    successes clear `overconfidentMissAt`.
- *  - Time never lowers a stage: adaptive FSRS-inspired freshness (freshness.ts)
- *    says when to recheck.
+ *  - Time never lowers a stage: the FSRS-4.5 memory model (fsrs.ts) keeps a
+ *    stability S and a difficulty D per entity. Reaching a stage sets S to
+ *    at least its base (3/7/14 days); only strong spaced successes at
+ *    proficient or mastered grow it (rated `good`, or `easy` when fluent);
+ *    a counted miss is a lapse. Freshness (freshness.ts) reads R(t) from S.
+ *  - Timed independent correct answers feed the fluency axis (fluency.ts),
+ *    which never changes a stage or an evidence weight.
  *
  * Browser-safe.
  */
 
 import {
 	confidenceBandOf,
+	FLUENCY_RECENT_MAX,
 	MASTERY_RECENT_MAX,
 	stageAt,
 	stageRank,
@@ -45,16 +51,23 @@ import {
 	type MasteryTransitionReason,
 } from "./contract.ts";
 import { applyImplicitRefresh, IMPLICIT_REFRESH_MIN_RUNG } from "./dag.ts";
+import { FLUENCY_AUTOMATIC_MAX_RATIO, fluencySampleOf, pushFluencySample } from "./fluency.ts";
 import {
 	baseHalfLifeOf,
 	DAY_MS,
 	defaultDayKeyOf,
-	growHalfLifeDays,
-	HALF_LIFE_AFTER_MISS_DAYS,
 	isMasterySpaced,
 	isSpaced,
 	MASTERY_SPACING_MIN_HOURS,
+	stabilityOf,
 } from "./freshness.ts";
+import {
+	FSRS_DEFAULT_DIFFICULTY,
+	FSRS_LAPSE_FLOOR_DAYS,
+	stabilityAfterLapse,
+	stabilityAfterSuccess,
+	type FsrsRating,
+} from "./fsrs.ts";
 
 export interface MasteryEngineOptions {
 	/** The study day of an instant (spacing across days). Default: local
@@ -94,6 +107,8 @@ export function emptyMasteryState(key: string): MasteryEntityState {
 		proficientAt: null,
 		freshnessAnchorAt: null,
 		halfLifeDays: null,
+		stabilityDays: null,
+		memoryDifficulty: FSRS_DEFAULT_DIFFICULTY,
 		implicitRefreshAt: null,
 		openGaps: [],
 		consecutiveCareless: 0,
@@ -129,6 +144,7 @@ export function emptyMasteryState(key: string): MasteryEntityState {
 		},
 		missClasses: {},
 		recentGraded: [],
+		recentFluency: [],
 	};
 }
 
@@ -143,6 +159,7 @@ function cloneState(state: MasteryEntityState): MasteryEntityState {
 		counts: { ...state.counts },
 		missClasses: { ...state.missClasses },
 		recentGraded: [...state.recentGraded],
+		recentFluency: [...(state.recentFluency ?? [])],
 	};
 }
 
@@ -484,8 +501,32 @@ export function applyMasteryEvent(
 			reason = why;
 		}
 	};
-	const missCounted = () => {
-		s.halfLifeDays = HALF_LIFE_AFTER_MISS_DAYS;
+	const setStability = (days: number) => {
+		s.stabilityDays = days;
+		s.halfLifeDays = days;
+	};
+	const daysSinceAnchor = (): number => {
+		const anchor = s.freshnessAnchorAt ? Date.parse(s.freshnessAnchorAt) : Number.NaN;
+		const at = Date.parse(event.at);
+		return Number.isFinite(anchor) && Number.isFinite(at) ? Math.max(0, (at - anchor) / DAY_MS) : 0;
+	};
+	/** Reaching a stage: the stability is at least the stage's base. */
+	const stageReached = (reached: MasteryStage) => {
+		const base = baseHalfLifeOf(reached);
+		if (base === null) return;
+		setStability(Math.max(base, stabilityOf(s) ?? 0));
+		s.freshnessAnchorAt = event.at;
+	};
+	/** A counted miss is an FSRS lapse: the stability drops (floored at 3
+	 *  days, 2 when conceptual or overconfident) and the difficulty rises. */
+	const missCounted = (severe = false) => {
+		const next = stabilityAfterLapse(
+			{ stability: stabilityOf(s) ?? FSRS_LAPSE_FLOOR_DAYS, difficulty: s.memoryDifficulty ?? FSRS_DEFAULT_DIFFICULTY },
+			daysSinceAnchor(),
+			{ severe },
+		);
+		setStability(next.stability);
+		s.memoryDifficulty = next.difficulty;
 		s.freshnessAnchorAt = event.at;
 	};
 	const resetMasteredProgress = () => {
@@ -504,6 +545,8 @@ export function applyMasteryEvent(
 			stageBefore: from,
 			elapsedDays: Math.round(((Date.parse(event.at) - Date.parse(s.freshnessAnchorAt!)) / DAY_MS) * 100) / 100,
 			held: event.outcome === "correct" && assistance !== "heavy",
+			stabilityBefore: stabilityOf(s) ?? baseHalfLifeOf(from) ?? FSRS_LAPSE_FLOOR_DAYS,
+			difficultyBefore: s.memoryDifficulty ?? FSRS_DEFAULT_DIFFICULTY,
 		};
 	}
 
@@ -533,7 +576,7 @@ export function applyMasteryEvent(
 				promote("familiar", "flashcard");
 			}
 			if (stageRank(stage) >= stageRank("familiar")) {
-				s.halfLifeDays = Math.max(s.halfLifeDays ?? 0, baseHalfLifeOf(stage) ?? 0);
+				setStability(Math.max(stabilityOf(s) ?? 0, baseHalfLifeOf(stage) ?? 0));
 				s.freshnessAnchorAt = later(s.freshnessAnchorAt, event.at);
 			}
 		} else if (event.outcome === "incorrect") {
@@ -559,6 +602,9 @@ export function applyMasteryEvent(
 		s.counts.correct += 1;
 		if (independent) s.counts.independent += 1;
 		else if (assistance !== "none") s.counts.assisted += 1;
+		// Fluency: timed independent non-guess answers (never changes a stage).
+		const fluencySample = independent && !guess ? fluencySampleOf(event) : null;
+		if (fluencySample) s.recentFluency = pushFluencySample(s.recentFluency, fluencySample);
 		if (guess) {
 			s.counts.luckyGuesses += 1;
 			s.luckyGuessAt = event.at;
@@ -625,7 +671,7 @@ export function applyMasteryEvent(
 			if (stage === "not_started") promote("attempted", "guess-capped");
 		} else if (isRecentRepeat) {
 			// Verbatim repeat within 14d: gentle freshness nudge only, never promotes.
-			if (stageRank(stage) >= stageRank("familiar") && s.freshnessAnchorAt && s.halfLifeDays) {
+			if (stageRank(stage) >= stageRank("familiar") && s.freshnessAnchorAt && stabilityOf(s) !== null) {
 				const nudged = applyImplicitRefresh({ ...s, stage: "proficient" }, event.at);
 				if (nudged) s.freshnessAnchorAt = nudged.freshnessAnchorAt;
 			}
@@ -667,23 +713,22 @@ export function applyMasteryEvent(
 		}
 
 		if (stageRank(stage) > stageRank(from)) {
-			const base = baseHalfLifeOf(stage);
-			if (base !== null) {
-				s.halfLifeDays = Math.max(base, s.halfLifeDays ?? 0);
-				s.freshnessAnchorAt = event.at;
-			}
+			stageReached(stage);
 		} else if (stageRank(stage) < stageRank(from)) {
 			missCounted();
 		} else if (!isRecentRepeat && strongTransfer && stageRank(stage) >= stageRank("familiar")) {
-			if (stageRank(stage) >= stageRank("proficient") && s.halfLifeDays && s.freshnessAnchorAt && spaced(s.freshnessAnchorAt)) {
-				const elapsedDays = Math.max(0, (Date.parse(event.at) - Date.parse(s.freshnessAnchorAt)) / DAY_MS);
-				const nextHalfLife = growHalfLifeDays(s.halfLifeDays, elapsedDays, {
-					regressionCount: s.regressionCount,
-					conceptualMissCount: s.conceptualMissCount,
-				});
-				if (nextHalfLife > s.halfLifeDays) {
-					s.halfLifeDays = nextHalfLife;
-				}
+			const stability = stabilityOf(s);
+			if (stageRank(stage) >= stageRank("proficient") && stability !== null && s.freshnessAnchorAt && spaced(s.freshnessAnchorAt)) {
+				// A strong spaced success: FSRS growth, `easy` when also fluent.
+				const rating: Exclude<FsrsRating, "again"> =
+					fluencySample && fluencySample.ratio <= FLUENCY_AUTOMATIC_MAX_RATIO ? "easy" : "good";
+				const next = stabilityAfterSuccess(
+					{ stability, difficulty: s.memoryDifficulty ?? FSRS_DEFAULT_DIFFICULTY },
+					daysSinceAnchor(),
+					rating,
+				);
+				if (next.stability > stability) setStability(next.stability);
+				s.memoryDifficulty = next.difficulty;
 				reaffirmed = true;
 				reason = "reaffirmed";
 			}
@@ -709,13 +754,9 @@ export function applyMasteryEvent(
 			demote(1, "partial");
 		}
 		if (stageRank(stage) > stageRank(from)) {
-			const base = baseHalfLifeOf(stage);
-			if (base !== null) {
-				s.halfLifeDays = Math.max(base, s.halfLifeDays ?? 0);
-				s.freshnessAnchorAt = event.at;
-			}
+			stageReached(stage);
 		} else if (stageRank(stage) < stageRank(from)) {
-			missCounted();
+			missCounted(event.missClass === "cue" || event.missClass === "structural");
 		}
 		s.consecutiveCareless = event.missClass === "careless" ? s.consecutiveCareless + 1 : 0;
 		s.consecutiveMisses = 0;
@@ -761,7 +802,7 @@ export function applyMasteryEvent(
 				if (event.dontKnow || event.missClass === "structural" || overconfident || s.consecutiveMisses >= 2) {
 					demote(1, why);
 				}
-				missCounted();
+				missCounted(conceptual || overconfident);
 			}
 		} else {
 			// proficient or mastered: a miss above the rung already shown is a
@@ -777,7 +818,7 @@ export function applyMasteryEvent(
 						: 1;
 			if (withinLevel && levels > 0) {
 				demote(levels, why);
-				missCounted();
+				missCounted(conceptual || overconfident);
 			}
 		}
 	}
@@ -932,7 +973,9 @@ export function replayMastery(events: readonly MasteryEvent[], options: MasteryE
 						if (stageRank("proficient") >= stageRank(next.peakStage)) next.regressedAt = null;
 						const base = baseHalfLifeOf("proficient");
 						if (base !== null) {
-							next.halfLifeDays = Math.max(base, next.halfLifeDays ?? 0);
+							const stability = Math.max(base, stabilityOf(next) ?? 0);
+							next.stabilityDays = stability;
+							next.halfLifeDays = stability;
 							next.freshnessAnchorAt = later(next.freshnessAnchorAt, event.at);
 						}
 						transitions.push({

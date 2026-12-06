@@ -15,7 +15,13 @@
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { MISS_CLASSES, type MissClass } from "../evidence.ts";
-import { CONFIDENCE_BANDS, parseEntityKey, type ConfidenceBand } from "../mastery/contract.ts";
+import {
+	CONFIDENCE_BANDS,
+	parseEntityKey,
+	type ConfidenceBand,
+	type MasteryGateRequirement,
+	type MasteryStage,
+} from "../mastery/contract.ts";
 
 /** Writes carry this header (with the same-origin rule). */
 export const QUESTIONS_HEADER = "x-learnharness-questions";
@@ -234,13 +240,41 @@ export interface QuestionRunDraft {
 	at: string;
 }
 
+/**
+ * What a question must be for a correct, independent, confident answer to
+ * move an entity through its pending mastery gate (or, past mastered, to
+ * reaffirm its stability). Derived from the engine's next gate
+ * (challenge.ts `deriveGateSpec`); also what gate-targeted generation asks for.
+ */
+export interface QuestionGateSpec {
+	/** The stage the gate leads to; null when mastered (reaffirmation). */
+	nextStage: MasteryStage | null;
+	/** The gate's requirements still pending. */
+	missingCodes: MasteryGateRequirement["code"][];
+	/** Lowest rung that counts… */
+	minRung?: number;
+	/** …except open questions, which count from this rung when lower. */
+	openMinRung?: number;
+	/** Highest rung worth asking now (no extreme jumps). */
+	maxRung?: number;
+	/** Formats the gate rewards most, best first. */
+	preferredKinds: BankQuestionKind[];
+	/** Formats that cannot move the gate. */
+	excludeKinds?: BankQuestionKind[];
+	/** Questions already credited toward this gate (a distinct item is needed). */
+	excludeQuestionIds?: string[];
+}
+
 /** A topic the challenge could not serve with a question. */
 export interface QuestionGap {
 	entityKey: string;
 	/** no-questions: none linked; no-unseen-questions: every linked one was
-	 *  already answered (a repeat may have been used). */
-	reason: "no-questions" | "no-unseen-questions";
+	 *  already answered (a repeat may have been used); no-gate-matching-questions:
+	 *  a question was used, but none can move the pending gate. */
+	reason: "no-questions" | "no-unseen-questions" | "no-gate-matching-questions";
 	category: ChallengeCategory;
+	/** What the missing questions should be. */
+	gateSpec?: QuestionGateSpec;
 }
 
 export const CHALLENGE_CATEGORIES = ["regressed", "fragile", "ready", "aging", "prerequisite"] as const;
@@ -259,8 +293,12 @@ export interface QuestionRun {
 	timeLimitMs?: number;
 	/** The entity a root-cause battery is about. */
 	entityKey?: string;
-	/** Why each challenge question was picked, by question id. */
-	reasons?: Record<string, { entityKey: string; category: ChallengeCategory }>;
+	/** Why each challenge question was picked, by question id: whether it can
+	 *  move the entity's pending gate, and what the gate still lacks. */
+	reasons?: Record<
+		string,
+		{ entityKey: string; category: ChallengeCategory; gateMatched?: boolean; missingCodes?: MasteryGateRequirement["code"][] }
+	>;
 	gaps?: QuestionGap[];
 	/** Exam answers, before the exam is finished. */
 	drafts?: Record<string, QuestionRunDraft>;

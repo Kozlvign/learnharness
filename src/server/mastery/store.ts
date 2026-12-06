@@ -8,7 +8,8 @@
  *                                 each session's plan edges
  *   <data>/mastery/sync.json      what was folded: each session file's
  *                                 signature, the reset cutoff, dates
- *   <data>/mastery/snapshot.json  the last replay (a cache; rebuilt freely)
+ *   <data>/mastery/snapshot.json  the last replay and the FSRS calibration
+ *                                 (a cache; rebuilt freely)
  *   <data>/mastery/settings.json  on/off (settings.ts)
  *
  * The ledger is independent of the sessions: deleting a session keeps its
@@ -35,10 +36,12 @@ import {
 	type MasteryEntity,
 	type MasteryEvent,
 	type MasteryEventDraft,
+	type MasteryRetest,
 } from "../../core/mastery/contract.ts";
 import { buildMasteryDag, graphDagEdges, type MasteryDagEdge } from "../../core/mastery/dag.ts";
 import { replayMastery } from "../../core/mastery/engine.ts";
 import { DEFAULT_DAY_START_HOUR, defaultDayKeyOf } from "../../core/mastery/freshness.ts";
+import { calibrateFsrsParams, FSRS_CALIBRATION_MIN_RETESTS, type FsrsCalibration } from "../../core/mastery/fsrs.ts";
 import { buildMasteryOverview, type MasteryLedgerView } from "../../core/mastery/views.ts";
 import { masteryContextNote } from "../../core/mastery/context.ts";
 import { writeFileAtomicSync } from "../../store/atomic-write.ts";
@@ -135,10 +138,32 @@ interface EventsCache {
 
 const EVENTS_CACHE = Symbol.for("lh.mastery.events");
 const SNAPSHOT_CACHE = Symbol.for("lh.mastery.snapshot");
+const CALIBRATION_CACHE = Symbol.for("lh.mastery.calibration");
 const globalState = globalThis as typeof globalThis & {
 	[EVENTS_CACHE]?: EventsCache;
 	[SNAPSHOT_CACHE]?: { signature: string; view: MasteryLedgerView };
+	[CALIBRATION_CACHE]?: { retests: number; calibration: FsrsCalibration };
 };
+
+/** The FSRS curve is refitted once this many re-tests were added (or removed). */
+export const FSRS_RECALIBRATE_EVERY_RETESTS = 5;
+
+/** The learner's FSRS calibration, refitted when the re-tests grew by 5 or
+ *  more, shrank, or just reached the minimum a fit needs. */
+function calibrationFor(retests: readonly MasteryRetest[]): FsrsCalibration {
+	const cached = globalState[CALIBRATION_CACHE];
+	if (
+		cached &&
+		retests.length >= cached.retests &&
+		retests.length - cached.retests < FSRS_RECALIBRATE_EVERY_RETESTS &&
+		!(cached.retests < FSRS_CALIBRATION_MIN_RETESTS && retests.length >= FSRS_CALIBRATION_MIN_RETESTS)
+	) {
+		return cached.calibration;
+	}
+	const calibration = calibrateFsrsParams(retests, { at: new Date().toISOString() });
+	globalState[CALIBRATION_CACHE] = { retests: retests.length, calibration };
+	return calibration;
+}
 
 const LEGACY_VERDICT_SUFFIX = ":verdict";
 
@@ -243,6 +268,31 @@ export function recordMasteryEvents(drafts: readonly MasteryEventDraft[], option
 	appendEvents(events);
 	if (events.length > 0 && options.announce !== false) announceMastery();
 	return events;
+}
+
+/**
+ * Add the answer time to events already in the ledger that were recorded
+ * without one (bank answers from before the fluency axis). Each event is
+ * appended again under the same id, dedupe key and recorded time, so the
+ * later line wins and links to the event (an attempt's `masteryEventId`)
+ * hold. Events that already carry a time are left alone. Returns how many
+ * were amended.
+ */
+export function amendMasteryEventsElapsedMs(
+	amendments: ReadonlyArray<{ dedupeKey: string; elapsedMs: number }>,
+	options: { announce?: boolean } = {},
+): number {
+	const cache = eventsCache();
+	const events: MasteryEvent[] = [];
+	for (const amendment of amendments) {
+		const current = cache.byKey.get(amendment.dedupeKey);
+		if (!current || current.elapsedMs !== undefined) continue;
+		const event = parseMasteryEvent({ ...current, elapsedMs: amendment.elapsedMs });
+		if (event?.elapsedMs !== undefined) events.push(event);
+	}
+	appendEvents(events);
+	if (events.length > 0 && options.announce !== false) announceMastery();
+	return events.length;
 }
 
 // ─── entities and sync bookkeeping ──────────────────────────────────────────
@@ -548,6 +598,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 		retests: replay.retests,
 		dag,
 		dayKeyOf,
+		calibration: calibrationFor(replay.retests),
 	};
 	globalState[SNAPSHOT_CACHE] = { signature, view };
 	try {
@@ -560,6 +611,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 				states: [...replay.states.values()],
 				transitions: replay.transitions,
 				retests: replay.retests,
+				calibration: view.calibration,
 			},
 			false,
 		);
@@ -581,6 +633,7 @@ export function resetMastery(options: { rebuild?: boolean } = {}, sources: Maste
 	for (const target of [file.events(), file.entities(), file.snapshot()]) rmSync(target, { force: true });
 	delete globalState[EVENTS_CACHE];
 	delete globalState[SNAPSHOT_CACHE];
+	delete globalState[CALIBRATION_CACHE];
 	const sync: SyncFile = {
 		version: MASTERY_SYNC_VERSION,
 		chats: {},
@@ -661,6 +714,7 @@ export function readMasteryContextNote(
 export function clearMasteryCacheForTests(): void {
 	delete globalState[EVENTS_CACHE];
 	delete globalState[SNAPSHOT_CACHE];
+	delete globalState[CALIBRATION_CACHE];
 }
 
 /** Remove everything (tests). */

@@ -4,6 +4,8 @@
  */
 import {
 	stageRank,
+	type BankQuestionKind,
+	type FluencyState,
 	type FreshnessState,
 	type MasteryDirection,
 	type MasteryEntityKind,
@@ -13,6 +15,7 @@ import {
 	type MasteryStage,
 	type MasteryTransitionReason,
 	type MissClass,
+	type QuestionGateSpec,
 	type RootCauseReason,
 } from "@/src/core";
 
@@ -28,6 +31,12 @@ export const FRESHNESS_LABEL: Record<FreshnessState, string> = {
 	fresh: "Fresh",
 	aging: "Aging",
 	due: "Recheck",
+};
+
+export const FLUENCY_LABEL: Record<FluencyState, string> = {
+	automatic: "Automatic",
+	developing: "Developing",
+	labored: "Slow / labored",
 };
 
 export const KIND_LABEL: Record<MasteryEntityKind, string> = {
@@ -76,6 +85,7 @@ export const ROOT_CAUSE_REASON_LABEL: Record<RootCauseReason, string> = {
 	"familiar-only": "Familiar only",
 	due: "Overdue recheck",
 	"open-gap": "Open gap",
+	"slow-fundamental": "Slow fundamental",
 };
 
 export const MISS_CLASS_LABEL: Record<MissClass | "unclassified", string> = {
@@ -97,7 +107,8 @@ export type MasteryQuickFilter =
 	| "not_started"
 	| "recheck"
 	| "overconfident"
-	| "gaps";
+	| "gaps"
+	| "fluency";
 
 export const QUICK_FILTER_LABEL: Record<MasteryQuickFilter, string> = {
 	all: "All",
@@ -110,6 +121,7 @@ export const QUICK_FILTER_LABEL: Record<MasteryQuickFilter, string> = {
 	recheck: "Needs recheck",
 	overconfident: "Sure and wrong",
 	gaps: "Open gaps",
+	fluency: "Slow fundamentals",
 };
 
 export function gateRequirementLabel(req: MasteryGateRequirement): string {
@@ -162,7 +174,78 @@ export function matchesMasteryFilter(entity: MasteryEntityView, filter: MasteryQ
 			return Boolean(entity.overconfidentMissAt);
 		case "gaps":
 			return entity.openGaps.length > 0;
+		case "fluency":
+			return entity.fluency?.state === "labored" && entity.fluency.isFundamental;
 	}
+}
+
+// ─── memory heatmap (R(t)) ──────────────────────────────────────────────────
+
+type Rgb = readonly [number, number, number];
+
+/** Heat stops: forgotten (rose) → due threshold (amber) → fresh (emerald). */
+const HEAT_STOPS: Record<"light" | "dark", { low: Rgb; mid: Rgb; high: Rgb; none: string }> = {
+	light: { low: [225, 29, 72], mid: [245, 158, 11], high: [16, 185, 129], none: "#a1a1aa" },
+	dark: { low: [251, 113, 133], mid: [251, 191, 36], high: [52, 211, 153], none: "#52525b" },
+};
+/** R at or below this is fully rose; at 0.78 (due) amber; at or above 0.92 emerald. */
+export const HEAT_R_LOW = 0.55;
+export const HEAT_R_MID = 0.78;
+export const HEAT_R_HIGH = 0.92;
+
+function mix(a: Rgb, b: Rgb, t: number): Rgb {
+	const k = Math.max(0, Math.min(1, t));
+	return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+}
+
+function hex([r, g, b]: Rgb): string {
+	return `#${[r, g, b].map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The heatmap color of a retrievability R(t) ∈ [0, 1]; neutral gray when null. */
+export function retrievabilityHeatHex(r: number | null | undefined, mode: "light" | "dark" = "light"): string {
+	const stops = HEAT_STOPS[mode];
+	if (typeof r !== "number" || !Number.isFinite(r)) return stops.none;
+	if (r <= HEAT_R_LOW) return hex(stops.low);
+	if (r < HEAT_R_MID) return hex(mix(stops.low, stops.mid, (r - HEAT_R_LOW) / (HEAT_R_MID - HEAT_R_LOW)));
+	if (r < HEAT_R_HIGH) return hex(mix(stops.mid, stops.high, (r - HEAT_R_MID) / (HEAT_R_HIGH - HEAT_R_MID)));
+	return hex(stops.high);
+}
+
+/** R(t) as a whole percent ("84%"); "—" when unknown. */
+export function formatRetrievability(r: number | null | undefined): string {
+	return typeof r === "number" && Number.isFinite(r) ? `${Math.round(r * 100)}%` : "—";
+}
+
+/** The mean R(t) of the entities that have one (null when none has). */
+export function meanRetrievability(entities: ReadonlyArray<Pick<MasteryEntityView, "freshness">>): number | null {
+	const values = entities.map((entity) => entity.freshness?.retrievability).filter((r): r is number => typeof r === "number");
+	return values.length > 0 ? values.reduce((sum, r) => sum + r, 0) / values.length : null;
+}
+
+/** A normalized time ratio ("2.3×"). */
+export function formatFluencyRatio(ratio: number): string {
+	return `${ratio.toFixed(1)}×`;
+}
+
+// ─── gate specs ─────────────────────────────────────────────────────────────
+
+const GATE_KIND_LABEL: Record<BankQuestionKind, string> = { open: "open", mcq: "MCQ", tf: "T/F" };
+
+/** What a gate needs, in a few words ("Rung 4+ (open 3+) · open/MCQ · new items"). */
+export function gateSpecSummary(spec: QuestionGateSpec): string {
+	const parts: string[] = [];
+	if (spec.minRung !== undefined) {
+		parts.push(spec.openMinRung !== undefined ? `Rung ${spec.minRung}+ (open ${spec.openMinRung}+)` : `Rung ${spec.minRung}+`);
+	} else if (spec.maxRung !== undefined) {
+		parts.push(`Rung 1–${spec.maxRung}`);
+	}
+	const excluded = new Set(spec.excludeKinds ?? []);
+	const kinds = spec.preferredKinds.filter((kind) => !excluded.has(kind));
+	if (kinds.length > 0) parts.push(kinds.map((kind) => GATE_KIND_LABEL[kind]).join("/"));
+	else if (excluded.has("tf")) parts.push("no T/F");
+	if ((spec.excludeQuestionIds?.length ?? 0) > 0) parts.push("new items");
+	return parts.length > 0 ? parts.join(" · ") : "Any question";
 }
 
 export interface MasteryPlanGroup {

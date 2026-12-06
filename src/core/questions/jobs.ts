@@ -67,6 +67,8 @@ export interface QuestionGenerateParams {
 	tags: string[];
 	/** Compact 1–2 step mechanical-precision micro-drill preset (anti-executive-overload). */
 	executionDrill?: boolean;
+	/** Rapid rung 1–2 automaticity micro-drill preset (labored fundamentals). */
+	fluencyDrill?: boolean;
 }
 
 export interface QuestionJobChunk {

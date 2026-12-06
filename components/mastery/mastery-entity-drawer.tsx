@@ -1,10 +1,11 @@
 "use client";
 /**
  * Detail drawer for one mastery entity (fork feature,
- * docs/questions-and-mastery.md — M4): stage, freshness, open gaps,
- * DAG prerequisites & dependents, root-cause suspects, direct actions
- * (Practice in bank, Check prerequisites, Generate questions, Open session),
- * and full chronological evidence/transition log.
+ * docs/questions-and-mastery.md — M4): stage, retrievability R(t) and
+ * fluency, open gaps, DAG prerequisites & dependents, root-cause suspects,
+ * direct actions (Practice in bank, Fluency drill, Generate for the next
+ * gate, Check prerequisites, Generate questions, Open session), and full
+ * chronological evidence/transition log.
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -15,22 +16,26 @@ import {
 	CheckCircle2Icon,
 	CircleIcon,
 	ExternalLinkIcon,
+	GaugeIcon,
 	GitForkIcon,
 	ListChecksIcon,
 	Loader2Icon,
 	RefreshCwIcon,
 	SparklesIcon,
+	TimerIcon,
 	TriangleAlertIcon,
 	XIcon,
 	ZapIcon,
 } from "lucide-react";
 import { messageAnchorId, stageRank, type MasteryEntityDetail } from "@/src/core";
-import { startExecutionDrillApi } from "@/components/questions/api";
+import { startExecutionDrillApi, startFluencyDrillApi, startGateGenerateApi } from "@/components/questions/api";
+import { useAppearance } from "@/components/settings/appearance";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fetchMasteryEntity } from "./api";
 import {
 	DIRECTION_LABEL,
+	FLUENCY_LABEL,
 	FRESHNESS_LABEL,
 	KIND_LABEL,
 	MISS_CLASS_LABEL,
@@ -38,8 +43,11 @@ import {
 	ROOT_CAUSE_REASON_LABEL,
 	SOURCE_LABEL,
 	STAGE_LABEL,
+	formatFluencyRatio,
+	formatRetrievability,
 	formatShortDate,
 	gateRequirementLabel,
+	retrievabilityHeatHex,
 } from "./helpers";
 import { MasteryStageGlyph } from "./mastery-strip";
 
@@ -66,6 +74,7 @@ export function MasteryEntityDrawer({
 	const [error, setError] = useState<string | null>(null);
 	const [drillBusy, setDrillBusy] = useState(false);
 	const [drillNotice, setDrillNotice] = useState<string | null>(null);
+	const { resolvedMode } = useAppearance();
 
 	useEffect(() => {
 		let cancelled = false;
@@ -80,6 +89,42 @@ export function MasteryEntityDrawer({
 
 	const entity = detail?.entity;
 	const showExecutionDrill = Boolean(entity && ((entity.recentExecutiveSlips ?? 0) >= 2 || (entity.missClasses.execution ?? 0) >= 2));
+	const fluency = entity?.fluency ?? null;
+	const showFluencyDrill = Boolean(fluency && (fluency.state === "labored" || (fluency.isFundamental && fluency.state !== "automatic")));
+
+	const handleFluencyDrill = async () => {
+		if (!entity || drillBusy) return;
+		setDrillBusy(true);
+		setDrillNotice(null);
+		try {
+			const res = await startFluencyDrillApi({ entityKey: entity.key, title: entity.title });
+			if (res.kind === "run") {
+				router.push(`/questions?run=${encodeURIComponent(res.runId)}`);
+			} else {
+				setDrillNotice("Generating 5 quick fluency items…");
+				router.push("/questions");
+			}
+		} catch (err) {
+			setDrillNotice(err instanceof Error ? err.message : "Could not start the fluency drill.");
+		} finally {
+			setDrillBusy(false);
+		}
+	};
+
+	const handleGateGenerate = async () => {
+		if (!entity || drillBusy) return;
+		setDrillBusy(true);
+		setDrillNotice(null);
+		try {
+			await startGateGenerateApi({ entityKey: entity.key, title: entity.title });
+			setDrillNotice("Generating questions for the next gate…");
+			router.push("/questions");
+		} catch (err) {
+			setDrillNotice(err instanceof Error ? err.message : "Could not generate questions for this gate.");
+		} finally {
+			setDrillBusy(false);
+		}
+	};
 
 	const handleExecutionDrill = async (forceGenerate = false) => {
 		if (!entity || drillBusy) return;
@@ -172,7 +217,12 @@ export function MasteryEntityDrawer({
 													: "border-border text-muted-foreground",
 										)}
 									>
-										{FRESHNESS_LABEL[entity.freshness.state]} · {Math.round(entity.freshness.elapsedDays)}d / {Math.round(entity.freshness.halfLifeDays)}d
+										{FRESHNESS_LABEL[entity.freshness.state]} · {formatRetrievability(entity.freshness.retrievability)}
+									</span>
+								)}
+								{fluency?.state === "labored" && (
+									<span className="rounded-full border border-[color:var(--lh-warning)] px-2 py-0.5 text-[color:var(--lh-warning)]">
+										Slow · {formatFluencyRatio(fluency.ratio)}
 									</span>
 								)}
 								{entity.missing && (
@@ -192,6 +242,70 @@ export function MasteryEntityDrawer({
 								<p className="text-xs text-destructive">
 									Open gaps: <span data-lh-i18n="off" className="font-mono">{entity.openGaps.join(", ")}</span>
 								</p>
+							)}
+
+							{entity.freshness && (
+								<div data-testid="mastery-retrievability" className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-muted/20 p-3 text-xs">
+									<div className="flex items-center justify-between gap-2">
+										<span className="flex items-center gap-1.5 font-medium text-foreground">
+											<GaugeIcon aria-hidden className="size-3.5" /> Retrievability R(t)
+										</span>
+										<span className="tabular-nums text-foreground">{formatRetrievability(entity.freshness.retrievability)}</span>
+									</div>
+									<div
+										className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+										role="meter"
+										aria-label="Retrievability"
+										aria-valuemin={0}
+										aria-valuemax={100}
+										aria-valuenow={Math.round(entity.freshness.retrievability * 100)}
+									>
+										<div
+											className="h-full rounded-full transition-all"
+											style={{
+												width: `${Math.round(entity.freshness.retrievability * 100)}%`,
+												backgroundColor: retrievabilityHeatHex(entity.freshness.retrievability, resolvedMode),
+											}}
+										/>
+									</div>
+									<p className="text-[11px] text-muted-foreground">
+										S = {Math.round(entity.freshness.stabilityDays)}d · D = {entity.freshness.difficulty.toFixed(1)} · {Math.round(entity.freshness.elapsedDays)}d since
+										the last check · recheck {formatShortDate(entity.freshness.dueAt)}
+									</p>
+									<p className="text-[11px] text-muted-foreground">
+										{entity.freshness.calibrated ? "Curve calibrated on your own spaced re-tests." : "Default memory curve (not yet calibrated on your re-tests)."}
+									</p>
+								</div>
+							)}
+
+							{fluency && (
+								<div data-testid="mastery-fluency" className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-3 text-xs">
+									<div className="flex items-center justify-between gap-2">
+										<span className="flex items-center gap-1.5 font-medium text-foreground">
+											<TimerIcon aria-hidden className="size-3.5" /> Fluency
+										</span>
+										<span
+											className={cn(
+												"tabular-nums",
+												fluency.state === "labored"
+													? "text-[color:var(--lh-warning)]"
+													: fluency.state === "automatic"
+														? "text-[color:var(--lh-success)]"
+														: "text-foreground",
+											)}
+										>
+											{FLUENCY_LABEL[fluency.state]} · {formatFluencyRatio(fluency.ratio)}
+										</span>
+									</div>
+									<p className="text-[11px] text-muted-foreground">
+										Median {Math.round(fluency.medianElapsedMs / 1000)}s per correct answer over {fluency.samples} timed answer
+										{fluency.samples === 1 ? "" : "s"} ({formatFluencyRatio(fluency.ratio)} the time expected for their format and rung).
+									</p>
+									<p className="text-[11px] text-muted-foreground">
+										{fluency.isFundamental ? "Fundamental: " : ""}
+										{fluency.transitiveDependents} topic{fluency.transitiveDependents === 1 ? "" : "s"} build on it ({fluency.directDependents} directly).
+									</p>
+								</div>
 							)}
 
 							{entity.nextGate?.nextStage && entity.nextGate.requirements.length > 0 && (
@@ -231,6 +345,11 @@ export function MasteryEntityDrawer({
 											</li>
 										))}
 									</ul>
+									<div className="pt-0.5">
+										<Button size="sm" variant="outline" disabled={busyAction || drillBusy} onClick={() => void handleGateGenerate()}>
+											<SparklesIcon className="size-3.5" /> Generate for next gate
+										</Button>
+									</div>
 								</div>
 							)}
 
@@ -258,6 +377,12 @@ export function MasteryEntityDrawer({
 								<Button size="sm" variant="default" disabled={busyAction} onClick={() => onPracticeEntity(entity.key)}>
 									<ListChecksIcon className="size-3.5" /> Practice in bank
 								</Button>
+								{showFluencyDrill && (
+									<Button size="sm" variant="outline" disabled={busyAction || drillBusy} onClick={() => void handleFluencyDrill()}>
+										{drillBusy ? <Loader2Icon className="size-3.5 animate-spin" /> : <TimerIcon className="size-3.5 text-[color:var(--lh-warning)]" />}
+										Fluency drill (5)
+									</Button>
+								)}
 								{showExecutionDrill && (
 									<>
 										<Button size="sm" variant="outline" disabled={busyAction || drillBusy} onClick={() => void handleExecutionDrill(false)}>
@@ -436,6 +561,7 @@ export function MasteryEntityDrawer({
 														ev.givenAway ? "Topic revealed" : null,
 														ev.missClass ? MISS_CLASS_LABEL[ev.missClass] : null,
 														ev.dontKnow ? "Didn't know" : null,
+														typeof ev.elapsedMs === "number" ? `${Math.round(ev.elapsedMs / 1000)}s` : null,
 													].filter(Boolean).join(" · ")}
 												</div>
 												{ev.label && (

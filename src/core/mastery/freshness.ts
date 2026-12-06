@@ -2,9 +2,10 @@
  * Freshness and spacing (fork feature, docs/questions-and-mastery.md).
  *
  * Freshness is orthogonal to the stage: the stage says what the learner has
- * shown, freshness says how long ago it was last shown to hold. Time alone
- * never lowers a stage; it only turns the entity `aging`, then `due`
- * ("recheck"). Pure; browser-safe.
+ * shown, freshness says how likely it still holds. It reads the continuous
+ * retrievability R(t) of the FSRS curve (fsrs.ts), optionally calibrated on
+ * the learner's own re-tests: fresh while R ≥ 0.90, aging while R ≥ 0.78,
+ * then due ("recheck"). Time alone never lowers a stage. Pure; browser-safe.
  */
 
 import { studyDayKey } from "../study-time/calendar.ts";
@@ -14,6 +15,16 @@ import {
 	type MasteryFreshness,
 	type MasteryStage,
 } from "./contract.ts";
+import {
+	FSRS_BASE_STABILITY_DAYS,
+	FSRS_DEFAULT_DECAY,
+	FSRS_DEFAULT_DIFFICULTY,
+	FSRS_DEFAULT_STABILITY_SCALE,
+	FSRS_LAPSE_FLOOR_DAYS,
+	intervalForRetrievability,
+	retrievabilityAt,
+	type FsrsCalibration,
+} from "./fsrs.ts";
 
 export const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -29,24 +40,31 @@ export const MASTERY_SPACING_NEW_DAY_MIN_HOURS = 12;
 /** The study day's rollover hour (study time's default). */
 export const DEFAULT_DAY_START_HOUR = 4;
 
-/** The half-life an entity gets when it reaches a stage, in days. */
-export const HALF_LIFE_BASE_DAYS: Readonly<Record<"familiar" | "proficient" | "mastered", number>> = {
-	familiar: 3,
-	proficient: 7,
-	mastered: 14,
-};
-/** After a counted miss: recheck soon. */
-export const HALF_LIFE_AFTER_MISS_DAYS = 3;
-/** A spaced success on a clean entity multiplies the half-life by up to this… */
+/** Fresh while R(t) is at least this (by definition, up to t = S)… */
+export const RETRIEVABILITY_FRESH_MIN = 0.9;
+/** …aging while at least this, then due. `dueAt` is when R crosses it. */
+export const RETRIEVABILITY_AGING_MIN = 0.78;
+/** `MasteryFreshness.halfLifeDays` is when R crosses this. */
+export const RETRIEVABILITY_HALF = 0.5;
+
+/** The stability an entity gets when it reaches a stage, in days (the
+ *  FSRS base stability; the old name is kept for older imports). */
+export const HALF_LIFE_BASE_DAYS = FSRS_BASE_STABILITY_DAYS;
+/** @deprecated The FSRS lapse floor (fsrs.ts) replaced the fixed post-miss value. */
+export const HALF_LIFE_AFTER_MISS_DAYS = FSRS_LAPSE_FLOOR_DAYS;
+/** @deprecated Growth bounds of the pre-FSRS heuristic (`growHalfLifeDays`). */
 export const HALF_LIFE_GROWTH = 1.8;
-/** Adaptive growth bounds (FSRS-inspired: slippery entities grow slower). */
+/** @deprecated */
 export const HALF_LIFE_GROWTH_MAX = 2.0;
+/** @deprecated */
 export const HALF_LIFE_GROWTH_MIN = 1.25;
-/** …up to this. */
+/** @deprecated */
 export const HALF_LIFE_MAX_DAYS = 180;
 
-/** Fresh up to this share of the half-life, aging up to the next, then due. */
+/** @deprecated The pre-FSRS buckets, as shares of the half-life; freshness
+ *  now reads R(t) (RETRIEVABILITY_FRESH_MIN / RETRIEVABILITY_AGING_MIN). */
 export const FRESH_UNTIL = 0.7;
+/** @deprecated */
 export const AGING_UNTIL = 1.3;
 
 export function baseHalfLifeOf(stage: MasteryStage): number | null {
@@ -86,7 +104,9 @@ export function isMasterySpaced(fromIso: string, toIso: string, dayKeyOf: (ms: n
 }
 
 /**
- * Adaptive FSRS-inspired next half-life after a spaced independent success:
+ * @deprecated The engine grows the stability with FSRS-4.5 (fsrs.ts); kept
+ * for older imports. Pre-FSRS adaptive next half-life after a spaced
+ * independent success:
  *  - Slippery entities (regressions / conceptual misses) grow slower.
  *  - Reviewing very early (elapsed << halfLife) yields smaller growth than
  *    reviewing near or past the due window.
@@ -103,22 +123,46 @@ export function growHalfLifeDays(
 	return Math.round(Math.min(HALF_LIFE_MAX_DAYS, currentHalfLifeDays * multiplier) * 100) / 100;
 }
 
-/** An entity's freshness at `nowMs`; null below familiar (nothing to keep). */
+/** The calibration fields freshness reads (a full `FsrsCalibration` fits). */
+export type FreshnessCalibration = Pick<FsrsCalibration, "decay" | "stabilityScale" | "calibrated">;
+
+/** The state fields freshness reads; states written before FSRS carry only
+ *  `halfLifeDays`, which then stands for the stability. */
+export type FreshnessInput = Pick<MasteryEntityState, "stage" | "freshnessAnchorAt" | "halfLifeDays"> &
+	Partial<Pick<MasteryEntityState, "stabilityDays" | "memoryDifficulty">>;
+
+/** The replayed stability of a state (null when it has none). */
+export function stabilityOf(state: Pick<MasteryEntityState, "halfLifeDays"> & Partial<Pick<MasteryEntityState, "stabilityDays">>): number | null {
+	const stability = state.stabilityDays ?? state.halfLifeDays;
+	return typeof stability === "number" && stability > 0 ? stability : null;
+}
+
+/**
+ * An entity's freshness at `nowMs`, read from R(t) with the calibrated
+ * curve when one is given; null below familiar (nothing to keep).
+ */
 export function computeFreshness(
-	state: Pick<MasteryEntityState, "stage" | "freshnessAnchorAt" | "halfLifeDays">,
+	state: FreshnessInput,
 	nowMs: number,
+	calibration?: FreshnessCalibration | null,
 ): MasteryFreshness | null {
 	if (stageRank(state.stage) < stageRank("familiar")) return null;
-	if (!state.freshnessAnchorAt || !state.halfLifeDays || state.halfLifeDays <= 0) return null;
+	const stability = stabilityOf(state);
+	if (!state.freshnessAnchorAt || stability === null) return null;
 	const anchor = Date.parse(state.freshnessAnchorAt);
 	if (!Number.isFinite(anchor)) return null;
-	const halfLifeDays = state.halfLifeDays;
+	const decay = calibration?.decay ?? FSRS_DEFAULT_DECAY;
+	const effective = stability * (calibration?.stabilityScale ?? FSRS_DEFAULT_STABILITY_SCALE);
 	const elapsedDays = Math.max(0, (nowMs - anchor) / DAY_MS);
-	const ratio = elapsedDays / halfLifeDays;
+	const retrievability = retrievabilityAt(elapsedDays, effective, decay);
 	return {
-		state: ratio <= FRESH_UNTIL ? "fresh" : ratio <= AGING_UNTIL ? "aging" : "due",
+		state: retrievability >= RETRIEVABILITY_FRESH_MIN ? "fresh" : retrievability >= RETRIEVABILITY_AGING_MIN ? "aging" : "due",
+		retrievability: Math.round(retrievability * 10_000) / 10_000,
+		stabilityDays: Math.round(effective * 100) / 100,
+		difficulty: Math.round((state.memoryDifficulty ?? FSRS_DEFAULT_DIFFICULTY) * 100) / 100,
 		elapsedDays: Math.round(elapsedDays * 100) / 100,
-		halfLifeDays: Math.round(halfLifeDays * 100) / 100,
-		dueAt: new Date(anchor + AGING_UNTIL * halfLifeDays * DAY_MS).toISOString(),
+		halfLifeDays: Math.round(intervalForRetrievability(effective, RETRIEVABILITY_HALF, decay) * 100) / 100,
+		dueAt: new Date(anchor + intervalForRetrievability(effective, RETRIEVABILITY_AGING_MIN, decay) * DAY_MS).toISOString(),
+		calibrated: calibration?.calibrated ?? false,
 	};
 }

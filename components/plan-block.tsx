@@ -317,6 +317,7 @@ export function PlanDiagram({
 	naturalSize,
 	monochrome,
 	fill,
+	nodeHeatmap,
 }: {
 	/** usePlanLayout's result for these same nodes + edges. */
 	layout: PlanLayout;
@@ -346,6 +347,10 @@ export function PlanDiagram({
 	 *  dock band's marginalia mode, where the diagram must fit BOTH the
 	 *  flank's width and the band's height rather than run width-first. */
 	fill?: boolean;
+	/** Fork: memory heatmap (docs/questions-and-mastery.md) — a node listed
+	 *  here gets a border in its color, a translucent fill of it, and its
+	 *  label (the R% badge) as a tab over the box's top-right corner. */
+	nodeHeatmap?: ReadonlyMap<string, { color: string; label?: string }>;
 }) {
 	// Pad only the full-extent render — the plan window's override viewBox is
 	// a deliberate viewport crop, and the popup keeps its own fit margins.
@@ -455,6 +460,7 @@ export function PlanDiagram({
 				const h = layout.nodeH.get(n.id) ?? 0;
 				const w = layout.nodeW.get(n.id) ?? NODE_W_MIN;
 				const y0 = (h - lines.length * layout.lineH) / 2 + layout.lineH / 2;
+				const heat = nodeHeatmap?.get(n.id);
 				return (
 					<g
 						key={n.id}
@@ -469,6 +475,17 @@ export function PlanDiagram({
 							className={monochrome ? MONO_BOX : BOX[status]}
 							strokeWidth={STROKE_W}
 						/>
+						{heat && (
+							<rect
+								data-testid={`plan-node-heat-${n.id}`}
+								width={w}
+								height={h}
+								fill={heat.color}
+								fillOpacity={0.18}
+								stroke={heat.color}
+								strokeWidth={STROKE_W * 1.5}
+							/>
+						)}
 						{glow && (
 							// The current node's highlight: faint yellow, blurred so it
 							// bleeds over the edges — static, no pulse (owner, round 6).
@@ -496,6 +513,21 @@ export function PlanDiagram({
 								{line}
 							</text>
 						))}
+						{heat?.label && (
+							// A tab just above the box's top-right corner: never over the
+							// title lines, and clear of arrows docking at the top middle.
+							<text
+								data-testid={`plan-node-heat-label-${n.id}`}
+								x={w}
+								y={-3}
+								textAnchor="end"
+								fill={heat.color}
+								style={{ fontSize: layout.fontSize * 0.7, fontVariantNumeric: "tabular-nums" }}
+								className="font-medium"
+							>
+								{heat.label}
+							</text>
+						)}
 					</g>
 				);
 			})}

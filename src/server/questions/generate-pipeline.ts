@@ -12,7 +12,9 @@
 import { generateQuestionsCommitCheck } from "../../agent/subagents/question-worker.ts";
 import type { PiEngine } from "../../agent/models.ts";
 import { chainsForSelection, formatChainLine } from "../../core/chains.ts";
-import { graphEntityKey, parseEntityKey, planEntityKey } from "../../core/mastery/contract.ts";
+import { graphEntityKey, MASTERY_STAGES, parseEntityKey, planEntityKey, type MasteryStage } from "../../core/mastery/contract.ts";
+import { emptyMasteryState } from "../../core/mastery/engine.ts";
+import { deriveGateSpec } from "../../core/questions/challenge.ts";
 import {
 	newQuestionBankId,
 	QUESTION_DIFFICULTIES,
@@ -20,8 +22,10 @@ import {
 	QUESTION_LINKS_MAX,
 	QUESTION_RUNG_MAX,
 	QUESTION_RUNG_MIN,
+	questionEntityKeys,
 	type BankQuestionKind,
 	type QuestionDifficulty,
+	type QuestionGateSpec,
 } from "../../core/questions/contract.ts";
 import {
 	estimateFullRequestTokens,
@@ -160,6 +164,7 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 		? [...new Set(r.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim().slice(0, 40)))].slice(0, 8)
 		: [];
 	const executionDrill = r.executionDrill === true;
+	const fluencyDrill = r.fluencyDrill === true;
 
 	if (topicId && !readBank().topics.some((t) => t.id === topicId)) throw new QuestionBankError("Selected topic does not exist.", 400);
 	if (notebookId && !readBank().notebooks.some((n) => n.id === notebookId)) throw new QuestionBankError("Selected notebook does not exist.", 400);
@@ -176,6 +181,7 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 		...(notebookId ? { notebookId } : {}),
 		tags,
 		...(executionDrill ? { executionDrill: true } : {}),
+		...(fluencyDrill ? { fluencyDrill: true } : {}),
 	};
 }
 
@@ -196,14 +202,31 @@ const EXECUTION_DRILL_GUIDANCE = [
 	"- In commentary, show explicit block separation and a 5-second sign/magnitude sanity check.",
 ].join("\n");
 
+const FLUENCY_DRILL_GUIDANCE = [
+	"",
+	"FLUENCY (AUTOMATICITY) MICRO-DRILL MODE:",
+	"- The learner answers this fundamental correctly but slowly; the goal is speed with accuracy (automaticity), not new understanding.",
+	"- Every item MUST be atomic (rung 1–2): one quick recognition or manipulation, answerable in 10–25 seconds.",
+	"- Zero long text: no word problems, no multi-step derivations, no reading load; short stems and short options.",
+	"- In commentary, show the fastest correct route in one line.",
+].join("\n");
+
+/** The title prefix of a drill preset, if any. */
+function drillTitlePrefix(params: QuestionGenerateParams): string | null {
+	if (params.executionDrill) return "Execution drill";
+	if (params.fluencyDrill) return "Fluency drill";
+	return null;
+}
+
 /** Resolve the full grounding context for prompt / Atlas / Graph generation. */
 function buildGenerationContext(params: QuestionGenerateParams): BuiltGenerationContext {
-	const suffix = params.executionDrill ? EXECUTION_DRILL_GUIDANCE : "";
+	const suffix = params.executionDrill ? EXECUTION_DRILL_GUIDANCE : params.fluencyDrill ? FLUENCY_DRILL_GUIDANCE : "";
+	const drillPrefix = drillTitlePrefix(params);
 	const src = params.source;
 	if (src.mode === "prompt") {
 		const shortTitle = src.prompt.replace(/\s+/g, " ").slice(0, 72);
 		return {
-			title: params.executionDrill ? `Execution drill: ${shortTitle}` : shortTitle,
+			title: drillPrefix ? `${drillPrefix}: ${shortTitle}` : shortTitle,
 			contextBody: `${src.prompt}${suffix}`,
 			derivedLinks: params.links,
 			contextItems: 1,
@@ -246,8 +269,8 @@ function buildGenerationContext(params: QuestionGenerateParams): BuiltGeneration
 		].slice(0, QUESTION_LINKS_MAX);
 
 		return {
-			title: params.executionDrill
-				? `Execution drill: ${selectedNodes[0]?.title ?? plan?.title ?? record.title}`
+			title: drillPrefix
+				? `${drillPrefix}: ${selectedNodes[0]?.title ?? plan?.title ?? record.title}`
 				: plan
 					? `${record.title}: ${plan.title}`
 					: record.title || "Course questions",
@@ -287,8 +310,8 @@ function buildGenerationContext(params: QuestionGenerateParams): BuiltGeneration
 	].slice(0, QUESTION_LINKS_MAX);
 
 	return {
-		title: params.executionDrill
-			? `Execution drill: ${picked[0]!.name}`
+		title: drillPrefix
+			? `${drillPrefix}: ${picked[0]!.name}`
 			: picked.length === 1
 				? picked[0]!.name
 				: `${picked[0]!.name} + ${picked.length - 1} more`,
@@ -600,41 +623,9 @@ export async function startExecutionDrill(raw: unknown, deps: GenerateRunnerDeps
 		"Keep every item short (1–2 atomic steps, 30–60s each).",
 	];
 
-	let source: QuestionGenerateSource;
-	if (parsedKey.kind === "plan") {
-		const chat = stores.chatStore.getChat(parsedKey.chatId);
-		const plan = chat?.atlas?.plans.find((p) => p.tree?.nodes.some((n) => n.id === parsedKey.nodeId));
-		const hasTreeNode = Boolean(plan || chat?.tree?.nodes.some((n) => n.id === parsedKey.nodeId));
-		if (chat && hasTreeNode) {
-			source = {
-				mode: "atlas",
-				chatId: parsedKey.chatId,
-				...(plan ? { planId: plan.id } : {}),
-				nodeIds: [parsedKey.nodeId],
-				focus: focusParts.join(" "),
-			};
-		} else {
-			source = {
-				mode: "prompt",
-				prompt: focusParts.join(" "),
-			};
-		}
-	} else if (parsedKey.kind === "graph") {
-		source = {
-			mode: "graph",
-			propositionIds: [parsedKey.propositionId],
-			focus: focusParts.join(" "),
-		};
-	} else {
-		source = {
-			mode: "prompt",
-			prompt: focusParts.join(" "),
-		};
-	}
-
 	const job = await startGenerateJob(
 		{
-			source,
+			source: generationSourceForEntity(entityKey, focusParts.join(" ")),
 			count: 5,
 			kinds: ["mcq", "open"],
 			rungMin: 2,
@@ -646,4 +637,230 @@ export async function startExecutionDrill(raw: unknown, deps: GenerateRunnerDeps
 		deps,
 	);
 	return { kind: "job", job };
+}
+
+/**
+ * The generation source for one mastery entity: its plan node (when the
+ * course still has it), its graph proposition, or a prompt made of `focus`
+ * (bank topics, or a node no longer in its course).
+ */
+export function generationSourceForEntity(entityKey: string, focus: string): QuestionGenerateSource {
+	const parsedKey = parseEntityKey(entityKey);
+	if (parsedKey?.kind === "plan") {
+		const chat = stores.chatStore.getChat(parsedKey.chatId);
+		const plan = chat?.atlas?.plans.find((p) => p.tree?.nodes.some((n) => n.id === parsedKey.nodeId));
+		const hasTreeNode = Boolean(plan || chat?.tree?.nodes.some((n) => n.id === parsedKey.nodeId));
+		if (chat && hasTreeNode) {
+			return {
+				mode: "atlas",
+				chatId: parsedKey.chatId,
+				...(plan ? { planId: plan.id } : {}),
+				nodeIds: [parsedKey.nodeId],
+				focus,
+			};
+		}
+		return { mode: "prompt", prompt: focus };
+	}
+	if (parsedKey?.kind === "graph") {
+		return { mode: "graph", propositionIds: [parsedKey.propositionId], focus };
+	}
+	return { mode: "prompt", prompt: focus };
+}
+
+// ─── fluency micro-drill ────────────────────────────────────────────────────
+
+export type FluencyDrillResult = ExecutionDrillResult;
+
+/** Items a fluency drill takes. */
+export const FLUENCY_DRILL_SIZE = 5;
+/** Matching bank items needed to drill at once (no model call). */
+export const FLUENCY_DRILL_BANK_MIN = 3;
+
+/**
+ * Hybrid 5-item fluency (automaticity) micro-drill for a fundamental the
+ * learner answers correctly but slowly:
+ *  - When `!forceGenerate` and the bank already has ≥ 3 live questions about
+ *    `entityKey` that are quick (rung ≤ 2, or tagged `fluency-drill`), starts
+ *    a drill of up to 5 of them at once (zero AI calls);
+ *  - otherwise starts a 5-item Commit & Check job of atomic rung 1–2
+ *    multiple-choice items (`fluencyDrill`, tagged `fluency-drill`).
+ */
+export async function startFluencyDrill(raw: unknown, deps: GenerateRunnerDeps = {}): Promise<FluencyDrillResult> {
+	const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const entityKey = typeof r.entityKey === "string" ? r.entityKey.trim() : "";
+	if (!parseEntityKey(entityKey)) throw new QuestionBankError("A valid mastery entityKey is required.", 400);
+	const title = typeof r.title === "string" && r.title.trim() ? r.title.trim().slice(0, 120) : entityKey;
+	const forceGenerate = r.forceGenerate === true;
+	const bankDeps = deps.bankDeps ?? DEFAULT_QUESTION_BANK_DEPS;
+
+	if (!forceGenerate) {
+		const quick = readBank()
+			.questions.filter((q) => {
+				if (q.archived || !questionEntityKeys(q).includes(entityKey)) return false;
+				const tagged = q.tags.some((tag) => tag.toLowerCase() === "fluency-drill");
+				return tagged || (typeof q.rung === "number" && q.rung <= 2);
+			})
+			.map((q) => {
+				let score = 0;
+				if (q.tags.some((tag) => tag.toLowerCase() === "fluency-drill")) score += 4;
+				if (q.kind === "tf" || q.kind === "mcq") score += 2;
+				return { q, score };
+			})
+			.sort((a, b) => b.score - a.score || b.q.updatedAt.localeCompare(a.q.updatedAt) || a.q.id.localeCompare(b.q.id));
+		if (quick.length >= FLUENCY_DRILL_BANK_MIN) {
+			const { run } = createRun(
+				{
+					mode: "drill",
+					title: `Fluency drill · ${title}`,
+					questionIds: quick.slice(0, FLUENCY_DRILL_SIZE).map((item) => item.q.id),
+					mixedContext: false,
+				},
+				bankDeps,
+			);
+			if (run) return { kind: "run", runId: run.id, count: run.questionIds.length, title: run.title };
+		}
+	}
+
+	const focus = [
+		`Fluency (automaticity) micro-drill for "${title}".`,
+		"The learner already answers this correctly but slowly: drill fast, accurate recognition and manipulation of the core idea.",
+		"Atomic items only (rung 1–2), each answerable in 10–25 seconds, with no long text.",
+	].join(" ");
+	const job = await startGenerateJob(
+		{
+			source: generationSourceForEntity(entityKey, focus),
+			count: FLUENCY_DRILL_SIZE,
+			kinds: ["mcq"],
+			rungMin: 1,
+			rungMax: 2,
+			links: [entityKey],
+			tags: ["fluency-drill"],
+			fluencyDrill: true,
+		},
+		deps,
+	);
+	return { kind: "job", job };
+}
+
+// ─── gate-targeted generation ───────────────────────────────────────────────
+
+/** Items gate-targeted generation writes by default. */
+export const GATE_GENERATE_DEFAULT_COUNT = 3;
+export const GATE_GENERATE_MAX_COUNT = 10;
+
+const GATE_CODES: ReadonlySet<string> = new Set([
+	"valid-evidence",
+	"evidence-points",
+	"distinct-items",
+	"transfer-proof",
+	"plan-challenge",
+	"clean-recent",
+	"close-gaps",
+	"mixed-spaced-count",
+	"mixed-spaced-strong",
+	"mixed-spaced-spacing",
+	"wait-spacing",
+]);
+
+function rungOf(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= QUESTION_RUNG_MIN && value <= QUESTION_RUNG_MAX ? value : undefined;
+}
+
+function kindsOf(value: unknown): BankQuestionKind[] {
+	return Array.isArray(value)
+		? [...new Set(value.filter((k): k is BankQuestionKind => typeof k === "string" && (QUESTION_KINDS as readonly string[]).includes(k)))]
+		: [];
+}
+
+/** A gate spec sent by the browser, validated; null when absent or malformed. */
+export function parseQuestionGateSpec(raw: unknown): QuestionGateSpec | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Record<string, unknown>;
+	const nextStage =
+		r.nextStage === null ? null : typeof r.nextStage === "string" && (MASTERY_STAGES as readonly string[]).includes(r.nextStage) ? (r.nextStage as MasteryStage) : undefined;
+	if (nextStage === undefined) return null;
+	const missingCodes = Array.isArray(r.missingCodes)
+		? [...new Set(r.missingCodes.filter((code): code is QuestionGateSpec["missingCodes"][number] => typeof code === "string" && GATE_CODES.has(code)))]
+		: [];
+	const minRung = rungOf(r.minRung);
+	const openMinRung = rungOf(r.openMinRung);
+	const maxRung = rungOf(r.maxRung);
+	const excludeKinds = kindsOf(r.excludeKinds);
+	const excludeQuestionIds = Array.isArray(r.excludeQuestionIds)
+		? r.excludeQuestionIds.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200).slice(0, 200)
+		: [];
+	return {
+		nextStage,
+		missingCodes,
+		...(minRung !== undefined ? { minRung } : {}),
+		...(openMinRung !== undefined ? { openMinRung } : {}),
+		...(maxRung !== undefined ? { maxRung } : {}),
+		preferredKinds: kindsOf(r.preferredKinds),
+		...(excludeKinds.length > 0 ? { excludeKinds } : {}),
+		...(excludeQuestionIds.length > 0 ? { excludeQuestionIds } : {}),
+	};
+}
+
+const GATE_FOCUS: Partial<Record<QuestionGateSpec["missingCodes"][number], string>> = {
+	"valid-evidence": "short open or multiple-choice checks of the core idea (not true/false)",
+	"evidence-points": "new items that need the idea itself, not recall of a phrase",
+	"distinct-items": "items distinct from what was already answered",
+	"transfer-proof": "transfer: apply the idea in a new situation (rung 3+), not recall",
+	"plan-challenge": "a challenge-level problem (rung 4+) or an open answer with explicit reasoning",
+	"mixed-spaced-count": "fresh items distinct from what was already credited",
+	"mixed-spaced-strong": "out-of-context application or production (rung 3+), not true/false",
+	"mixed-spaced-spacing": "a strong open or rung 4+ application item",
+};
+
+/** The generation request that writes items able to close `spec`'s gate. */
+export function gateGenerationOf(spec: QuestionGateSpec): { kinds: BankQuestionKind[]; rungMin: number; rungMax: number; focus: string } {
+	const excluded = new Set(spec.excludeKinds ?? []);
+	const preferred = spec.preferredKinds.filter((kind) => !excluded.has(kind));
+	const kinds: BankQuestionKind[] = preferred.length > 0 ? preferred : (["open", "mcq"] as BankQuestionKind[]).filter((kind) => !excluded.has(kind));
+	// The stricter floor, so every generated item matches the gate whatever its format.
+	const rungMin = spec.minRung ?? QUESTION_RUNG_MIN;
+	const rungMax = Math.max(rungMin, Math.min(QUESTION_RUNG_MAX, spec.maxRung ?? rungMin + 1));
+	const needs = spec.missingCodes.map((code) => GATE_FOCUS[code]).filter((text): text is string => Boolean(text));
+	const goal = spec.nextStage ? `the gate toward ${spec.nextStage}` : "the spaced reaffirmation that keeps a mastered idea stable";
+	const focus = [
+		`Write items that let the learner pass ${goal}.`,
+		needs.length > 0 ? `Needed: ${[...new Set(needs)].join("; ")}.` : "Needed: application of the idea (rung 3+), not true/false.",
+		"Do not reveal in the stem which idea applies.",
+	].join(" ");
+	return { kinds: kinds.length > 0 ? kinds : ["mcq"], rungMin, rungMax, focus };
+}
+
+/**
+ * One-click generation of items that can close an entity's pending gate
+ * (the questions a challenge reported missing): `{ entityKey, title?,
+ * gateSpec?, count? }`. Without a spec, it is derived from the ledger. A
+ * Commit & Check job of 3 items (tagged `gate-target`), grounded in the
+ * entity's plan node, proposition, or a prompt.
+ */
+export async function startGateGenerate(raw: unknown, deps: GenerateRunnerDeps = {}): Promise<QuestionJobView> {
+	const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const entityKey = typeof r.entityKey === "string" ? r.entityKey.trim() : "";
+	if (!parseEntityKey(entityKey)) throw new QuestionBankError("A valid mastery entityKey is required.", 400);
+	const title = typeof r.title === "string" && r.title.trim() ? r.title.trim().slice(0, 120) : entityKey;
+	const count =
+		typeof r.count === "number" && Number.isInteger(r.count) ? Math.max(1, Math.min(GATE_GENERATE_MAX_COUNT, r.count)) : GATE_GENERATE_DEFAULT_COUNT;
+	let spec = parseQuestionGateSpec(r.gateSpec);
+	if (!spec) {
+		const bankDeps = deps.bankDeps ?? DEFAULT_QUESTION_BANK_DEPS;
+		const view = bankDeps.masteryView({ sync: true });
+		spec = deriveGateSpec(view.states.get(entityKey) ?? emptyMasteryState(entityKey), bankDeps.now(), bankDeps.dayKeyOf());
+	}
+	const plan = gateGenerationOf(spec);
+	return startGenerateJob(
+		{
+			source: generationSourceForEntity(entityKey, `${plan.focus} Topic: "${title}".`),
+			count,
+			kinds: plan.kinds,
+			rungMin: plan.rungMin,
+			rungMax: plan.rungMax,
+			links: [entityKey],
+			tags: ["gate-target"],
+		},
+		deps,
+	);
 }
