@@ -5,17 +5,30 @@
  *  - Weekly stage distribution SVG stacked bar/area chart
  *  - Confidence calibration matrix (Guess / Unsure / Certain + 0–100% bins)
  *  - Miss class breakdown (cue, discrimination, execution, careless, structural)
- *  - Spaced retention across elapsed intervals, paired with Study Time hours
+ *  - Spaced retention across elapsed intervals, paired with Study Time hours,
+ *    and the continuous forgetting curve R(t) fitted on the learner's own
+ *    re-tests (FSRS) against the default curve
  */
 import type {
 	ConfidenceBand,
+	FsrsCalibration,
 	MasteryStage,
 	MasteryTimelineView,
 	MissClass,
+	RetentionStabilityBucket,
 	StageSeriesPoint,
 	StudyTimeStatsResponse,
 } from "@/src/core";
-import { CONFIDENCE_BANDS, MISS_CLASSES, formatStudyMinutes } from "@/src/core";
+import {
+	CONFIDENCE_BANDS,
+	FSRS_CALIBRATION_MIN_RETESTS,
+	FSRS_DEFAULT_DECAY,
+	MISS_CLASSES,
+	RETRIEVABILITY_AGING_MIN,
+	RETRIEVABILITY_FRESH_MIN,
+	formatStudyMinutes,
+	retrievabilityAt,
+} from "@/src/core";
 import { MISS_CLASS_LABEL, STAGE_LABEL, formatPercent, formatShortDate } from "./helpers";
 
 const BAND_LABEL: Record<ConfidenceBand, string> = {
@@ -212,7 +225,83 @@ export function MasteryAnalyticsTab({
 						})}
 					</div>
 				)}
+
+				<RetentionCurve calibration={retention.calibration} buckets={retention.byStability} />
 			</section>
+		</div>
+	);
+}
+
+/** The forgetting curve R(t) over t / S: the learner's fitted curve, the
+ *  default FSRS curve, and the re-tests' observed retention. */
+function RetentionCurve({ calibration, buckets }: { calibration: FsrsCalibration; buckets: readonly RetentionStabilityBucket[] }) {
+	const width = 640;
+	const height = 190;
+	const pad = { left: 34, right: 12, top: 10, bottom: 26 };
+	const points = buckets.filter((bucket) => bucket.retests > 0 && bucket.meanRatio !== null && bucket.rate !== null);
+	const maxX = Math.max(5, Math.ceil(Math.max(0, ...points.map((bucket) => bucket.meanRatio!)) + 0.5));
+	const minY = 0.4;
+	const x = (ratio: number) => pad.left + (Math.min(ratio, maxX) / maxX) * (width - pad.left - pad.right);
+	const y = (r: number) => pad.top + ((1 - Math.max(minY, r)) / (1 - minY)) * (height - pad.top - pad.bottom);
+	const path = (decay: number, scale: number) =>
+		Array.from({ length: 61 }, (_, i) => {
+			const ratio = (i / 60) * maxX;
+			return `${i === 0 ? "M" : "L"}${x(ratio).toFixed(1)},${y(retrievabilityAt(ratio, scale, decay)).toFixed(1)}`;
+		}).join(" ");
+	const maxRetests = Math.max(1, ...points.map((bucket) => bucket.retests));
+
+	return (
+		<div data-testid="retention-curve" className="flex flex-col gap-2 border-t border-border/60 pt-3">
+			<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+				<span className="font-medium text-foreground">Forgetting curve R(t)</span>
+				<span className="text-muted-foreground">
+					{calibration.calibrated
+						? `Calibrated on ${calibration.sampleCount} re-tests · decay ${calibration.decay.toFixed(2)} · stability ×${calibration.stabilityScale.toFixed(2)}`
+						: `Collecting re-tests: ${Math.min(calibration.sampleCount, FSRS_CALIBRATION_MIN_RETESTS)}/${FSRS_CALIBRATION_MIN_RETESTS} (default curve)`}
+				</span>
+			</div>
+			<div className="w-full overflow-x-auto">
+				<svg viewBox={`0 0 ${width} ${height}`} className="h-48 w-full min-w-[420px]" role="img" aria-label="Forgetting curve">
+					{[1, RETRIEVABILITY_FRESH_MIN, RETRIEVABILITY_AGING_MIN, 0.5].map((r) => (
+						<g key={r}>
+							<line x1={pad.left} x2={width - pad.right} y1={y(r)} y2={y(r)} stroke="var(--border)" strokeDasharray={r === 1 ? undefined : "2 3"} />
+							<text x={pad.left - 4} y={y(r) + 3} textAnchor="end" className="fill-muted-foreground text-[10px]">
+								{Math.round(r * 100)}%
+							</text>
+						</g>
+					))}
+					{Array.from({ length: maxX + 1 }, (_, i) => (
+						<text key={i} x={x(i)} y={height - 8} textAnchor="middle" className="fill-muted-foreground text-[10px]">
+							{i === 0 ? "0" : `${i}S`}
+						</text>
+					))}
+					<path d={path(FSRS_DEFAULT_DECAY, 1)} fill="none" stroke="var(--muted-foreground)" strokeWidth={1.5} strokeDasharray="5 4">
+						<title>Default FSRS curve</title>
+					</path>
+					{calibration.calibrated && (
+						<path d={path(calibration.decay, calibration.stabilityScale)} fill="none" stroke="var(--primary)" strokeWidth={2}>
+							<title>Your fitted curve</title>
+						</path>
+					)}
+					{points.map((bucket) => (
+						<circle
+							key={bucket.maxRatio ?? "max"}
+							cx={x(bucket.meanRatio!)}
+							cy={y(bucket.rate!)}
+							r={3 + 4 * Math.sqrt(bucket.retests / maxRetests)}
+							fill="var(--primary)"
+							fillOpacity={0.35}
+							stroke="var(--primary)"
+						>
+							<title>{`t ≈ ${bucket.meanRatio!.toFixed(1)}S · ${Math.round(bucket.rate! * 100)}% held (${bucket.held}/${bucket.retests})`}</title>
+						</circle>
+					))}
+				</svg>
+			</div>
+			<p className="text-[11px] text-muted-foreground">
+				Time since the last check, in units of each topic&apos;s stability S (R = 90% at 1S). Dashed: the default curve
+				{calibration.calibrated ? "; solid: yours" : ""}; dots: how often re-tests held. Fresh above 90%, due below 78%.
+			</p>
 		</div>
 	);
 }

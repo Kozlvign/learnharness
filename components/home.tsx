@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon, BookMarkedIcon } from "lucide-react";
@@ -81,8 +81,48 @@ export function Home({
 		setGlobalGlossaryOpen(false);
 		setRequestedSheetId(nodeId);
 	}, []);
+	const [sheetOpen, setSheetOpen] = useState(false);
 	const handleSheetOpenChange = useCallback((open: boolean) => {
+		setSheetOpen(open);
 		if (open) setGlobalGlossaryOpen(false);
+	}, []);
+	// A side panel (study sheet or glossary) owns the window's right edge and
+	// clears the native window buttons in its own header — the graph column
+	// beside it no longer reaches them, so its floating rows drop that gutter.
+	const sidePanelOpen = sheetOpen || globalGlossaryOpen;
+	// The graph column's floating top-right rows must never cover the
+	// header's left cluster (sidebar toggle, folder filter, study timer,
+	// Glossary). Where that cluster ends — from the column's left edge, plus
+	// the header's gap — is published as --lh-home-left-chrome on the
+	// column; the rows' max-width (globals.css .lh-wco-floating and their
+	// Tailwind fallback) reserves it. Imperative: the timer's label changes
+	// every minute, and re-rendering the whole home for it is wasted work.
+	const headerRef = useRef<HTMLElement>(null);
+	const graphColumnRef = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const header = headerRef.current;
+		const column = graphColumnRef.current;
+		if (!header || !column) return;
+		let active = true;
+		const measure = () => {
+			const last = header.lastElementChild;
+			if (!active || !last) return;
+			const gap = Number.parseFloat(getComputedStyle(header).columnGap) || 0;
+			const end = last.getBoundingClientRect().right - column.getBoundingClientRect().left + gap;
+			column.style.setProperty("--lh-home-left-chrome", `${Math.max(0, Math.ceil(end))}px`);
+		};
+		measure();
+		const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+		observer?.observe(header);
+		observer?.observe(column);
+		// Every flex item, including the sidebar toggle inside its `contents`
+		// wrapper: a size change there moves the cluster's end.
+		for (const item of header.querySelectorAll(":scope > *, :scope > .contents > *")) observer?.observe(item);
+		void document.fonts?.ready.then(measure);
+		return () => {
+			active = false;
+			observer?.disconnect();
+		};
 	}, []);
 	const clearRequestedSheet = useCallback(() => setRequestedSheetId(null), []);
 	const [topic, setTopic] = useState("");
@@ -245,7 +285,12 @@ export function Home({
 			    the study sheet panel's column, which GraphView portals into;
 			    opening the panel narrows the graph instead of covering it. */}
 			<div data-study-sheet-area="" className="absolute inset-0 flex">
-			<div className="relative h-full min-w-0 flex-1">
+			<div
+				ref={graphColumnRef}
+				data-testid="home-graph-column"
+				style={sidePanelOpen ? ({ "--lh-wco-right": "0px" } as CSSProperties) : undefined}
+				className="relative h-full min-w-0 flex-1"
+			>
 			<main className="absolute inset-0">
 				{rendering ? (
 					<GraphView
@@ -423,7 +468,7 @@ export function Home({
 			{/* Floating host chrome stays outside page-content coverage, after
 			    the region at the same owned-surface rank. The drag mask remains
 			    first so later controls retain their Electron no-drag carve-outs. */}
-			<header style={chromeStyle} className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 px-3 py-2">
+			<header ref={headerRef} style={chromeStyle} className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 px-3 py-2">
 				{/* `contents`: the toggle's own collapse margin (w-0 -mr-3 while
 				    the sidebar is open) must act in THIS row, so the next control
 				    sits the header's top gap from the left edge. */}

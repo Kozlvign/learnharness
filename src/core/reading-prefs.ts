@@ -12,6 +12,17 @@
 export const TEACHING_PACES = ["concise", "question-first"] as const;
 export type TeachingPace = (typeof TEACHING_PACES)[number];
 
+/** Delivery / energy modes (fork feature, docs/multimodal-explainers.md). */
+export const DELIVERY_MODES = [
+	"auto",
+	"concise-text",
+	"visual",
+	"hands-on",
+	"chalkboard",
+	"micro-chat",
+] as const;
+export type DeliveryMode = (typeof DELIVERY_MODES)[number];
+
 /** The read-aloud voice (Web Speech API). An empty voiceURI picks a voice
  *  automatically for the tutor's language. */
 export interface ReadAloudPrefs {
@@ -25,6 +36,10 @@ export interface ReadingPrefs {
 	defaultPace: TeachingPace;
 	/** Per-session overrides, by chat id. */
 	sessionPaces: Record<string, TeachingPace>;
+	/** Default explanation delivery / energy mode across sessions. */
+	defaultDeliveryMode: DeliveryMode;
+	/** Per-session delivery mode overrides, by chat id. */
+	sessionDeliveryModes: Record<string, DeliveryMode>;
 	/** Display math (`$$`) starts at the text's left edge instead of centered. */
 	leftAlignMath: boolean;
 	/** Sessions open in block focus mode. */
@@ -60,6 +75,8 @@ export const DEFAULT_READ_ALOUD: Readonly<ReadAloudPrefs> = Object.freeze({ voic
 export const DEFAULT_READING_PREFS: Readonly<ReadingPrefs> = Object.freeze({
 	defaultPace: "concise",
 	sessionPaces: Object.freeze({}) as Record<string, TeachingPace>,
+	defaultDeliveryMode: "auto",
+	sessionDeliveryModes: Object.freeze({}) as Record<string, DeliveryMode>,
 	leftAlignMath: true,
 	focusMode: false,
 	tts: DEFAULT_READ_ALOUD,
@@ -77,6 +94,10 @@ const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function isTeachingPace(value: unknown): value is TeachingPace {
 	return typeof value === "string" && (TEACHING_PACES as readonly string[]).includes(value);
+}
+
+export function isDeliveryMode(value: unknown): value is DeliveryMode {
+	return typeof value === "string" && (DELIVERY_MODES as readonly string[]).includes(value);
 }
 
 export function isReadingChatId(value: unknown): value is string {
@@ -117,12 +138,20 @@ function sanitizeSessionPaces(raw: unknown): Record<string, TeachingPace> {
 	return Object.fromEntries(entries.slice(-READING_MAX_SESSION_PACES));
 }
 
+function sanitizeSessionDeliveryModes(raw: unknown): Record<string, DeliveryMode> {
+	if (!isObject(raw)) return {};
+	const entries = Object.entries(raw).filter(([id, mode]) => isReadingChatId(id) && isDeliveryMode(mode)) as [string, DeliveryMode][];
+	return Object.fromEntries(entries.slice(-READING_MAX_SESSION_PACES));
+}
+
 /** A stored or received record: unknown or invalid fields fall back to the defaults. */
 export function sanitizeReadingPrefs(raw: unknown): ReadingPrefs {
 	const r = isObject(raw) ? raw : {};
 	return {
 		defaultPace: isTeachingPace(r.defaultPace) ? r.defaultPace : DEFAULT_READING_PREFS.defaultPace,
 		sessionPaces: sanitizeSessionPaces(r.sessionPaces),
+		defaultDeliveryMode: isDeliveryMode(r.defaultDeliveryMode) ? r.defaultDeliveryMode : DEFAULT_READING_PREFS.defaultDeliveryMode,
+		sessionDeliveryModes: sanitizeSessionDeliveryModes(r.sessionDeliveryModes),
 		leftAlignMath: typeof r.leftAlignMath === "boolean" ? r.leftAlignMath : DEFAULT_READING_PREFS.leftAlignMath,
 		focusMode: typeof r.focusMode === "boolean" ? r.focusMode : DEFAULT_READING_PREFS.focusMode,
 		tts: sanitizeTts(r.tts, DEFAULT_READ_ALOUD),
@@ -136,22 +165,33 @@ export function sanitizeReadingPrefs(raw: unknown): ReadingPrefs {
  *  removes its override, so it follows the default again. */
 export interface ReadingPrefsPatch {
 	defaultPace?: TeachingPace;
+	defaultDeliveryMode?: DeliveryMode;
 	leftAlignMath?: boolean;
 	focusMode?: boolean;
 	tts?: Partial<ReadAloudPrefs>;
 	stuckNudge?: Partial<StuckNudgePrefs>;
 	preSubmitChecklist?: boolean;
 	calcBlocksGuide?: boolean;
-	session?: { chatId: string; pace: TeachingPace | null };
+	session?: { chatId: string; pace?: TeachingPace | null; deliveryMode?: DeliveryMode | null };
 }
 
 /** Applies a patch, or answers null when any field it carries is invalid. */
 export function applyReadingPrefsPatch(prefs: ReadingPrefs, raw: unknown): ReadingPrefs | null {
 	if (!isObject(raw)) return null;
-	const next: ReadingPrefs = { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts }, stuckNudge: { ...prefs.stuckNudge } };
+	const next: ReadingPrefs = {
+		...prefs,
+		sessionPaces: { ...prefs.sessionPaces },
+		sessionDeliveryModes: { ...prefs.sessionDeliveryModes },
+		tts: { ...prefs.tts },
+		stuckNudge: { ...prefs.stuckNudge },
+	};
 	if (raw.defaultPace !== undefined) {
 		if (!isTeachingPace(raw.defaultPace)) return null;
 		next.defaultPace = raw.defaultPace;
+	}
+	if (raw.defaultDeliveryMode !== undefined) {
+		if (!isDeliveryMode(raw.defaultDeliveryMode)) return null;
+		next.defaultDeliveryMode = raw.defaultDeliveryMode;
 	}
 	if (raw.leftAlignMath !== undefined) {
 		if (typeof raw.leftAlignMath !== "boolean") return null;
@@ -183,11 +223,20 @@ export function applyReadingPrefsPatch(prefs: ReadingPrefs, raw: unknown): Readi
 	if (raw.session !== undefined) {
 		const session = raw.session;
 		if (!isObject(session) || !isReadingChatId(session.chatId)) return null;
-		if (session.pace !== null && !isTeachingPace(session.pace)) return null;
-		// Re-inserting moves the session to the newest end, so the cap drops the oldest.
-		delete next.sessionPaces[session.chatId];
-		if (session.pace !== null) next.sessionPaces[session.chatId] = session.pace;
-		next.sessionPaces = sanitizeSessionPaces(next.sessionPaces);
+		if (session.pace === undefined && session.deliveryMode === undefined) return null;
+		if (session.pace !== undefined) {
+			if (session.pace !== null && !isTeachingPace(session.pace)) return null;
+			// Re-inserting moves the session to the newest end, so the cap drops the oldest.
+			delete next.sessionPaces[session.chatId];
+			if (session.pace !== null) next.sessionPaces[session.chatId] = session.pace;
+			next.sessionPaces = sanitizeSessionPaces(next.sessionPaces);
+		}
+		if (session.deliveryMode !== undefined) {
+			if (session.deliveryMode !== null && !isDeliveryMode(session.deliveryMode)) return null;
+			delete next.sessionDeliveryModes[session.chatId];
+			if (session.deliveryMode !== null) next.sessionDeliveryModes[session.chatId] = session.deliveryMode;
+			next.sessionDeliveryModes = sanitizeSessionDeliveryModes(next.sessionDeliveryModes);
+		}
 	}
 	return next;
 }
@@ -197,22 +246,50 @@ export function effectiveTeachingPace(prefs: Pick<ReadingPrefs, "defaultPace" | 
 	return (chatId ? prefs.sessionPaces[chatId] : undefined) ?? prefs.defaultPace;
 }
 
+/** The explanation delivery/energy mode for a session: its own, or the default. */
+export function effectiveDeliveryMode(
+	prefs: Pick<ReadingPrefs, "defaultDeliveryMode" | "sessionDeliveryModes">,
+	chatId?: string | null,
+): DeliveryMode {
+	return (chatId ? prefs.sessionDeliveryModes[chatId] : undefined) ?? prefs.defaultDeliveryMode;
+}
+
+function deliveryModeDirective(mode: DeliveryMode): string | null {
+	switch (mode) {
+		case "auto":
+			return "Delivery mode: auto — match each concept to its native representation (`explainer` for visual/structural/causal/dynamic steps, short P1–P4 prose when a single sentence lands best).";
+		case "concise-text":
+			return "Delivery mode: direct reading — prefer tight P1–P4 prose + `worked_example`, using `explainer` only when structure or a repair genuinely calls for it.";
+		case "visual":
+			return "Delivery mode: visual / slides — open every new step with an `explainer` card (`storyboard`, `anatomy`, `contrast`, `stepper`, or `analogy`) and keep prose outside the card to 1 framing line (M1).";
+		case "hands-on":
+			return "Delivery mode: hands-on (play first) — open new steps with an interactive `explainer` (`sandbox` with a 10s mission, `puzzle`, or `anatomy` with a part microCheck) or a `demo` before naming the formal rule.";
+		case "chalkboard":
+			return "Delivery mode: Chalkboard Audio — deliver each new step as `explainer(kind:'storyboard')` with a natural, conversational `spoken` script on EVERY frame (20–45s total, written for the ear, zero raw markdown/LaTeX symbols in `spoken`) and minimal prose outside the card.";
+		case "micro-chat":
+			return "Delivery mode: micro-chat (low reading energy) — deliver tiny 2–3 line conversational turns, one micro-idea at a time, no long blocks; use compact `explainer` cards only when strictly helpful.";
+	}
+}
+
 /** The `<teaching_pace>` note at the end of the teacher's prompt (the
- *  delivery rules P1–P4 live in src/agent/prompts/teacher/19-delivery.md). */
-export function teachingPaceNote(pace: TeachingPace): string {
+ *  delivery rules P1–P4 and M1–M3 live in src/agent/prompts/teacher/19-delivery.md). */
+export function teachingPaceNote(pace: TeachingPace, deliveryMode: DeliveryMode = "auto"): string {
+	const modeLine = deliveryModeDirective(deliveryMode);
 	if (pace === "question-first") {
 		return [
 			"<teaching_pace>",
 			"Pace: question first (the learner's choice for this session). The learner learns best by attempting before reading:",
 			"- Open every new step with its question, before any explanation: a `predict` question (it arrives open), framed by one sentence at most. Do not skip the prediction on a new step.",
-			"- Explain only after the attempt, aimed at what the attempt showed, in the delivery format (P1–P4); then the check, as usual.",
+			"- Explain only after the attempt, aimed at what the attempt showed, in the delivery format (P1–P4, M1–M3); then the check, as usual.",
 			"- When the learner explicitly asks for the explanation or an example first, give it first.",
+			...(modeLine ? [`- ${modeLine}`] : []),
 			"</teaching_pace>",
 		].join("\n");
 	}
 	return [
 		"<teaching_pace>",
-		"Pace: concise (the learner's choice). Deliver each step in the delivery format (P1–P4): the core in a `> [!IMPORTANT]` callout, a multi-step example or derivation as `worked_example`, short prose, side reasoning in `> [!DETAILS]`, then the check.",
+		"Pace: concise (the learner's choice). Deliver each step in the delivery format (P1–P4, M1–M3): the core in a `> [!IMPORTANT]` callout (or inside an `explainer` card's `core`), a multi-step example or derivation as `worked_example`, short prose, side reasoning in `> [!DETAILS]`, then the check.",
+		...(modeLine ? [`- ${modeLine}`] : []),
 		"</teaching_pace>",
 	].join("\n");
 }

@@ -12,7 +12,7 @@
  * Deleting a session never deletes its terms: they stay as global versions
  * (`chatDeleted`), editable, inherited by the other sessions.
  */
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../../config.ts";
 import {
@@ -51,6 +51,19 @@ function settingsFile(): string {
 	return path.join(glossaryDir(), "settings.json");
 }
 
+type CachedJson<T> = { file: string; mtimeNs: bigint; size: bigint; value: T };
+let settingsCache: CachedJson<GlossarySettings> | undefined;
+let storeCache: CachedJson<GlossaryStoreData> | undefined;
+
+function statFile(file: string): { mtimeNs: bigint; size: bigint } | null {
+	try {
+		const st = statSync(file, { bigint: true });
+		return { mtimeNs: st.mtimeNs, size: st.size };
+	} catch {
+		return null;
+	}
+}
+
 function readJson(file: string): unknown {
 	try {
 		return JSON.parse(readFileSync(file, "utf8")) as unknown;
@@ -72,12 +85,26 @@ export function announceGlossary(chatId?: string): void {
 // ─── settings ───────────────────────────────────────────────────────────────
 
 export function readGlossarySettings(): GlossarySettings {
-	return parseGlossarySettings(readJson(settingsFile()));
+	const file = settingsFile();
+	const st = statFile(file);
+	if (!st) {
+		settingsCache = undefined;
+		return parseGlossarySettings(undefined);
+	}
+	if (settingsCache && settingsCache.file === file && settingsCache.mtimeNs === st.mtimeNs && settingsCache.size === st.size) {
+		return settingsCache.value;
+	}
+	const value = parseGlossarySettings(readJson(file));
+	settingsCache = { file, mtimeNs: st.mtimeNs, size: st.size, value };
+	return value;
 }
 
 export function saveGlossarySettings(next: unknown): GlossarySettings {
 	const settings = parseGlossarySettings(next);
-	writeJson(settingsFile(), settings);
+	const file = settingsFile();
+	writeJson(file, settings);
+	const st = statFile(file);
+	settingsCache = st ? { file, mtimeNs: st.mtimeNs, size: st.size, value: settings } : undefined;
 	announceGlossary();
 	return settings;
 }
@@ -85,7 +112,18 @@ export function saveGlossarySettings(next: unknown): GlossarySettings {
 // ─── the store ──────────────────────────────────────────────────────────────
 
 export function readGlossaryStore(): GlossaryStoreData {
-	return parseGlossaryStore(readJson(storeFile()));
+	const file = storeFile();
+	const st = statFile(file);
+	if (!st) {
+		storeCache = undefined;
+		return parseGlossaryStore(undefined);
+	}
+	if (storeCache && storeCache.file === file && storeCache.mtimeNs === st.mtimeNs && storeCache.size === st.size) {
+		return storeCache.value;
+	}
+	const value = parseGlossaryStore(readJson(file));
+	storeCache = { file, mtimeNs: st.mtimeNs, size: st.size, value };
+	return value;
 }
 
 /**
@@ -94,12 +132,15 @@ export function readGlossaryStore(): GlossaryStoreData {
  * An unchanged store is not rewritten (nor announced).
  */
 export function updateGlossaryStore<T>(mutate: (store: GlossaryStoreData) => T, announce?: { chatId?: string } | false): T {
-	const store = readGlossaryStore();
+	const store = structuredClone(readGlossaryStore());
 	const before = JSON.stringify(store);
 	const result = mutate(store);
 	store.version = GLOSSARY_STORE_VERSION;
 	if (JSON.stringify(store) !== before) {
-		writeJson(storeFile(), store);
+		const file = storeFile();
+		writeJson(file, store);
+		const st = statFile(file);
+		storeCache = st ? { file, mtimeNs: st.mtimeNs, size: st.size, value: structuredClone(store) } : undefined;
 		if (announce !== false) announceGlossary(announce?.chatId);
 	}
 	return result;
@@ -107,7 +148,11 @@ export function updateGlossaryStore<T>(mutate: (store: GlossaryStoreData) => T, 
 
 /** Remove the store (tests). */
 export function resetGlossaryStoreForTests(): void {
-	writeJson(storeFile(), emptyGlossaryStore());
+	const file = storeFile();
+	const empty = emptyGlossaryStore();
+	writeJson(file, empty);
+	const st = statFile(file);
+	storeCache = st ? { file, mtimeNs: st.mtimeNs, size: st.size, value: empty } : undefined;
 }
 
 // ─── entries ────────────────────────────────────────────────────────────────

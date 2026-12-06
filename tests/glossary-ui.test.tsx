@@ -22,6 +22,9 @@ import {
 	type GlossarySurfaceValue,
 } from "../components/glossary/glossary-context.tsx";
 import { SessionGlossaryTab } from "../components/glossary/session-glossary-tab.tsx";
+import { GlobalGlossaryPanel } from "../components/glossary/global-glossary-panel.tsx";
+import { ServerEventsProvider } from "../components/server-events.tsx";
+import { readFileSync } from "node:fs";
 import { createGlossarySelectionAction } from "../components/glossary/selection-action.ts";
 import { CLOSED_SIDE_PANEL, sidePanelReducer } from "../components/side-panel-state.ts";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
@@ -307,5 +310,35 @@ describe("glossary interactive popover and spoiler guard", () => {
 			sourceMessageId: "m_1",
 		});
 		assert.equal(extracted, 0);
+	});
+});
+
+describe("Home Global Glossary panel header", () => {
+	it("shares the home's top band: drags the window and clears the native window buttons", () => {
+		const html = renderToStaticMarkup(
+			<ServerEventsProvider>
+				<GlobalGlossaryPanel onClose={() => {}} />
+			</ServerEventsProvider>,
+		);
+		const { document } = parseHTML(`<html><body>${html}</body></html>`);
+		const header = document.querySelector('[data-testid="global-glossary-header"]')!;
+		for (const token of ["lh-drag", "lh-wco-gutter", "select-none", "h-13"]) {
+			assert.ok(header.classList.contains(token), `the header has ${token}`);
+		}
+		for (const testid of ["global-glossary-add", "global-glossary-close"]) {
+			const button = document.querySelector(`[data-testid="${testid}"]`)!;
+			assert.ok(button.parentElement?.classList.contains("lh-no-drag"), `${testid} is clickable over the drag band`);
+		}
+		// Electron's drag mask resolves by DOM order: the resize handle comes
+		// after the header so the band never re-covers it.
+		const handle = document.querySelector('[data-testid="global-glossary-resize"]')!;
+		assert.ok(handle.classList.contains("lh-no-drag"));
+		const children = [...header.parentElement!.children];
+		assert.ok(children.indexOf(handle) > children.indexOf(header));
+	});
+
+	it("the subject filter has room for its default text", () => {
+		const source = readFileSync(new URL("../components/glossary/global-glossary-panel.tsx", import.meta.url), "utf8");
+		assert.match(source, /data-testid="global-glossary-domain"\s+className="h-7 max-w-44 /);
 	});
 });

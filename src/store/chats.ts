@@ -132,7 +132,12 @@ function writeChat(record: ChatRecord): void {
 }
 
 function getChat(id: string): ChatRecord | null {
-	const file = chatFile(id);
+	let file: string;
+	try {
+		file = chatFile(id);
+	} catch {
+		return null;
+	}
 	const signature = fileSignature(file);
 	if (signature === null) {
 		forgetChat(file);
@@ -160,6 +165,7 @@ function readChatFile(file: string, id: string): { record: ChatRecord; signature
 		bytes = text.length;
 		parsed = JSON.parse(text);
 	} catch {
+		forgetChat(file);
 		return null;
 	}
 	// Honest refusal (owner ruling 2026-10-10): a record stamped NEWER than
@@ -167,12 +173,14 @@ function readChatFile(file: string, id: string): { record: ChatRecord; signature
 	// the next read-modify-write must not rewrite what it doesn't understand.
 	const v = (parsed as { version?: unknown }).version;
 	if (typeof v === "number" && v > CURRENT_CHAT_VERSION) {
+		forgetChat(file);
 		console.error(`[chat ${id}] record stamped with schema version ${v} > ${CURRENT_CHAT_VERSION} — this app build is older; refusing to read it`);
 		return null;
 	}
+	const record = parsed as ChatRecord;
 	// Fork: the Claude connection's models move to its own id (docs/claude.md).
-	if (migrateClaudeChat(parsed as ChatRecord)) writeChat(parsed as ChatRecord);
-	return { record: parsed as ChatRecord, signature: fileSignature(file), bytes };
+	if (migrateClaudeChat(record)) writeChat(record);
+	return { record, signature: fileSignature(file), bytes };
 }
 
 function listChats(): ChatSummary[] {
@@ -340,10 +348,11 @@ function renameChat(id: string, title: string, titleSource: TitleSource = "user"
  *  choreography (core/graph-deletion.ts), not the store's. */
 function deleteChat(id: string): boolean {
 	try {
-		forgetChat(chatFile(id));
-		fs.unlinkSync(chatFile(id));
-		removeLeftoverTemps(chatFile(id));
-		forgetChat(chatFile(id));
+		const file = chatFile(id);
+		forgetChat(file);
+		fs.unlinkSync(file);
+		removeLeftoverTemps(file);
+		forgetChat(file);
 		emit("chats-changed", {}); // only a real removal — the present-entry law
 		return true;
 	} catch {

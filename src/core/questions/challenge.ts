@@ -10,32 +10,35 @@
  *    topics that regressed, flashcard leeches, topics missed in a linked
  *    concept, fragile ones (attempted or familiar), proficient ones ready to
  *    become mastered (spaced since they became proficient), then mastered
- *    or proficient ones whose freshness is aging or due.
- *  - The question is the one that can move the topic's next gate
- *    (`scoreQuestionForEntity`): rung 3+ for a transfer proof, rung 4+ or
- *    open for a plan challenge or a strong spaced success, rung 2–3 with
- *    hints to rebuild a slipped or shaky topic, application for a leech,
- *    contrast after a confident or discrimination miss. A question never
- *    answered wins a tie; a repeat must be older than a day, and not
- *    answered right within 14 days (the ledger would not credit it).
- *  - Topics left without a usable question, or with only questions that
- *    cannot meet their gate (`no-qualifying-rung`, with the rung and kind
- *    to write), are reported, so questions can be written or generated.
+ *    or proficient ones whose freshness is aging or due (lowest
+ *    retrievability R(t) first).
+ *  - The question is chosen for the topic's pending gate (gate-aware):
+ *    `deriveGateSpec` reads the engine's next gate and says which format and
+ *    rung a correct answer must have to move it; every eligible question
+ *    (never answered, or answered long enough ago: not within a day, and not
+ *    credited within 14 days) is scored on matching the gate, being new and
+ *    distinct, its rung, its format and the topic being its primary one. The
+ *    best one is used even when nothing matches the gate, and the topic is
+ *    then reported with what its gate needs, so matching questions can be
+ *    written or generated (1 click). Topics without a question are reported
+ *    the same way.
  *  - A root-cause battery tests the prerequisites the radar suspects behind
- *    repeated misses on a topic, nearest first, two questions each.
+ *    repeated misses on a topic, nearest first, two questions each,
+ *    preferring diagnostic non-true/false questions of rung 2–3.
  *
  * Consecutive questions alternate topics where they can.
  */
 
 import { ancestorsOf, findRootCauseSuspects, type MasteryDag } from "../mastery/dag.ts";
-import { computeNextGate, REPEAT_QUESTION_WINDOW_DAYS } from "../mastery/engine.ts";
-import { computeFreshness, DAY_MS, isMasterySpaced } from "../mastery/freshness.ts";
-import { stageRank, type MasteryEntityState, type MasteryNextGate } from "../mastery/contract.ts";
+import { computeNextGate, emptyMasteryState, REPEAT_QUESTION_WINDOW_DAYS } from "../mastery/engine.ts";
+import { computeFreshness, DAY_MS, isMasterySpaced, MASTERY_SPACING_MIN_HOURS, type FreshnessCalibration } from "../mastery/freshness.ts";
+import { stageRank, type MasteryEntityState, type MasteryGateRequirement } from "../mastery/contract.ts";
 import {
 	questionEntityKeys,
 	type BankQuestionKind,
 	type ChallengeCategory,
 	type QuestionGap,
+	type QuestionGateSpec,
 	type QuestionRecord,
 	type QuestionRunMode,
 } from "./contract.ts";
@@ -150,6 +153,10 @@ export interface ChallengePick {
 	questionId: string;
 	entityKey: string;
 	category: ChallengeCategory;
+	/** A correct, independent, confident answer can move the entity's pending gate. */
+	gateMatched: boolean;
+	/** What the gate still lacks. */
+	missingCodes: MasteryGateRequirement["code"][];
 }
 
 export interface ChallengeResult {
@@ -164,6 +171,8 @@ export interface ChallengeInput {
 	nowMs: number;
 	dayKeyOf: (ms: number) => string;
 	size?: number;
+	/** The learner's calibrated FSRS curve (fsrs.ts), for the aging order. */
+	calibration?: FreshnessCalibration | null;
 }
 
 interface Candidate {
@@ -173,11 +182,16 @@ interface Candidate {
 	order: number;
 }
 
-function challengeCandidates(states: ReadonlyMap<string, MasteryEntityState>, nowMs: number, dayKeyOf: (ms: number) => string): Candidate[] {
+function challengeCandidates(
+	states: ReadonlyMap<string, MasteryEntityState>,
+	nowMs: number,
+	dayKeyOf: (ms: number) => string,
+	calibration?: FreshnessCalibration | null,
+): Candidate[] {
 	const nowIso = new Date(nowMs).toISOString();
 	const out: Candidate[] = [];
 	for (const state of states.values()) {
-		const freshness = computeFreshness(state, nowMs);
+		const freshness = computeFreshness(state, nowMs, calibration);
 		if (state.regressedAt && stageRank(state.stage) < stageRank(state.peakStage)) {
 			out.push({ key: state.key, category: "regressed", order: -Date.parse(state.regressedAt) });
 		} else if (state.leechAt) {
@@ -189,194 +203,213 @@ function challengeCandidates(states: ReadonlyMap<string, MasteryEntityState>, no
 		} else if (state.stage === "proficient" && state.openGaps.length === 0 && state.proficientAt && isMasterySpaced(state.proficientAt, nowIso, dayKeyOf)) {
 			out.push({ key: state.key, category: "ready", order: Date.parse(state.proficientAt) });
 		} else if (stageRank(state.stage) >= stageRank("proficient") && freshness && freshness.state !== "fresh") {
-			out.push({ key: state.key, category: "aging", order: -(freshness.elapsedDays / Math.max(freshness.halfLifeDays, 0.001)) });
+			// Lowest retrievability first: the closest to being forgotten.
+			out.push({ key: state.key, category: "aging", order: freshness.retrievability });
 		}
 	}
 	const rank: Record<ChallengeCategory, number> = { regressed: 0, leech: 1, "linked-miss": 2, fragile: 3, ready: 4, aging: 5, prerequisite: 6 };
 	return out.sort((a, b) => rank[a.category] - rank[b.category] || a.order - b.order || a.key.localeCompare(b.key));
 }
 
-// ─── gate-aware question choice ─────────────────────────────────────────────
+// ─── gate-aware selection ───────────────────────────────────────────────────
 
-/**
- * What an answer must be to move a topic's next gate, as a bank question
- * can show it (the ledger's own rules, engine.ts):
- *  - `transfer`: a transfer proof, for familiar → proficient (non-T/F, rung 3+);
- *  - `plan-challenge`: a plan node's challenge (non-T/F, rung 4+, or open at rung 3+);
- *  - `strong`: a strong spaced success, for proficient → mastered (non-T/F, rung 3+);
- *  - `day-strong`: the spacing's strong success (non-T/F, open or rung 4+).
- * A question without a rung shows no rung.
- */
-export type GateQuestionNeed = "transfer" | "plan-challenge" | "strong" | "day-strong";
+/** Formats that carry the most epistemic weight, best first. */
+const STRONG_KINDS: BankQuestionKind[] = ["open", "mcq"];
 
-/** The needs of the gate's open requirements. */
-export function gateQuestionNeeds(gate: Pick<MasteryNextGate, "requirements"> | null | undefined): GateQuestionNeed[] {
-	const needs: GateQuestionNeed[] = [];
-	for (const requirement of gate?.requirements ?? []) {
-		if (requirement.done) continue;
-		if (requirement.code === "transfer-proof") needs.push("transfer");
-		else if (requirement.code === "plan-challenge") needs.push("plan-challenge");
-		else if (requirement.code === "mixed-spaced-strong") needs.push("strong");
-		else if (requirement.code === "mixed-spaced-spacing") needs.push("day-strong");
-	}
-	return needs;
+/** What one pending requirement asks of a question. */
+interface RequirementNeed {
+	minRung?: number;
+	/** Open questions count from this rung (defaults to `minRung`). */
+	openMinRung?: number;
+	excludeTf?: boolean;
+	strongKinds?: boolean;
+	excludeCredited?: "proficient" | "mastered";
 }
 
-/** Whether an answer to the question could meet the need. */
-export function questionMeetsNeed(question: Pick<QuestionRecord, "kind" | "rung">, need: GateQuestionNeed): boolean {
-	if (question.kind === "tf") return false;
-	const rung = question.rung ?? 0;
-	if (need === "transfer" || need === "strong") return rung >= 3;
-	if (need === "plan-challenge") return rung >= 4 || (question.kind === "open" && rung >= 3);
-	return question.kind === "open" || rung >= 4;
-}
+const HOUR_MS = 3_600_000;
 
-/** The questions to write for a gate: the lowest rung and the kind. */
-export interface QuestionNeedSpec {
-	minRung: number;
-	preferredKind: BankQuestionKind;
-}
-
-/** The lowest rung and the kind of question that meet these needs (null
- *  when any question does). An open rung-4 question meets them all. */
-export function questionNeedSpec(needs: readonly GateQuestionNeed[]): QuestionNeedSpec | null {
-	if (needs.length === 0) return null;
-	if (needs.includes("plan-challenge") || needs.includes("day-strong")) return { minRung: 4, preferredKind: "open" };
-	return { minRung: 3, preferredKind: "mcq" };
-}
-
-/** The topic a question is chosen for. */
-export interface ChallengeTarget {
-	/** Absent for a topic with no evidence (a suspected prerequisite). */
-	state?: MasteryEntityState;
-	gate: MasteryNextGate | null;
-	category: ChallengeCategory;
-}
-
-/** A slipped back or shaky topic is rebuilt step by step, not pushed to its gate. */
-function rebuilds(target: ChallengeTarget): boolean {
-	return target.category === "regressed" || !target.state || target.state.stage === "not_started" || target.state.stage === "attempted";
-}
-
-function hasDistractorExplanations(question: Pick<QuestionRecord, "kind" | "options">): boolean {
-	return question.kind === "mcq" && (question.options ?? []).some((option) => !option.correct && Boolean(option.explanation?.trim()));
-}
-
-/**
- * How much answering the question can do for the topic now (higher is
- * better; docs/questions-and-mastery.md, "Runs"):
- *  - toward the next gate: +40 when it meets every open need, +20 when it
- *    meets some, −50 for true/false or rung 1–2 while a need is open;
- *  - rebuilding (slipped back, attempted, never shown): +20 for rung 2–3
- *    with hints, +10 for rung 2–3 without;
- *  - after a confident or discrimination miss: +15 for multiple choice with
- *    explained distractors or a rung-3+ question;
- *  - a flashcard leech: +20 for a rung-3+ application;
- *  - never answered: +10.
- */
-export function scoreQuestionForEntity(
-	question: Pick<QuestionRecord, "kind" | "rung" | "hints" | "options">,
-	target: ChallengeTarget,
-	stats?: Pick<QuestionStats, "attempts">,
-): number {
-	let score = 0;
-	const rung = question.rung;
-	const applied = question.kind !== "tf" && (rung ?? 0) >= 3;
-	if (rebuilds(target)) {
-		if (rung !== undefined && rung >= 2 && rung <= 3) score += question.hints.length > 0 ? 20 : 10;
-	} else {
-		const needs = gateQuestionNeeds(target.gate);
-		if (needs.length > 0) {
-			const met = needs.filter((need) => questionMeetsNeed(question, need)).length;
-			score += met === needs.length ? 40 : met > 0 ? 20 : 0;
-			if (question.kind === "tf" || (rung !== undefined && rung <= 2)) score -= 50;
+function needOf(code: MasteryGateRequirement["code"], state: MasteryEntityState, nowMs: number): RequirementNeed | null {
+	switch (code) {
+		case "valid-evidence":
+			// A true/false answer carries little weight on its own.
+			return { strongKinds: true };
+		case "evidence-points":
+		case "distinct-items":
+			return { strongKinds: true, excludeCredited: "proficient" };
+		case "transfer-proof":
+			return { minRung: 3, excludeTf: true, strongKinds: true };
+		case "plan-challenge":
+			// Bank questions carry no challenge intent: rung 4+, or reasoned/open rung 3+.
+			return { minRung: 4, openMinRung: 3, excludeTf: true, strongKinds: true };
+		case "mixed-spaced-count":
+			return { excludeCredited: "mastered" };
+		case "mixed-spaced-strong":
+			return { minRung: 3, excludeTf: true, strongKinds: true };
+		case "mixed-spaced-spacing": {
+			// A day-strong success (24h+ after proficient: open, or rung 4+)
+			// closes it at once; before that, any success on a second day does.
+			const since = state.proficientAt ? nowMs - Date.parse(state.proficientAt) : Number.NaN;
+			if (!(since >= MASTERY_SPACING_MIN_HOURS * HOUR_MS) || state.masteredSpacedDays.length >= 2) return null;
+			return { minRung: 4, openMinRung: 1, excludeTf: true, strongKinds: true };
 		}
+		default:
+			// clean-recent, close-gaps, wait-spacing: no format can move them.
+			return null;
 	}
-	const state = target.state;
-	if (state && (state.overconfidentMissAt || (state.missClasses.discrimination ?? 0) > 0) && (hasDistractorExplanations(question) || applied)) score += 15;
-	if (state?.leechAt && applied) score += 20;
-	if ((stats?.attempts ?? 0) === 0) score += 10;
-	return score;
+}
+
+function creditedQuestionIds(itemKeys: readonly string[]): string[] {
+	return itemKeys.filter((key) => key.startsWith("q:")).map((key) => key.slice(2));
+}
+
+/**
+ * What a question must be for a correct, independent, confident answer to
+ * move the entity through its pending gate (the engine's `computeNextGate`):
+ *  - toward familiar: open or multiple-choice, rung 1–3, over true/false;
+ *  - toward proficient: transfer (non-TF, rung 3+), a plan challenge (non-TF
+ *    rung 4+, or open rung 3+), or distinct items not yet credited;
+ *  - toward mastered: strong out-of-context items (non-TF, rung 3+), a
+ *    day-strong one (open or rung 4+) once a day has passed, items not yet
+ *    credited for mastered;
+ *  - mastered, or proficient waiting for spacing: a reaffirmation (non-TF,
+ *    rung 3+), the only success that grows its stability.
+ */
+export function deriveGateSpec(state: MasteryEntityState, nowMs: number, dayKeyOf: (ms: number) => string): QuestionGateSpec {
+	const gate = computeNextGate(state, nowMs, dayKeyOf);
+	const missingCodes = gate.requirements.filter((requirement) => !requirement.done).map((requirement) => requirement.code);
+	const reaffirm = gate.nextStage === null || missingCodes.includes("wait-spacing");
+	const needs = reaffirm
+		? [{ minRung: 3, excludeTf: true, strongKinds: true } satisfies RequirementNeed]
+		: missingCodes.map((code) => needOf(code, state, nowMs)).filter((need): need is RequirementNeed => need !== null);
+
+	let minRung: number | undefined;
+	let openMinRung: number | undefined;
+	for (const need of needs) {
+		if (need.minRung === undefined) continue;
+		minRung = Math.max(minRung ?? 0, need.minRung);
+		openMinRung = Math.max(openMinRung ?? 0, need.openMinRung ?? need.minRung);
+	}
+	const excludeTf = needs.some((need) => need.excludeTf);
+	const credited = new Set<string>();
+	for (const need of needs) {
+		if (need.excludeCredited === "proficient") for (const id of creditedQuestionIds(state.proficientDistinctItems)) credited.add(id);
+		if (need.excludeCredited === "mastered") for (const id of creditedQuestionIds(state.masteredSpacedItems)) credited.add(id);
+	}
+	return {
+		nextStage: gate.nextStage,
+		missingCodes,
+		...(minRung !== undefined ? { minRung } : {}),
+		...(openMinRung !== undefined && minRung !== undefined && openMinRung < minRung ? { openMinRung } : {}),
+		...(gate.nextStage === "familiar" ? { maxRung: 3 } : {}),
+		preferredKinds: needs.some((need) => need.strongKinds) || needs.length === 0 ? [...STRONG_KINDS] : [],
+		...(excludeTf ? { excludeKinds: ["tf"] as BankQuestionKind[] } : {}),
+		...(credited.size > 0 ? { excludeQuestionIds: [...credited].sort() } : {}),
+	};
+}
+
+/** The spec a root-cause battery probes a suspected prerequisite with:
+ *  diagnostic non-true/false questions, rung 2–3 preferred. */
+export function diagnosticGateSpec(state: MasteryEntityState, nowMs: number, dayKeyOf: (ms: number) => string): QuestionGateSpec {
+	const gate = computeNextGate(state, nowMs, dayKeyOf);
+	return {
+		nextStage: gate.nextStage,
+		missingCodes: gate.requirements.filter((requirement) => !requirement.done).map((requirement) => requirement.code),
+		minRung: 2,
+		maxRung: 3,
+		preferredKinds: [...STRONG_KINDS],
+		excludeKinds: ["tf"],
+	};
+}
+
+/** Whether a correct answer to `question` can move the gate `spec` describes. */
+export function questionMatchesGate(question: Pick<QuestionRecord, "id" | "kind" | "rung">, spec: QuestionGateSpec): boolean {
+	if (spec.excludeKinds?.includes(question.kind)) return false;
+	if (spec.excludeQuestionIds?.includes(question.id)) return false;
+	const min = question.kind === "open" ? (spec.openMinRung ?? spec.minRung) : spec.minRung;
+	return min === undefined || (question.rung ?? 0) >= min;
+}
+
+/** Scores of `scoreQuestionForGate` (an information-value heuristic). */
+export const GATE_SCORE = { gate: 100, unseen: 40, distinct: 25, rung: 20, format: 15, primary: 10 } as const;
+
+export interface GateScore {
+	score: number;
+	matchesGate: boolean;
+}
+
+/**
+ * How much a question would tell about, and move, the entity's gate:
+ * matching the gate first, then never answered, distinct from the items
+ * already credited, a rung on target (no extreme jump above the highest rung
+ * shown), a preferred format, and the entity being its primary topic.
+ */
+export function scoreQuestionForGate(
+	question: QuestionRecord,
+	entityKey: string,
+	state: Pick<MasteryEntityState, "highestRung">,
+	spec: QuestionGateSpec,
+	stats: QuestionStats,
+): GateScore {
+	const matchesGate = questionMatchesGate(question, spec);
+	let score = matchesGate ? GATE_SCORE.gate : 0;
+	if (stats.attempts === 0) score += GATE_SCORE.unseen;
+	if (!spec.excludeQuestionIds?.includes(question.id)) score += GATE_SCORE.distinct;
+	const floor = (question.kind === "open" ? (spec.openMinRung ?? spec.minRung) : spec.minRung) ?? 1;
+	const ceiling = spec.maxRung ?? Math.max(floor, (state.highestRung ?? 2) + 1);
+	if (typeof question.rung === "number" && question.rung >= floor && question.rung <= ceiling) score += GATE_SCORE.rung;
+	if (spec.preferredKinds.includes(question.kind)) score += GATE_SCORE.format;
+	if (primaryKeyOf(question) === entityKey) score += GATE_SCORE.primary;
+	return { score, matchesGate };
 }
 
 interface QuestionChoice {
 	question?: QuestionRecord;
-	/** A usable question was never answered. */
+	/** The pool had a never-answered question. */
 	unseen: boolean;
-	/** The topic has questions at all. */
+	/** The entity has any (live) linked question at all. */
 	any: boolean;
-	/** The rung and kind its gate needs, when no question meets it. */
-	unqualified: QuestionNeedSpec | null;
-	/** Questions meeting the gate exist, but none is usable now. */
-	qualifiedUsedUp: boolean;
+	matchesGate: boolean;
 }
 
-/** The best usable question for a topic, or why there is none. Usable:
- *  never answered, or a repeat older than a day that the ledger would
- *  credit again. */
+/** The best question for an entity's gate, or why there is none. */
 function questionFor(
 	key: string,
+	spec: QuestionGateSpec,
+	state: Pick<MasteryEntityState, "highestRung">,
 	byEntity: ReadonlyMap<string, QuestionRecord[]>,
 	stats: ReadonlyMap<string, QuestionStats>,
 	taken: ReadonlySet<string>,
 	nowMs: number,
-	target: ChallengeTarget,
 ): QuestionChoice {
-	const all = byEntity.get(key) ?? [];
-	const usable: Array<{ question: QuestionRecord; unseen: boolean; score: number; lastAt: string }> = [];
-	for (const question of all) {
-		if (taken.has(question.id)) continue;
-		const stat = stats.get(question.id) ?? emptyQuestionStats();
-		const unseen = stat.attempts === 0;
-		if (!unseen) {
-			if (stat.lastAt === undefined || nowMs - Date.parse(stat.lastAt) < CHALLENGE_REPEAT_AFTER_MS) continue;
-			// A right answer the ledger would not credit again moves nothing.
-			if (stat.lastCreditedAt !== undefined && nowMs - Date.parse(stat.lastCreditedAt) < REPEAT_QUESTION_WINDOW_DAYS * DAY_MS) continue;
-		}
-		usable.push({ question, unseen, score: scoreQuestionForEntity(question, target, stat), lastAt: stat.lastAt ?? "" });
-	}
-	usable.sort(
-		(a, b) =>
-			b.score - a.score ||
-			Number(b.unseen) - Number(a.unseen) ||
-			(a.unseen ? a.question.createdAt.localeCompare(b.question.createdAt) : a.lastAt.localeCompare(b.lastAt)) ||
-			a.question.id.localeCompare(b.question.id),
-	);
-	// The gate's hard needs (the spacing's strong success can also come
-	// from another study day): no question meets them, or none usable does.
-	const hard = rebuilds(target) ? [] : gateQuestionNeeds(target.gate).filter((need) => need !== "day-strong");
-	const qualifies = (question: QuestionRecord) => hard.every((need) => questionMeetsNeed(question, need));
-	const unqualified = all.length > 0 && hard.length > 0 && !all.some(qualifies) ? questionNeedSpec(gateQuestionNeeds(target.gate)) : null;
-	const qualifiedUsedUp = !unqualified && hard.length > 0 && !usable.some((entry) => qualifies(entry.question));
-	return { question: usable[0]?.question, unseen: usable.some((entry) => entry.unseen), any: all.length > 0, unqualified, qualifiedUsedUp };
+	const linked = (byEntity.get(key) ?? []).filter((question) => !taken.has(question.id));
+	const any = (byEntity.get(key) ?? []).length > 0;
+	const pool = linked.filter((question) => {
+		const { attempts, lastAt, lastCreditedAt } = stats.get(question.id) ?? emptyQuestionStats();
+		if (attempts === 0) return true;
+		if (lastAt === undefined || nowMs - Date.parse(lastAt) < CHALLENGE_REPEAT_AFTER_MS) return false;
+		// A right answer the ledger would not credit again moves nothing.
+		return lastCreditedAt === undefined || nowMs - Date.parse(lastCreditedAt) >= REPEAT_QUESTION_WINDOW_DAYS * DAY_MS;
+	});
+	const unseen = pool.some((question) => (stats.get(question.id) ?? emptyQuestionStats()).attempts === 0);
+	const ranked = pool
+		.map((question) => {
+			const questionStats = stats.get(question.id) ?? emptyQuestionStats();
+			// Never answered: oldest first; repeats: answered longest ago first.
+			const age = questionStats.attempts === 0 ? question.createdAt : (questionStats.lastAt ?? "");
+			return { question, age, ...scoreQuestionForGate(question, key, state, spec, questionStats) };
+		})
+		.sort((a, b) => b.score - a.score || a.age.localeCompare(b.age) || a.question.id.localeCompare(b.question.id));
+	const best = ranked[0];
+	return { ...(best ? { question: best.question } : {}), unseen, any, matchesGate: best?.matchesGate ?? false };
 }
 
-/** The gap a topic leaves, if any: no question at all, none that can meet
- *  its gate (only with `gate`: a challenge, not a prerequisite check), or
- *  none never answered (or none usable that meets the gate). */
-function gapOf(key: string, category: ChallengeCategory, found: QuestionChoice, gate: boolean): QuestionGap | null {
-	if (!found.any) return { entityKey: key, reason: "no-questions", category };
-	if (gate && found.unqualified) return { entityKey: key, reason: "no-qualifying-rung", category, ...found.unqualified };
-	if (!found.unseen || (gate && found.qualifiedUsedUp)) return { entityKey: key, reason: "no-unseen-questions", category };
+/** The gap to report for an entity's choice, if any (one per entity: a
+ *  question that cannot move the gate says more than a repeat). */
+function gapOf(key: string, category: ChallengeCategory, choice: QuestionChoice, gateSpec: QuestionGateSpec): QuestionGap | null {
+	if (!choice.any) return { entityKey: key, reason: "no-questions", category, gateSpec };
+	if (choice.question && !choice.matchesGate) return { entityKey: key, reason: "no-gate-matching-questions", category, gateSpec };
+	if (!choice.unseen) return { entityKey: key, reason: "no-unseen-questions", category, gateSpec };
 	return null;
-}
-
-/** A run's gaps for the screen: the topics with no usable question, then
- *  one group per rung and kind their gates need. */
-export function groupQuestionGaps(gaps: readonly QuestionGap[]): Array<{ spec: QuestionNeedSpec | null; gaps: QuestionGap[] }> {
-	const groups = new Map<string, { spec: QuestionNeedSpec | null; gaps: QuestionGap[] }>();
-	for (const gap of gaps) {
-		const spec = gap.reason === "no-qualifying-rung" && gap.minRung && gap.preferredKind ? { minRung: gap.minRung, preferredKind: gap.preferredKind } : null;
-		const id = spec ? `${spec.minRung}:${spec.preferredKind}` : "";
-		const group = groups.get(id) ?? { spec, gaps: [] };
-		group.gaps.push(gap);
-		groups.set(id, group);
-	}
-	return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, group]) => group);
-}
-
-function targetOf(state: MasteryEntityState | undefined, category: ChallengeCategory, nowMs: number, dayKeyOf: (ms: number) => string): ChallengeTarget {
-	return { ...(state ? { state } : {}), gate: state ? computeNextGate(state, nowMs, dayKeyOf) : null, category };
 }
 
 function questionsByEntity(questions: readonly QuestionRecord[]): Map<string, QuestionRecord[]> {
@@ -406,17 +439,24 @@ export function buildMasteryChallenge(input: ChallengeInput): ChallengeResult {
 	const taken = new Set<string>();
 	const picks: ChallengePick[] = [];
 	const gaps: QuestionGap[] = [];
-	for (const candidate of challengeCandidates(input.states, input.nowMs, input.dayKeyOf)) {
+	for (const candidate of challengeCandidates(input.states, input.nowMs, input.dayKeyOf, input.calibration)) {
 		if (picks.length >= size) break;
-		const target = targetOf(input.states.get(candidate.key), candidate.category, input.nowMs, input.dayKeyOf);
-		const found = questionFor(candidate.key, byEntity, input.stats, taken, input.nowMs, target);
+		const state = input.states.get(candidate.key) ?? emptyMasteryState(candidate.key);
+		const spec = deriveGateSpec(state, input.nowMs, input.dayKeyOf);
+		const found = questionFor(candidate.key, spec, state, byEntity, input.stats, taken, input.nowMs);
 		// Gaps are reported only while the battery still has room, so the
 		// list stays short.
-		const gap = gapOf(candidate.key, candidate.category, found, true);
+		const gap = gapOf(candidate.key, candidate.category, found, spec);
 		if (gap && gaps.length < size) gaps.push(gap);
 		if (!found.question) continue;
 		taken.add(found.question.id);
-		picks.push({ questionId: found.question.id, entityKey: candidate.key, category: candidate.category });
+		picks.push({
+			questionId: found.question.id,
+			entityKey: candidate.key,
+			category: candidate.category,
+			gateMatched: found.matchesGate,
+			missingCodes: spec.missingCodes,
+		});
 	}
 	return { picks: orderPicks(picks, input.questions), gaps };
 }
@@ -429,14 +469,16 @@ export interface RootCauseInput extends ChallengeInput {
 /** The prerequisites behind a topic's misses, tested two questions each. */
 export function buildRootCauseBattery(input: RootCauseInput): ChallengeResult {
 	const size = Math.max(1, input.size ?? CHALLENGE_DEFAULT_SIZE);
-	const report = findRootCauseSuspects(input.states, input.dag, input.nowMs).find((item) => item.entityKey === input.entityKey);
+	const report = findRootCauseSuspects(input.states, input.dag, input.nowMs, { calibration: input.calibration }).find(
+		(item) => item.entityKey === input.entityKey,
+	);
 	// Without a radar report, every weak ancestor is a suspect.
 	const suspects = report
 		? report.suspects.map((suspect) => suspect.key)
 		: ancestorsOf(input.dag, input.entityKey).filter(({ key }) => {
 				const state = input.states.get(key);
 				if (!state || stageRank(state.stage) < stageRank("proficient")) return true;
-				return computeFreshness(state, input.nowMs)?.state === "due";
+				return computeFreshness(state, input.nowMs, input.calibration)?.state === "due";
 			}).map(({ key }) => key);
 	const byEntity = questionsByEntity(input.questions);
 	const taken = new Set<string>();
@@ -444,14 +486,15 @@ export function buildRootCauseBattery(input: RootCauseInput): ChallengeResult {
 	const gaps: QuestionGap[] = [];
 	for (const key of suspects) {
 		if (picks.length >= size) break;
-		const target = targetOf(input.states.get(key), "prerequisite", input.nowMs, input.dayKeyOf);
+		const state = input.states.get(key) ?? emptyMasteryState(key);
+		const spec = diagnosticGateSpec(state, input.nowMs, input.dayKeyOf);
 		for (let added = 0; added < ROOT_CAUSE_PER_SUSPECT && picks.length < size; added++) {
-			const found = questionFor(key, byEntity, input.stats, taken, input.nowMs, target);
-			const gap = added === 0 ? gapOf(key, "prerequisite", found, false) : null;
+			const found = questionFor(key, spec, state, byEntity, input.stats, taken, input.nowMs);
+			const gap = added === 0 ? gapOf(key, "prerequisite", found, spec) : null;
 			if (gap) gaps.push(gap);
 			if (!found.question) break;
 			taken.add(found.question.id);
-			picks.push({ questionId: found.question.id, entityKey: key, category: "prerequisite" });
+			picks.push({ questionId: found.question.id, entityKey: key, category: "prerequisite", gateMatched: found.matchesGate, missingCodes: spec.missingCodes });
 		}
 	}
 	return { picks: orderPicks(picks, input.questions), gaps };

@@ -59,17 +59,43 @@ Each change is a **transition** with a direction: `up`, `down`, `recovered` (bac
 
 ## Freshness
 
-Time never lowers a stage. Freshness says when to recheck, independently of the stage:
+Time never lowers a stage. Freshness says when to recheck, independently of the stage. It is a continuous **retrievability** R(t), the chance of still recalling the topic `t` days after its last success, on the FSRS power-law curve (`src/core/mastery/fsrs.ts`):
 
-- `fresh` until 0.7 of the topic's half-life has passed since its last success;
-- `aging` until 1.3 of it;
-- `due` after that.
+R(t) = (1 + F·t / S)^(−c), with F = 0.9^(−1/c) − 1, so R(S) = 90% for any decay `c` (0.5 by default).
 
-The half-life starts at 3 days for familiar, 7 for proficient and 14 for mastered. Each spaced success at proficient or above grows it adaptively (up to `2.0×` for clean entities, slower down to `1.25×` for entities with regressions or conceptual misses, and scaled by how much of the half-life had actually elapsed), capped at 180 days. A counted miss sets it back to 3 days.
+`S` is the topic's **stability** in days. The three states are bands of R:
 
+<<<<<<< HEAD
 **Implicit refresh.** An independent, calibrated success (not a guess, not a verbatim repeat), at rung 4+ or on a topic already proficient, also refreshes the topic's prerequisites up to three levels up. Their last-success mark moves forward by 40% of their half-life one level up, 20% two levels up and 10% three levels up, never past the success itself. Only prerequisites familiar or above, with no open gap and no active regression, are refreshed: the credit never hides a real gap. Their stage does not change. The same success also extends the [flashcards](#flashcards) of the propositions it covers.
+=======
+- `fresh` while R ≥ 90% (up to `t = S`);
+- `aging` while R ≥ 78% (up to `t ≈ 2.74·S` with the default curve);
+- `due` below 78%. `dueAt` is when R reaches 78%.
+>>>>>>> origin/main
 
-**Retests.** A graded answer on a proficient or mastered topic, spaced from its last success, is a retest. It "held" when it was correct without heavy help. Retention reports group retests by how long it had been (up to 3, 7, 30 days, and longer).
+The stability starts at 3 days for familiar, 7 for proficient and 14 for mastered (reaching a stage never lowers it). It then follows FSRS-4.5 with its published weights, together with a difficulty `D` from 1 to 10 (5 to start):
+
+- **Only strong successes grow it:** an independent, confident, non-true/false answer at rung 3+, spaced from the last success, on a topic at proficient or above. It is rated `good`, or `easy` when the answer was also fluent (see below). The lower R was at that moment, the more S grows; a higher D grows it more slowly. Capped at 365 days.
+- **Weak successes refresh nothing** (true/false, assisted, guessed, unsure or a recent repeat).
+- **A counted miss is a lapse:** S drops to FSRS's post-lapse stability, floored at 3 days (2 after a conceptual or overconfident miss) and never above the stability before the miss; D rises.
+
+`halfLifeDays` is kept as a mirror of the stability for older readers; the views also report the days until R reaches 50%.
+
+**Calibration.** Once you have 12 spaced retests, the curve the views read is fitted to them: the decay `c` (0.2–0.9) and a stability scale `α` (0.5–2, read as α·S) that minimize the log-loss of whether each retest held, pulled toward the defaults so a few retests cannot bend it far. When the fit is no better than the default curve, the default stands. It is refitted after every 5 new retests. The replay itself always uses the default curve; only the views, the challenge order and the radar read the calibrated one.
+
+**Implicit refresh.** An independent success that is not a guess, at rung 4+ or on a topic already proficient, also refreshes the topic's direct prerequisites that are proficient or mastered. Their last-success mark moves forward by 35% of their stability, never past the success itself. Their stage does not change.
+
+**Retests.** A graded answer on a proficient or mastered topic, spaced from its last success, is a retest. It "held" when it was correct without heavy help. Each records the stability and difficulty before it. Retention reports group retests by how long it had been (up to 3, 7, 30 days, and longer) and by how far along their own curve they came (`t / S` up to 0.5, 1, 2, 4, and beyond), and carry the calibration.
+
+## Fluency (automaticity)
+
+Fluency is a third axis, beside the stage and freshness. It never changes a stage or an evidence weight. Accurate but slow answers on a topic that many others build on overload working memory later, so the time of each answer counts.
+
+- **Samples:** every independent, non-guess, correct answer with a time (`elapsedMs`), divided by the time expected for its format and rung: true/false 15 s, multiple choice 35 s, open 90 s (45 s unknown), times 0.6, 0.85, 1, 1.5, 2.2 or 3 for rungs 1 to 6. Times under 0.8 s are dropped; the ratio is held between 0.1 and 6. The last 8 are kept.
+- **State,** from the median ratio: `automatic` up to 1.0 (with at least 2 samples), `developing` up to 1.8, `labored` above.
+- **Fundamental:** a topic with at least 2 direct or 3 transitive dependents in the prerequisite DAG.
+
+A labored fundamental shows a **Slow · 2.3×** badge, offers a **Fluency drill (5)**, is a root-cause suspect (`slow-fundamental`) once proficient, and is listed in the tutor's `<learner_mastery>` digest so it offers quick 30-second warmups before heavy multi-step problems.
 
 ## Root-cause radar
 
@@ -79,7 +105,8 @@ When a topic shows two misses within 30 days, or one cue or structural miss, the
 - `fragile`: only attempted;
 - `familiar-only`: never strong;
 - `due`: not checked for too long;
-- `open-gap`: a gap is still open.
+- `open-gap`: a gap is still open;
+- `slow-fundamental`: proficient or above, but a labored fundamental (see Fluency).
 
 Prerequisites come from:
 
@@ -175,9 +202,15 @@ Everything lives under `<data>/mastery/`:
 | File | Content |
 |---|---|
 | `events.jsonl` | Append-only evidence, one event per line. A later line with the same dedupe key replaces an earlier one (regrades). A torn line is skipped. |
+<<<<<<< HEAD
 | `entities.json` | Entity snapshots (titles survive deletion), each teaching session's plan edges, and the [linked concepts](#linked-concepts). |
 | `sync.json` | Each session file's last folded signature, the flashcards file's, the reset cutoff, backfill and sync dates. |
 | `snapshot.json` | The last replay (a cache, rebuilt freely, written off the request path; [performance.md](performance.md)). |
+=======
+| `entities.json` | Entity snapshots (titles survive deletion) and each teaching session's plan edges. |
+| `sync.json` | Each session file's last folded signature, the reset cutoff, backfill and sync dates. |
+| `snapshot.json` | The last replay and the FSRS calibration (a cache, rebuilt freely). |
+>>>>>>> origin/main
 | `settings.json` | On/off. |
 
 ## API
@@ -270,25 +303,18 @@ A **mastery challenge** takes 8 topics by default, in this order:
 5. proficient ones ready to become mastered;
 6. mastered or proficient ones that are aging or due.
 
-For each topic it picks the usable question that can do the most for the topic's next gate (`scoreQuestionForEntity` in `src/core/questions/challenge.ts`). A question is usable when it was never answered, or answered more than a day ago and not answered right within 14 days. The rules follow what the ledger credits for a bank answer:
+**Gate-aware selection.** For each topic it picks the question whose correct, independent, confident answer can move the topic through its next gate (`computeNextGate`). The gate becomes a spec (`deriveGateSpec`, `src/core/questions/challenge.ts`):
 
-| The topic | Preferred questions |
-|---|---|
-| Familiar, missing its transfer proof | Not true/false, rung 3+ |
-| A familiar plan node, missing its challenge | Not true/false, rung 4+, or open at rung 3+ |
-| Ready to master, missing a strong spaced success | Not true/false, rung 3+; open or rung 4+ also counts for the spacing |
-| Slipped back, attempted, or never shown | Rung 2–3, with hints first: it is rebuilt, not pushed |
-| After a confident or discrimination miss | Multiple choice with explained distractors, or rung 3+ |
-| A flashcard leech | An application, rung 3+ |
+- toward familiar: open or multiple choice, rung 1–3, over true/false;
+- toward proficient: transfer (not true/false, rung 3+), a plan's challenge (rung 4+, or open from rung 3), and items not yet credited;
+- toward mastered: strong out-of-context items (not true/false, rung 3+), a day-strong one (open, or rung 4+) once a day has passed since proficient, and items not yet credited for mastered;
+- mastered, or proficient waiting for spacing: a reaffirmation (not true/false, rung 3+), the only success that grows its stability.
 
-While a gate need is open, true/false and rung 1–2 questions come last. A question without a rung shows no rung. A question never answered wins a tie, but a usable repeat that can meet the gate comes before a new one that cannot.
+Candidates are questions never answered, and repeats answered more than a day ago that the ledger would credit again. Each is scored: matches the gate +100, never answered +40, not yet credited +25, rung on target (no extreme jump above the highest rung shown) +20, a preferred format +15, the topic is its primary one +10. Ties go to the oldest unanswered question, then the one answered longest ago.
 
-The run lists the topics it could not serve well at the top, so you can write or generate questions for them:
+When no question matches, the best one is still picked, and the topic is reported as a **gap** with what its gate needs. One gap per topic: `no-questions`, then `no-gate-matching-questions`, then `no-unseen-questions` (only repeats left). The gaps show in the run, the report and the Mastery map, each with **Generate gate items**, which writes 3 questions that match the spec (tagged `gate-target`).
 
-- **No unused questions:** the topic has no question, none usable, or none usable that can meet its gate.
-- **No question at rung N+ yet** (`no-qualifying-rung`): the topic has questions, but none can meet its gate (a topic ready to master with only true/false questions, say). The gap carries the lowest rung and the kind to write, and **Generate rung N+ questions** opens the generator with them: an open rung-4 question for a plan challenge or the spacing's strong success, multiple choice at rung 3 for a transfer proof.
-
-The entity drawer's **Generate questions** sets the same rung and kind from the topic's next gate. The prerequisite check scores its questions the same way but reports only missing and used-up questions.
+The **prerequisite check** probes each suspect with two diagnostic questions, rung 2–3, never true/false.
 
 A run holds up to 500 questions. A run is a **mixed context** when its questions span more than one topic.
 
@@ -336,7 +362,7 @@ Each graded answer is one ledger event (`source: "questions"`) for the question'
 
 Changing a self-grade or the type of miss replaces the event (same dedupe key). Skipped questions record nothing. Glossary lookups are kept with the answer but do not count toward mastery. With mastery recording off, answers are kept in the bank but no evidence is recorded.
 
-Time on a question counts while you are on it, up to 30 minutes per visit.
+Time on a question counts while you are on it, up to 30 minutes per visit. It is also recorded on the evidence (`elapsedMs`) for fluency; answers recorded before that are amended once, on the first mastery sync, from the bank's own times.
 
 ### Storage
 
@@ -374,6 +400,8 @@ Reads follow the same-origin rule. Writes also need the header `x-learnharness-q
 | `PATCH /api/questions/attempts/<id>` | `{ selfGrade }` or `{ missClass }`. |
 | `GET`/`PATCH /api/questions/settings` | `{ requireConfidence }`. |
 | `GET /api/questions/links?q=` | Plan nodes and propositions to link. |
+| `POST /api/questions/gate-generate` | `{ entityKey, title?, gateSpec?, count? }`: a Commit & Check job of 3 items (up to 10) able to close the topic's next gate; without `gateSpec` it is derived from the ledger. Returns `{ job }`. |
+| `POST /api/questions/fluency-drill` | `{ entityKey, title?, forceGenerate? }`: a 5-item fluency drill. With 3+ quick questions about the topic in the bank (rung ≤ 2, or tagged `fluency-drill`) it starts at once (`201 { kind: "run" }`); otherwise it generates 5 atomic rung 1–2 multiple-choice items (`202 { kind: "job" }`). |
 
 Every change is announced on the server event bus as `questions-changed`.
 
@@ -433,15 +461,16 @@ The **Mastery** door in the sidebar opens `/mastery` (sibling to `/questions`), 
 1. **Mastery map (`?tab=map`):**
    - **Mastery challenge banner:** summarizes today's actionable topics (slipped, fragile, ready to master after 12h+ spacing, fading) with a 1-click **Start mastery challenge** button that launches a mixed run in `/questions`.
    - **Root-cause radar:** highlights topics failing recently alongside their suspected DAG prerequisites (`unverified`, `fragile`, `familiar-only`, `due`, `open-gap`) with a 1-click **Check prerequisites** button (`mode: "root_cause"`).
-   - **Khan-inspired Mastery Strips:** compact stage blocks (`not_started` → `attempted` → `familiar` → `proficient` → `mastered` with crown), orthogonal freshness dots (`aging`/`due`), and regression/overconfidence markers, grouped by **Courses / Atlas → Plans**, **Bank topics**, or **Knowledge Graph propositions**, with instant search, quick filters, and a **Strips / Labels** toggle.
-   - **Entity detail drawer (`?entity=<key>`):** clicking any block opens its full stage/freshness/gap summary, navigable DAG prerequisites & dependents, suspected root causes, direct links to **Practice in bank** (`/questions?topic=` or `?link=`), **Generate questions** (`/questions?generate=`), **Check prerequisites**, **Open course**, and full chronological transitions and evidence events.
+   - **Khan-inspired Mastery Strips:** compact stage blocks (`not_started` → `attempted` → `familiar` → `proficient` → `mastered` with crown), orthogonal freshness dots (`aging`/`due`), a thin retention bar colored by R(t), and regression/overconfidence markers, grouped by **Courses / Atlas → Plans**, **Bank topics**, or **Knowledge Graph propositions**, with instant search, quick filters (including **Slow fundamentals**), and a **Strips / Labels** toggle. Tooltips and labels show R(t), the stability and the fluency.
+   - **Topics that need better questions:** the gaps of the last challenge or prerequisite check, with what each gate needs and **Generate gate items**.
+   - **Entity detail drawer (`?entity=<key>`):** clicking any block opens its full stage/freshness/gap summary, a **Retrievability** meter (`86% · S = 14d · D = 4.6`, the recheck date and whether the curve is calibrated), a **Fluency** card (ratio, median time, dependents in the DAG), navigable DAG prerequisites & dependents, suspected root causes, direct links to **Practice in bank** (`/questions?topic=` or `?link=`), **Fluency drill (5)** (labored, or a fundamental not yet automatic), **Generate for next gate** (in the progress card), **Generate questions** (`/questions?generate=`), **Check prerequisites**, **Open course**, and full chronological transitions and evidence events (with each answer's time).
 2. **Evolution (`?tab=evolution`):**
    - Chronological feed grouped by day showing every stage transition (`Moved up`, `Slipped back`, `Recovered`, `Reaffirmed`) with reason, source, rung, miss class, and `Sure and wrong` markers, filterable by direction and window (`14d` / `30d` / `90d` / `1y`).
 3. **Diagnosis & trends (`?tab=diagnosis`):**
    - Weekly stacked SVG progression chart across the 5 stages.
    - **Confidence calibration** (Guess / Unsure / Certain bands + Teaching slider bins) comparing stated certainty against actual accuracy.
    - **Why mistakes happen** breakdown by `missClass`, `"I don't know"`, and `Sure and wrong`.
-   - **Spaced retention & study effort:** retest hold rates across elapsed buckets (`≤3d`, `4–7d`, `8–30d`, `>30d`) paired with monthly study time from `/api/study-time/stats`.
+   - **Spaced retention & study effort:** retest hold rates across elapsed buckets (`≤3d`, `4–7d`, `8–30d`, `>30d`) paired with monthly study time from `/api/study-time/stats`, and the **R(t) curve**: the default curve, the fitted one once calibrated, and the hold rate of retests by `t / S`, with the calibration status (`Calibrated on N re-tests` or `Collecting re-tests: n/12`).
 
 ### Ledger controls
 The top-bar settings strip toggles automatic mastery recording, triggers manual sync or full rebuild from live sessions, and offers a confirmed ledger reset.
@@ -455,7 +484,7 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
 - `src/core/mastery/backfill.ts` (`teachMasteryEvents`) folds the verdict and optional `missClass` directly into the mastery ledger.
 
 ### Compaction-proof `<learner_mastery>` digest
-- `src/core/mastery/context.ts` (`masteryContextNote`) builds a compact, bounded `<learner_mastery>` digest summarizing recently slipped topics, recent illusions of competence (sure and wrong), spaced proficient topics ready for `C3` consolidation, due mastered topics, and suspected DAG root causes.
+- `src/core/mastery/context.ts` (`masteryContextNote`) builds a compact, bounded `<learner_mastery>` digest summarizing recently slipped topics, recent illusions of competence (sure and wrong), spaced proficient topics ready for `C3` consolidation, due mastered topics, suspected DAG root causes, and labored fundamentals (with a hint to offer quick fluency warmups).
 - `src/server/mastery/store.ts` (`readMasteryContextNote`) computes it per Teaching or Practice turn and sends it as the turn's tutor state alongside `<course_atlas>` via `src/server/chat-handler.ts` and `src/agent/teacher-agent.ts` ([performance.md](performance.md#the-prompt-cache)). It covers the session's entities and the ones [linked](#linked-concepts) to them: what the same idea did in the bank, the graph or another course. It also lists linked concepts' misses, flashcard leeches and, in practice, the open gaps of the lesson nodes behind the practiced propositions.
 
 ### The prober reads the record
@@ -465,8 +494,9 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
 
 ### Atlas & Knowledge Graph integration
 - **Macro Atlas (`components/atlas-view.tsx`)**: each plan card displays a compact `MasteryStrip` for its nodes plus review/gap counts.
-- **Micro Plan (`components/atlas-view.tsx`, `components/atlas-mastery-tabs.tsx`)**: adds a `Graph | Mastery | Questions` switcher grouping nodes by mastery stage and listing linked bank questions with 1-click practice/generate links.
-- **Knowledge Graph (`components/graph-view.tsx`, `components/mastery/proposition-mastery-badge.tsx`)**: proposition cards show a discrete Stage + Freshness badge, linked bank question count, and a direct **Practice in bank** / **Generate questions** action.
+- **Micro Plan (`components/atlas-view.tsx`, `components/atlas-mastery-tabs.tsx`)**: adds a `Graph | Mastery | Questions` switcher grouping nodes by mastery stage and listing linked bank questions with 1-click practice/generate links. The Mastery tab shows each node's R(t), a **Slow · 2.3×** badge on labored fundamentals and **Fluency drill (5)**.
+- **Knowledge Graph (`components/graph-view.tsx`, `components/mastery/proposition-mastery-badge.tsx`)**: proposition cards show a discrete Stage + Freshness badge with R(t) and fluency, linked bank question count, and a direct **Practice in bank** / **Generate questions** action.
+- **Memory heatmap:** a toggle on the Knowledge Graph's controls and in the Atlas header (each remembered for the tab's session) colors by R(t), from rose (forgotten) through amber (78%, due) to emerald (90%+ fresh), gray without evidence (`retrievabilityHeatHex`, `components/mastery/helpers.ts`; legend in `memory-heatmap-legend.tsx`). The graph's nodes get their colors through the canvas's own channel (`setNodeColors`), so the simulation and any drag survive. Atlas plan cards get a top band and a pill with the mean R(t) of their nodes with evidence; the micro DAG's boxes get a border, a translucent fill and an R% tab (`PlanDiagram`'s `nodeHeatmap`).
 
 ### Settings & global shortcuts
 - **Settings → Agent → Questions & Mastery** (`components/questions/question-settings-rows.tsx`) adds the automatic mastery tracking toggle plus explicit **Resync history** and confirmed **Reset history** controls.
@@ -477,7 +507,9 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
 - **Core (`src/core/mastery/`, browser-safe, pure):**
   - `contract.ts`: types, keys, parsers, settings;
   - `engine.ts`: the deterministic replay;
-  - `freshness.ts`: half-lives, spacing, study days;
+  - `fsrs.ts`: the FSRS-4.5 curve, stability and difficulty updates, the calibration;
+  - `freshness.ts`: retrievability bands, spacing, study days;
+  - `fluency.ts`: answer-time samples, fluency states, fundamentals;
   - `dag.ts`: prerequisite edges, ancestors, implicit refresh, root-cause radar;
   - `bridge.ts`: the links between plan nodes, propositions and bank topics;
   - `tags.ts`: the map tools' compact tags;
@@ -494,7 +526,7 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
   - `contract.ts`: types, limits, keys, parsers, settings;
   - `grading.ts`: grading an answer and turning it into ledger evidence;
   - `filter.ts`: per-question stats, statuses, smart notebooks, filters, sorting, counts;
-  - `challenge.ts`: mixed context, interleaving, the seeded exam, the mastery challenge, the prerequisite check;
+  - `challenge.ts`: mixed context, interleaving, the seeded exam, the gate-aware mastery challenge, the prerequisite check;
   - `report.ts`: a run's report.
 - **Bank server (`src/server/questions/`):**
   - `store.ts`: the bank files, caches and `questions-changed`;
@@ -512,5 +544,6 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
   - the sidebar's Questions door (`components/sidebar.tsx`);
   - the `questions` study kind (`src/core/study-time/`, `components/study-time/`).
 - **Tests:**
-  - `tests/mastery-engine.test.ts`, `mastery-dag.test.ts`, `mastery-backfill.test.ts`, `mastery-analytics.test.ts`, `mastery-store.test.ts` (golden sessions, sync, reset, HTTP, trigger);
+  - `tests/mastery-engine.test.ts`, `mastery-dag.test.ts`, `mastery-backfill.test.ts`, `mastery-analytics.test.ts`, `mastery-store.test.ts` (golden sessions, sync, reset, HTTP, trigger), `mastery-fsrs.test.ts` (curve, updates, calibration), `mastery-fluency.test.ts`;
+  - `tests/questions-gate-cat.test.ts` (gate specs, scoring, gate-aware challenge and prerequisite check), `questions-generate.test.ts` (including the fluency drill and gate-targeted generation);
   - `tests/questions-filter.test.ts` (contract, grading, stats, filters, smart notebooks), `questions-challenge.test.ts` (runs), `questions-attempts.test.ts` (the bank against a temporary data folder, the ledger, HTTP), `questions-ui.test.tsx` (the card's states, page helpers).

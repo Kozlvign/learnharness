@@ -123,39 +123,48 @@ export function GlobalGlossaryPanel({ onClose, onOpenStudySheet, onNavigate }: G
 				dragging && "select-none",
 			)}
 		>
+			{/* The header shares the home's top band, like the study sheet's:
+			    it drags the window, and on Windows and Linux its right end
+			    clears the native window buttons (lh-wco-gutter). */}
+			<div
+				data-testid="global-glossary-header"
+				className="lh-drag lh-wco-gutter flex h-13 shrink-0 select-none items-center gap-2 border-b border-border px-3"
+			>
+				<span className="min-w-0 flex-1 truncate font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+					{`Glossary (${glossary.entries.length})`}
+				</span>
+				<div className="lh-no-drag flex items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						data-testid="global-glossary-add"
+						onClick={() => setAdding((open) => !open)}
+					>
+						<PlusIcon aria-hidden className="size-3.5" />
+						Add term
+					</Button>
+					<Hint label="Close glossary" side="bottom">
+						<Button
+							type="button"
+							size="icon-xs"
+							variant="ghost"
+							aria-label="Close glossary"
+							data-testid="global-glossary-close"
+							onClick={onClose}
+						>
+							<XIcon aria-hidden />
+						</Button>
+					</Hint>
+				</div>
+			</div>
+			{/* After the header in the DOM: the drag band never re-covers it. */}
 			<div
 				aria-hidden="true"
 				data-testid="global-glossary-resize"
 				onPointerDown={startResize}
 				className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 cursor-ew-resize touch-none"
 			/>
-			<div className="flex h-13 shrink-0 items-center gap-2 border-b border-border px-3">
-				<span className="min-w-0 flex-1 truncate font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
-					{`Glossary (${glossary.entries.length})`}
-				</span>
-				<Button
-					type="button"
-					variant="outline"
-					size="xs"
-					data-testid="global-glossary-add"
-					onClick={() => setAdding((open) => !open)}
-				>
-					<PlusIcon aria-hidden className="size-3.5" />
-					Add term
-				</Button>
-				<Hint label="Close glossary" side="bottom">
-					<Button
-						type="button"
-						size="icon-xs"
-						variant="ghost"
-						aria-label="Close glossary"
-						data-testid="global-glossary-close"
-						onClick={onClose}
-					>
-						<XIcon aria-hidden />
-					</Button>
-				</Hint>
-			</div>
 
 			<div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2">
 				<div className="flex items-center gap-1.5">
@@ -177,7 +186,7 @@ export function GlobalGlossaryPanel({ onClose, onOpenStudySheet, onNavigate }: G
 							onChange={(e) => setDomainFilter(e.target.value)}
 							aria-label="Filter by subject"
 							data-testid="global-glossary-domain"
-							className="h-7 max-w-32 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-foreground/40"
+							className="h-7 max-w-44 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-foreground/40"
 						>
 							<option value="all">All subjects</option>
 							{domains.map((domain) => (

@@ -67,12 +67,12 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
-import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
+import { NOTES_IMPORT_HINT, NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport, useNotesImportInputs } from "@/components/notes-import.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { BookOpenTextIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import { BookOpenTextIcon, EllipsisIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, ThermometerIcon, WaypointsIcon } from "lucide-react";
+import { graphEntityKey, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, isImpNodeId, type GraphRenderSettings } from "./graph-canvas.ts";
 // Fork: zoom buttons.
@@ -92,7 +92,10 @@ import { ToolContentResponse } from "@/components/ai-elements/message";
 // Fork: practice evidence (docs/evidence.md).
 import { PropositionEvidence } from "@/components/proposition-evidence";
 // Fork: mastery badge & question bank action (docs/questions-and-mastery.md — M5).
-import { PropositionMasteryBadge } from "@/components/mastery/proposition-mastery-badge";
+import { PropositionMasteryBadge, useGraphMasteryMap } from "@/components/mastery/proposition-mastery-badge";
+// Fork: memory heatmap (docs/questions-and-mastery.md).
+import { retrievabilityHeatHex } from "@/components/mastery/helpers";
+import { MemoryHeatmapLegend } from "@/components/mastery/memory-heatmap-legend";
 // Fork: study sheets (docs/study-sheets.md).
 import { kbdEventForAction, type StudySheetsOverview } from "@/src/core";
 import { StudySheetPanel } from "@/components/study-sheets/study-sheet-panel";
@@ -144,6 +147,8 @@ const NODE_COLOR_TOKEN = "--primary";
 /** Per-device graph camera persistence (zoom+pan view state). v1 in the
  *  key: the stored shape is the renderer's d3 transform {k, x, y}. */
 const CAMERA_STORAGE_KEY = "lh.graph.camera.v1";
+/** Fork (memory heatmap): the toggle, remembered for the tab's session. */
+const MEMORY_HEATMAP_STORAGE_KEY = "lh.graph.memoryHeatmap.v1";
 
 // ---- Render settings (the settings-panel controls) ------------------------
 //
@@ -839,6 +844,275 @@ function GraphSettingsControl({
 	);
 }
 
+/** Fork: the study sheets button's text (also its icon-only tooltip). */
+function sheetsLabel({ missing, pending }: { missing: number; pending: number }): string {
+	return pending > 0 ? `Generating sheets… (${pending})` : `Generate missing sheets (${missing})`;
+}
+
+/** The chrome row's pill and its button — box metrics shared by the real
+ *  controls and the off-flow probes that measure them (NotesImportControl's
+ *  pill, notes-import.tsx, has the same metrics). */
+const CHROME_PILL = "rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur";
+const CHROME_BUTTON = "flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs";
+
+/** Fork: the row's action buttons, in row order — the "⋯" menu takes them
+ *  from the right (owner, 2026-12-06). */
+export type GraphChromeActionKey = "chains" | "heatmap" | "sheets" | "extract";
+
+/** Fork: the search's floor — 9rem, enough for its placeholder. It holds
+ *  while any action can still give up room (owner, 2026-12-06). */
+export const GRAPH_CHROME_SEARCH_FLOOR_REM = 9;
+
+/** How the chrome row shows its actions: with or without their text, and
+ *  how many stay in the row (the rest are in the "⋯" menu). */
+export interface GraphChromeFit {
+	compact: boolean;
+	visible: number;
+}
+
+/** Fork: how the graph chrome row fits its room (owner, 2026-12-06). One row
+ *  always; as the room shrinks:
+ *   1. the search gives up its 14rem, down to its 9rem floor;
+ *   2. the action buttons drop their text (icon only, the name in the
+ *      tooltip), the search back to 14rem and shrinking to its floor again;
+ *   3. the icons move into a "⋯" menu one by one from the right, the search
+ *      still held at its floor;
+ *   4. with every action in the menu, the search shrinks past its floor.
+ *  The widths come from off-flow probes — each action with its text, and
+ *  one icon-only pill (also the "⋯" pill's width) — so they are the same
+ *  in every state and a decision never undoes itself. */
+export function fitGraphChrome({
+	fullWidths,
+	iconWidth,
+	fixedWidths,
+	gap,
+	searchFloor,
+	available,
+}: {
+	/** Each action's pill with its text, in row order. */
+	fullWidths: readonly number[];
+	/** An icon-only pill. */
+	iconWidth: number;
+	/** The items that always stay as they are (the settings gear). */
+	fixedWidths: readonly number[];
+	/** The row's gap between items. */
+	gap: number;
+	/** The search's floor in pixels, or null when the row has no search. */
+	searchFloor: number | null;
+	/** The room the row may take. */
+	available: number;
+}): GraphChromeFit {
+	const fits = (widths: readonly number[]) => {
+		const count = widths.length + (searchFloor === null ? 0 : 1);
+		const total = widths.reduce((sum, width) => sum + width, 0) + (searchFloor ?? 0) + gap * Math.max(0, count - 1);
+		return total <= available;
+	};
+	const actions = fullWidths.length;
+	if (fits([...fullWidths, ...fixedWidths])) return { compact: false, visible: actions };
+	for (let visible = actions; visible > 0; visible--) {
+		// The "⋯" pill joins the row as soon as one action leaves it.
+		const pills = visible + (visible < actions ? 1 : 0);
+		if (fits([...Array<number>(pills).fill(iconWidth), ...fixedWidths])) return { compact: true, visible };
+	}
+	return { compact: true, visible: 0 };
+}
+
+/** Measures the chrome row against its ruler (the room between the home
+ *  header's left cluster and the right gutter, both resolved by CSS) and
+ *  keeps the row's fit in step: on resize, on items coming and going, on
+ *  text swaps (counts, the runtime translation) and once the fonts land.
+ *  The row's own probes (data-graph-chrome-probes) give the action widths. */
+function useGraphChromeFit(
+	rowRef: React.RefObject<HTMLDivElement | null>,
+	rulerRef: React.RefObject<HTMLDivElement | null>,
+): GraphChromeFit {
+	const [fit, setFit] = useState<GraphChromeFit>({ compact: false, visible: Number.POSITIVE_INFINITY });
+	useLayoutEffect(() => {
+		const row = rowRef.current;
+		const ruler = rulerRef.current;
+		if (!row || !ruler) return;
+		let active = true;
+		const width = (element: Element) => element.getBoundingClientRect().width;
+		const measure = () => {
+			const probes = row.querySelector("[data-graph-chrome-probes]");
+			const icon = probes?.querySelector("[data-probe-icon]");
+			if (!active || !probes || !icon) return;
+			const items = Array.from(row.children);
+			const fixed = items.filter((item) => !["data-graph-chrome-search", "data-graph-chrome-action", "data-graph-chrome-more", "data-graph-chrome-probes"]
+				.some((attribute) => item.hasAttribute(attribute)));
+			const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+			const next = fitGraphChrome({
+				fullWidths: Array.from(probes.querySelectorAll("[data-probe-full]")).map(width),
+				iconWidth: width(icon),
+				fixedWidths: fixed.map(width),
+				gap: Number.parseFloat(getComputedStyle(row).columnGap) || 0,
+				searchFloor: items.some((item) => item.hasAttribute("data-graph-chrome-search")) ? GRAPH_CHROME_SEARCH_FLOOR_REM * rem : null,
+				available: width(ruler),
+			});
+			setFit((current) => (current.compact === next.compact && current.visible === next.visible ? current : next));
+		};
+		const resizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+		const observe = () => {
+			if (!resizes) return;
+			resizes.disconnect();
+			resizes.observe(ruler);
+			resizes.observe(row);
+			for (const item of Array.from(row.children)) resizes.observe(item);
+			for (const probe of Array.from(row.querySelectorAll("[data-graph-chrome-probes] > *"))) resizes.observe(probe);
+		};
+		const mutations = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(() => {
+			observe();
+			measure();
+		});
+		observe();
+		mutations?.observe(row, { childList: true, subtree: true, characterData: true });
+		measure();
+		void document.fonts?.ready.then(measure);
+		return () => {
+			active = false;
+			resizes?.disconnect();
+			mutations?.disconnect();
+		};
+	}, [rowRef, rulerRef]);
+	return fit;
+}
+
+/** Fork: the "⋯" pill (owner, 2026-12-06) — the actions that no longer fit
+ *  the row, in row order. Extract is a section with the same hint and Files /
+ *  Folder choices as its own popup; the pickers' inputs live in the pill, so
+ *  they outlive the menu that opens them. Outside presses close it (the
+ *  plugin top bar's "More" menu pattern, plugin-chrome.tsx). */
+function GraphChromeMore({
+	overflow,
+	onOpenChains,
+	heatmap,
+	studySheets,
+	importing,
+	onImportFiles,
+}: {
+	overflow: readonly GraphChromeActionKey[];
+	onOpenChains: () => void;
+	heatmap?: { on: boolean; onToggle: () => void };
+	studySheets?: { missing: number; pending: number; onGenerate: () => void };
+	importing: boolean;
+	onImportFiles: (files: FileList | null) => void;
+}) {
+	const [open, setOpen] = useState(false);
+	const rootRef = useRef<HTMLDivElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const interactions = useInteractionLayers();
+	const { inputs, choices } = useNotesImportInputs(onImportFiles);
+	const has = (key: GraphChromeActionKey) => overflow.includes(key);
+	useEffect(() => {
+		if (!open) return;
+		const dismiss = (event: PointerEvent) => {
+			const popup = interactions.getTopLayer();
+			if (popup?.kind !== "popup" || popup.anchorRef?.current !== triggerRef.current || !interactions.isElementEligible(popup.rootRef.current)) return;
+			const target = event.target as Node;
+			if (!rootRef.current?.contains(target) && !popup.rootRef.current?.contains(target)) setOpen(false);
+		};
+		document.addEventListener("pointerdown", dismiss);
+		return () => document.removeEventListener("pointerdown", dismiss);
+	}, [open, interactions]);
+	const run = (action: () => void) => () => {
+		setOpen(false);
+		action();
+	};
+	const item = "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent";
+	return (
+		<div ref={rootRef} data-graph-chrome-more="" className={`shrink-0 ${CHROME_PILL}`}>
+			{has("extract") && inputs}
+			<Hint label="More graph actions" side="bottom">
+				<button
+					ref={triggerRef}
+					type="button"
+					aria-label="More graph actions"
+					aria-haspopup="menu"
+					aria-expanded={open}
+					data-testid="graph-chrome-more"
+					onClick={() => setOpen((value) => !value)}
+					className={`${CHROME_BUTTON} text-muted-foreground transition-colors hover:bg-accent`}
+				>
+					<EllipsisIcon className="size-3" />
+				</button>
+			</Hint>
+			{open && (
+				<MenuShell
+					anchorRef={triggerRef}
+					testid="graph-chrome-more-menu"
+					preferredSide="down"
+					align="right"
+					onClose={(reason) => {
+						setOpen(false);
+						if (reason === "escape") triggerRef.current?.focus();
+						return "closed";
+					}}
+					menuClass="lh-no-drag w-64 rounded-xl border border-border bg-popover p-1 shadow-lg"
+				>
+					<div role="menu" aria-label="More graph actions">
+						{has("chains") && (
+							<button type="button" role="menuitem" data-testid="graph-chrome-more-chains" onClick={run(onOpenChains)} className={item}>
+								<ListTreeIcon className="size-3 shrink-0" />
+								Chains
+							</button>
+						)}
+						{has("heatmap") && heatmap && (
+							<button
+								type="button"
+								role="menuitemcheckbox"
+								aria-checked={heatmap.on}
+								data-testid="graph-chrome-more-heatmap"
+								onClick={run(heatmap.onToggle)}
+								className={`${item} ${heatmap.on ? "bg-accent text-foreground" : ""}`}
+							>
+								<ThermometerIcon className="size-3 shrink-0" />
+								Memory heatmap
+							</button>
+						)}
+						{has("sheets") && studySheets && (
+							<button
+								type="button"
+								role="menuitem"
+								disabled={studySheets.pending > 0}
+								data-testid="graph-chrome-more-sheets"
+								onClick={run(studySheets.onGenerate)}
+								className={item}
+							>
+								{studySheets.pending > 0 ? <Loader2Icon className="size-3 shrink-0 animate-spin" /> : <ListChecksIcon className="size-3 shrink-0" />}
+								{sheetsLabel(studySheets)}
+							</button>
+						)}
+						{has("extract") && (
+							<>
+								{overflow.length > 1 && <div role="separator" className="my-1 h-px bg-border" />}
+								<div role="none" className="flex items-center gap-2 px-2 pt-1.5 font-ui text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+									<WaypointsIcon className="size-3 shrink-0" />
+									{importing ? "Extracting…" : "Extract files…"}
+								</div>
+								<div role="none">
+									<p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">{NOTES_IMPORT_HINT}</p>
+								</div>
+								{choices.map(([label, input]) => (
+									<button
+										key={label}
+										type="button"
+										role="menuitem"
+										data-testid={`graph-chrome-more-extract-${label.toLowerCase()}`}
+										onClick={run(() => input.current?.click())}
+										className={item}
+									>
+										{label}
+									</button>
+								))}
+							</>
+						)}
+					</div>
+				</MenuShell>
+			)}
+		</div>
+	);
+}
+
 /** The top-chrome actions row's body (empty-graph chrome wave, owner
  *  2026-09-25): Import Notes renders ALWAYS (graph enabled) — it's the
  *  one action that works on an empty graph, the entry point itself;
@@ -846,7 +1120,10 @@ function GraphSettingsControl({
  *  controls are lies — the honesty principle). The two gated controls
  *  fade in on their mount (graph-chrome-fade-in, globals.css — the
  *  appear-once transition as the first nodes land). Exported pure for
- *  the empty/populated SSR pins (the DeleteNodeBody pattern). */
+ *  the empty/populated SSR pins (the DeleteNodeBody pattern).
+ *  Fork (owner, 2026-12-06): `fit` (fitGraphChrome) drops the actions'
+ *  text and moves the ones that do not fit into a "⋯" menu; off-flow
+ *  probes measure every action with its text for that decision. */
 export function GraphChromeRow({
 	isEmpty,
 	query,
@@ -859,6 +1136,8 @@ export function GraphChromeRow({
 	changeSettings,
 	onOpenChains,
 	studySheets,
+	heatmap,
+	fit = { compact: false, visible: Number.POSITIVE_INFINITY },
 }: {
 	isEmpty: boolean;
 	query: string;
@@ -877,11 +1156,54 @@ export function GraphChromeRow({
 	/** Fork: study sheets (docs/study-sheets.md) — "Generate missing
 	 *  sheets", shown while some node has no sheet or sheets are queued. */
 	studySheets?: { missing: number; pending: number; onGenerate: () => void };
+	/** Fork: memory heatmap (docs/questions-and-mastery.md) — colors the
+	 *  nodes by their continuous retrievability R(t). */
+	heatmap?: { on: boolean; onToggle: () => void };
+	/** Fork: how the row fits its room (fitGraphChrome). `compact`: the
+	 *  actions' text turns sr-only (still their accessible name) and the
+	 *  tooltips show those names. `visible`: how many actions stay in the
+	 *  row, from the left; the rest are in the "⋯" menu. */
+	fit?: GraphChromeFit;
 }) {
+	const { compact } = fit;
+	const label = compact ? "sr-only" : undefined;
+	const showSheets = !isEmpty && studySheets !== undefined && (studySheets.missing > 0 || studySheets.pending > 0);
+	// The actions in row order, each with the text its pill shows.
+	const actions: { key: GraphChromeActionKey; text: string }[] = [
+		{ key: "chains", text: "Chains" },
+		...(!isEmpty && heatmap ? [{ key: "heatmap" as const, text: "Memory heatmap" }] : []),
+		...(showSheets && studySheets ? [{ key: "sheets" as const, text: sheetsLabel(studySheets) }] : []),
+		{ key: "extract", text: importing ? "Extracting…" : "Extract files…" },
+	];
+	const inRow = new Set(actions.slice(0, fit.visible).map((action) => action.key));
+	const overflow = actions.slice(fit.visible).map((action) => action.key);
+	// The search keeps its floor while any action can still give up room.
+	const searchFloor = !(compact && fit.visible === 0);
 	return (
 		<>
+			{/* Off-flow probes: each action's pill with its text, then one
+			    icon-only pill. Invisible, never focusable, no drag-mask hole
+			    (plugin-chrome.tsx's probe pattern); fitGraphChrome reads them. */}
+			<div data-graph-chrome-probes="" aria-hidden="true" className="pointer-events-none invisible fixed left-0 top-0 flex w-max gap-2">
+				{actions.map((action) => (
+					<div key={action.key} data-probe-full="" className={CHROME_PILL}>
+						<span className={CHROME_BUTTON}>
+							<span className="size-3 shrink-0" />
+							<span>{action.text}</span>
+						</span>
+					</div>
+				))}
+				<div data-probe-icon="" className={CHROME_PILL}>
+					<span className={CHROME_BUTTON}>
+						<span className="size-3 shrink-0" />
+					</span>
+				</div>
+			</div>
 			{!isEmpty && (
-				<div className="graph-chrome-fade-in w-56 min-w-0 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+				<div
+					data-graph-chrome-search=""
+					className={`graph-chrome-fade-in w-56 ${searchFloor ? "min-w-36" : "min-w-0"} shrink ${CHROME_PILL}`}
+				>
 					<Hint
 						// ⌘F focuses node search (surface-scoped registry action).
 						label="Search nodes"
@@ -908,39 +1230,74 @@ export function GraphChromeRow({
 			)}
 			{/* The chain table (chains overlay, owner plan 2026-09-29). Own
 			    container (36px band), between the search and Import. */}
-			<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
-					<Hint label="Every reasoning chain" side="bottom">
+			{inRow.has("chains") && (
+				<div data-graph-chrome-action="chains" className={`graph-chrome-fade-in shrink-0 ${CHROME_PILL}`}>
+					<Hint label={compact ? "Chains" : "Every reasoning chain"} side="bottom">
 						<button
 							type="button"
 							onClick={onOpenChains}
 							data-testid="open-chain-table"
-							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
+							className={`${CHROME_BUTTON} text-muted-foreground transition-colors hover:bg-accent`}
 						>
 							<ListTreeIcon className="size-3" />
-							Chains
+							<span data-graph-chrome-label="" className={label}>Chains</span>
 						</button>
 					</Hint>
 				</div>
+			)}
+			{/* Fork: memory heatmap (docs/questions-and-mastery.md). */}
+			{inRow.has("heatmap") && heatmap && (
+				<div data-graph-chrome-action="heatmap" className={`graph-chrome-fade-in shrink-0 ${CHROME_PILL}`}>
+					<Hint label={compact ? "Memory heatmap" : heatmap.on ? "Back to the usual node colors" : "Color the nodes by how well you still remember them"} side="bottom">
+						<button
+							type="button"
+							onClick={heatmap.onToggle}
+							aria-pressed={heatmap.on}
+							data-testid="graph-memory-heatmap"
+							className={`${CHROME_BUTTON} transition-colors hover:bg-accent ${heatmap.on ? "bg-accent text-foreground" : "text-muted-foreground"}`}
+						>
+							<ThermometerIcon className="size-3" />
+							<span data-graph-chrome-label="" className={label}>Memory heatmap</span>
+						</button>
+					</Hint>
+				</div>
+			)}
 			{/* Fork: study sheets (docs/study-sheets.md). */}
-			{!isEmpty && studySheets && (studySheets.missing > 0 || studySheets.pending > 0) && (
-				<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
-					<Hint label={studySheets.pending > 0 ? "Study sheets are being written" : "Write the study sheets of the nodes that have none"} side="bottom">
+			{inRow.has("sheets") && studySheets && (
+				<div data-graph-chrome-action="sheets" className={`graph-chrome-fade-in shrink-0 ${CHROME_PILL}`}>
+					<Hint
+						label={compact
+							? sheetsLabel(studySheets)
+							: studySheets.pending > 0 ? "Study sheets are being written" : "Write the study sheets of the nodes that have none"}
+						side="bottom"
+					>
 						<button
 							type="button"
 							onClick={studySheets.onGenerate}
 							disabled={studySheets.pending > 0}
 							data-testid="generate-missing-sheets"
-							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
+							className={`${CHROME_BUTTON} text-muted-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent`}
 						>
 							{studySheets.pending > 0 ? <Loader2Icon className="size-3 animate-spin" /> : <ListChecksIcon className="size-3" />}
-							{studySheets.pending > 0 ? `Generating sheets… (${studySheets.pending})` : `Generate missing sheets (${studySheets.missing})`}
+							<span data-graph-chrome-label="" className={label}>{sheetsLabel(studySheets)}</span>
 						</button>
 					</Hint>
 				</div>
 			)}
 			{/* Import notes — its own container (36px, header band); ALWAYS
-			    rendered (the empty-graph ruling above — the entry point). */}
-			<NotesImportControl importing={importing} onImportFiles={onImportFiles} />
+			    rendered (the empty-graph ruling above — the entry point),
+			    in the row or, when it no longer fits, in the "⋯" menu. */}
+			{inRow.has("extract") && <NotesImportControl importing={importing} onImportFiles={onImportFiles} compact={compact} />}
+			{overflow.length > 0 && (
+				<GraphChromeMore
+					overflow={overflow}
+					onOpenChains={onOpenChains}
+					heatmap={heatmap}
+					studySheets={studySheets}
+					importing={importing}
+					onImportFiles={onImportFiles}
+				/>
+			)}
 			{!isEmpty && (
 				// Rendering settings — own component; the gear toggles it. The
 				// gear sits at the far right (owner, round 3) so its panel drops
@@ -1061,6 +1418,25 @@ export function GraphView({
 	const cardRef = useRef<HTMLDivElement | null>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
+	// Fork: memory heatmap (docs/questions-and-mastery.md).
+	const [heatmapOn, setHeatmapOn] = useState(() => {
+		try {
+			return typeof window !== "undefined" && window.sessionStorage.getItem(MEMORY_HEATMAP_STORAGE_KEY) === "1";
+		} catch {
+			return false;
+		}
+	});
+	const toggleHeatmap = useCallback(() => {
+		setHeatmapOn((on) => {
+			try {
+				window.sessionStorage.setItem(MEMORY_HEATMAP_STORAGE_KEY, on ? "0" : "1");
+			} catch {
+				/* storage denied: the toggle is not remembered */
+			}
+			return !on;
+		});
+	}, []);
+	const graphMastery = useGraphMasteryMap(heatmapOn);
 	const [selected, setSelected] = useState<Selection | null>(null);
 	// The latest snapshot for the renderer's click callbacks (they are
 	// constructed once, so they read through this ref, never a closure).
@@ -1691,6 +2067,30 @@ export function GraphView({
 		rendererRef.current?.setActiveNode(sheetPanel.open ? sheetPanel.nodeId : null);
 	}, [sheetPanel.open, sheetPanel.nodeId, isEmpty]);
 
+	// Fork: memory heatmap (docs/questions-and-mastery.md) — per-node colors
+	// from R(t), on their own channel (no setData: the sim and any drag
+	// survive). R is quantized to 2% so the canvas batches few fill paths.
+	useEffect(() => {
+		const renderer = rendererRef.current;
+		if (!renderer) return;
+		if (!heatmapOn || !snapshot) {
+			renderer.setNodeColors(null);
+			return;
+		}
+		const colorsById = new Map<string, string>();
+		for (const node of snapshot.nodes) {
+			if (isImpNodeId(node.id)) continue;
+			const r = graphMastery?.get(graphEntityKey(node.id))?.freshness?.retrievability ?? null;
+			colorsById.set(node.id, retrievabilityHeatHex(r === null ? null : Math.round(r * 50) / 50, resolvedMode));
+		}
+		renderer.setNodeColors(colorsById);
+	}, [heatmapOn, graphMastery, snapshot, resolvedMode, isEmpty]);
+
+	// Fork: how the top-right chrome row fits its room (owner, 2026-12-06).
+	const chromeRowRef = useRef<HTMLDivElement>(null);
+	const chromeRulerRef = useRef<HTMLDivElement>(null);
+	const chromeFit = useGraphChromeFit(chromeRowRef, chromeRulerRef);
+
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Measure before paint, then keep
 	// the same placement policy when rich content or the container resizes.
@@ -1815,14 +2215,38 @@ export function GraphView({
 			    The width cap lives HERE on the absolute element (100% resolves
 			    against the full-bleed parent) — the row NEVER wraps (owner
 			    rejected the two-row fold); in narrow windows the search is
-			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
+			    the flexible element and shrinks instead. The cap reserves the
+			    home header's left cluster (--lh-home-left-chrome, home.tsx).
+			    Fork (owner, 2026-12-06): when even a 9rem search leaves the
+			    row too wide, the buttons go icon-only, then into a "⋯" menu
+			    one by one (fitGraphChrome). */}
+			{/* The row's room, resolved by the same CSS as the column below:
+			    from the header's left cluster to the right gutter. Invisible,
+			    zero-height and off the drag mask — only measured. */}
+			<div
+				ref={chromeRulerRef}
+				aria-hidden="true"
+				data-testid="graph-chrome-ruler"
+				style={{ left: "var(--lh-home-left-chrome, 5rem)" }}
+				className="lh-wco-floating pointer-events-none invisible absolute right-2 top-2 h-0"
+			/>
+			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%_-_0.5rem_-_var(--lh-home-left-chrome,5rem))] flex-col items-end gap-2">
 			{/* z-20 (2026-09-20): the row paints above the cost number below
 			    it — without this, the later-in-DOM cost control layered over
 			    the settings/coverage dropdowns (owner report), still hoverable
 			    and clickable on top of them. The row is a stacking context, so
 			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="relative z-20 flex min-w-0 items-start gap-2">
+			{/* max-w-full: the row is held to the column's cap, so the search
+			    (the flexible item) really shrinks — a flex row's intrinsic
+			    width would otherwise count the search's full 14rem in some
+			    Chromium versions. justify-end: anything that still cannot fit
+			    overflows on the left, never over a side panel on the right. */}
+			<div
+				ref={chromeRowRef}
+				data-compact={chromeFit.compact}
+				data-visible-actions={Number.isFinite(chromeFit.visible) ? chromeFit.visible : undefined}
+				className="relative z-20 flex min-w-0 max-w-full items-start justify-end gap-2"
+			>
 				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
 				    Import Notes always — the empty graph's entry point; search +
 				    settings only when nodes exist, fading in on their mount. */}
@@ -1842,9 +2266,12 @@ export function GraphView({
 					settings={settings}
 					changeSettings={changeSettings}
 					onOpenChains={() => setChainsOpen(true)}
+					fit={chromeFit}
 					studySheets={sheetOverview ? { missing: sheetOverview.missingCount, pending: sheetsPending, onGenerate: generateMissingSheets } : undefined}
+					heatmap={{ on: heatmapOn, onToggle: toggleHeatmap }}
 				/>
 			</div>
+			{heatmapOn && !isEmpty && <MemoryHeatmapLegend />}
 
 			<NotesImportErrors errors={notesImport.errors} />
 			<NotesImportNotices notices={notesImport.notices} />

@@ -6,7 +6,7 @@
  * file. Ledger updates are serialized in-process: concurrent callers never
  * interleave a read-modify-write.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PATHS } from "../../../config.ts";
@@ -26,9 +26,11 @@ import { parseAnkiSettings } from "../../core/anki/settings.ts";
 const ANKI_SETTINGS_VERSION = 2;
 
 const SETTINGS = Symbol.for("lh.anki.settings");
+const LEDGER_CACHE = Symbol.for("lh.anki.ledger.cache");
 const LEDGER_CHAIN = Symbol.for("lh.anki.ledger.chain");
 type SettingsState = { file: string; mtimeMs: number; settings: AnkiSettings };
-const globalState = globalThis as typeof globalThis & { [SETTINGS]?: SettingsState; [LEDGER_CHAIN]?: Promise<unknown> };
+type LedgerState = { file: string; mtimeNs: bigint; size: bigint; ledger: AnkiLedger };
+const globalState = globalThis as typeof globalThis & { [SETTINGS]?: SettingsState; [LEDGER_CACHE]?: LedgerState; [LEDGER_CHAIN]?: Promise<unknown> };
 
 let temporaryCount = 0;
 function temporaryFile(file: string): string {
@@ -134,11 +136,28 @@ function normalizedRecord(value: unknown): AnkiCardRecord | null {
  */
 export function readAnkiLedger(): AnkiLedger {
 	const file = ankiLedgerFile();
+	let st: BigIntStats;
+	try {
+		st = statSync(file, { bigint: true });
+	} catch (cause) {
+		if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+			globalState[LEDGER_CACHE] = undefined;
+			return { version: 1, cards: [] };
+		}
+		throw cause;
+	}
+	const cached = globalState[LEDGER_CACHE];
+	if (cached && cached.file === file && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+		return cached.ledger;
+	}
 	let text: string;
 	try {
 		text = readFileSync(file, "utf8");
 	} catch (cause) {
-		if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return { version: 1, cards: [] };
+		if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+			globalState[LEDGER_CACHE] = undefined;
+			return { version: 1, cards: [] };
+		}
 		throw cause;
 	}
 	let parsed: unknown;
@@ -154,10 +173,13 @@ export function readAnkiLedger(): AnkiLedger {
 			// Another reader moved it first.
 			if ((cause as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw cause;
 		}
+		globalState[LEDGER_CACHE] = undefined;
 		console.error(`[anki] the card ledger could not be read; moved aside and starting empty: ${file}`);
 		return { version: 1, cards: [] };
 	}
-	return { version: 1, cards: stored.cards.map(normalizedRecord).filter((record): record is AnkiCardRecord => record !== null) };
+	const ledger: AnkiLedger = { version: 1, cards: stored.cards.map(normalizedRecord).filter((record): record is AnkiCardRecord => record !== null) };
+	globalState[LEDGER_CACHE] = { file, mtimeNs: st.mtimeNs, size: st.size, ledger };
+	return ledger;
 }
 
 /** How long a refused rename is retried, and the longest pause between tries. */
@@ -177,6 +199,12 @@ async function writeLedger(ledger: AnkiLedger): Promise<void> {
 		for (let pause = 25; ; pause = Math.min(pause * 2, RENAME_MAX_PAUSE_MS)) {
 			try {
 				await rename(temporary, file);
+				try {
+					const st = statSync(file, { bigint: true });
+					globalState[LEDGER_CACHE] = { file, mtimeNs: st.mtimeNs, size: st.size, ledger: structuredClone({ version: 1, cards: ledger.cards }) };
+				} catch {
+					globalState[LEDGER_CACHE] = undefined;
+				}
 				return;
 			} catch (cause) {
 				const code = (cause as NodeJS.ErrnoException | null)?.code;
@@ -217,7 +245,7 @@ function changedChats(before: RecordSnapshot, after: RecordSnapshot): Set<string
 export function updateAnkiLedger<T>(mutate: (ledger: AnkiLedger) => T | Promise<T>): Promise<T> {
 	const previous = globalState[LEDGER_CHAIN] ?? Promise.resolve();
 	const run = previous.then(async () => {
-		const ledger = readAnkiLedger();
+		const ledger = structuredClone(readAnkiLedger());
 		const before = serialized(ledger);
 		const records = recordSnapshot(ledger.cards);
 		const result = await mutate(ledger);

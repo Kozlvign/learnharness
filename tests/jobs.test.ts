@@ -1596,12 +1596,13 @@ describe("prompt composition", () => {
 		// docs/reading-flow.md: raised from 66k when the delivery doctrine P1–P4
 		// brought it to ~66.6k; raised from 68k to 78k after multi-plan Atlas,
 		// living glossary, and E6/E9/V3 hint & terminology rules brought it to
-		// ~74.3k).
+		// ~74.3k; docs/multimodal-explainers.md: raised from 78k to 80k after
+		// the multimodal explainer doctrine M1–M3 brought it to ~78.7k).
 		for (const f of fs.readdirSync("src/agent/prompts").filter((f) => /^\d+-[\w.-]+\.md$/.test(f))) {
 			const body = fs.readFileSync(`src/agent/prompts/${f}`, "utf-8").trim();
 			assert.ok(body.length <= 8_000, `fragment ${f} is ${body.length} chars — over the 8k guard`);
 		}
-		assert.ok(composeInstructions("teacher").length <= 78_000, "composed system prompt over the 78k guard");
+		assert.ok(composeInstructions("teacher").length <= 80_000, "composed system prompt over the 80k guard");
 	});
 });
 

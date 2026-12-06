@@ -11,7 +11,8 @@
  *   <data>/mastery/sync.json      what was folded: each session file's
  *                                 signature, the flashcards file's, the
  *                                 reset cutoff, dates
- *   <data>/mastery/snapshot.json  the last replay (a cache; rebuilt freely)
+ *   <data>/mastery/snapshot.json  the last replay and the FSRS calibration
+ *                                 (a cache; rebuilt freely)
  *   <data>/mastery/settings.json  on/off (settings.ts)
  *
  * The ledger is independent of the sessions: deleting a session keeps its
@@ -50,10 +51,12 @@ import {
 	type MasteryEntity,
 	type MasteryEvent,
 	type MasteryEventDraft,
+	type MasteryRetest,
 } from "../../core/mastery/contract.ts";
 import { buildMasteryDag, graphDagEdges, type MasteryDagEdge } from "../../core/mastery/dag.ts";
 import { extendMasteryReplay, replayMastery, type MasteryReplay } from "../../core/mastery/engine.ts";
 import { DEFAULT_DAY_START_HOUR, defaultDayKeyOf } from "../../core/mastery/freshness.ts";
+import { calibrateFsrsParams, FSRS_CALIBRATION_MIN_RETESTS, type FsrsCalibration } from "../../core/mastery/fsrs.ts";
 import { buildMasteryOverview, masteryEntityView, type MasteryEntityView, type MasteryLedgerView } from "../../core/mastery/views.ts";
 import { masteryContextNote } from "../../core/mastery/context.ts";
 import { writeFileAtomicSync } from "../../store/atomic-write.ts";
@@ -190,10 +193,12 @@ interface SnapshotCache {
 const EVENTS_CACHE = Symbol.for("lh.mastery.events");
 const SNAPSHOT_CACHE = Symbol.for("lh.mastery.snapshot");
 const FILES_CACHE = Symbol.for("lh.mastery.files");
+const CALIBRATION_CACHE = Symbol.for("lh.mastery.calibration");
 const globalState = globalThis as typeof globalThis & {
 	[EVENTS_CACHE]?: EventsCache;
 	[SNAPSHOT_CACHE]?: SnapshotCache;
 	[FILES_CACHE]?: Map<string, { signature: string; value: unknown }>;
+	[CALIBRATION_CACHE]?: { retests: number; calibration: FsrsCalibration };
 };
 
 /** A JSON file's parsed content, cached by its signature: the entities and
@@ -208,6 +213,26 @@ function readJsonCached(target: string): unknown {
 	if (signatureOf(target) === signature) cache.set(target, { signature, value });
 	else cache.delete(target);
 	return value;
+}
+
+/** The FSRS curve is refitted once this many re-tests were added (or removed). */
+export const FSRS_RECALIBRATE_EVERY_RETESTS = 5;
+
+/** The learner's FSRS calibration, refitted when the re-tests grew by 5 or
+ *  more, shrank, or just reached the minimum a fit needs. */
+function calibrationFor(retests: readonly MasteryRetest[]): FsrsCalibration {
+	const cached = globalState[CALIBRATION_CACHE];
+	if (
+		cached &&
+		retests.length >= cached.retests &&
+		retests.length - cached.retests < FSRS_RECALIBRATE_EVERY_RETESTS &&
+		!(cached.retests < FSRS_CALIBRATION_MIN_RETESTS && retests.length >= FSRS_CALIBRATION_MIN_RETESTS)
+	) {
+		return cached.calibration;
+	}
+	const calibration = calibrateFsrsParams(retests, { at: new Date().toISOString() });
+	globalState[CALIBRATION_CACHE] = { retests: retests.length, calibration };
+	return calibration;
 }
 
 const LEGACY_VERDICT_SUFFIX = ":verdict";
@@ -369,6 +394,31 @@ export function masteryScopeOf(keys: Iterable<string>): { chatIds: string[]; kin
 		for (const linked of equivalentKeysOf(index, key)) add(linked);
 	}
 	return { chatIds: [...chatIds].sort(), kinds: [...kinds].sort() };
+}
+
+/**
+ * Add the answer time to events already in the ledger that were recorded
+ * without one (bank answers from before the fluency axis). Each event is
+ * appended again under the same id, dedupe key and recorded time, so the
+ * later line wins and links to the event (an attempt's `masteryEventId`)
+ * hold. Events that already carry a time are left alone. Returns how many
+ * were amended.
+ */
+export function amendMasteryEventsElapsedMs(
+	amendments: ReadonlyArray<{ dedupeKey: string; elapsedMs: number }>,
+	options: { announce?: boolean } = {},
+): number {
+	const cache = eventsCache();
+	const events: MasteryEvent[] = [];
+	for (const amendment of amendments) {
+		const current = cache.byKey.get(amendment.dedupeKey);
+		if (!current || current.elapsedMs !== undefined) continue;
+		const event = parseMasteryEvent({ ...current, elapsedMs: amendment.elapsedMs });
+		if (event?.elapsedMs !== undefined) events.push(event);
+	}
+	appendEvents(events);
+	if (events.length > 0 && options.announce !== false) announceMastery();
+	return events.length;
 }
 
 // ─── entities and sync bookkeeping ──────────────────────────────────────────
@@ -902,6 +952,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 				states: replay.states,
 				transitions: replay.transitions,
 				retests: replay.retests,
+				calibration: calibrationFor(replay.retests),
 			};
 			globalState[SNAPSHOT_CACHE] = { signature, view, replay, baseSignature, events: cache, epoch: cache.epoch, appendedCount: cache.appended.length };
 			if (fresh.length > 0) scheduleSnapshotFlush();
@@ -927,6 +978,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 		dag,
 		bridges,
 		dayKeyOf,
+		calibration: calibrationFor(replay.retests),
 	};
 	globalState[SNAPSHOT_CACHE] = { signature, view, replay, baseSignature, events: cache, epoch: cache.epoch, appendedCount: cache.appended.length };
 	scheduleSnapshotFlush();
@@ -978,6 +1030,7 @@ export async function flushMasterySnapshot(): Promise<void> {
 		states: [...cached.view.states.values()],
 		transitions: cached.view.transitions,
 		retests: cached.view.retests,
+		calibration: cached.view.calibration,
 	})}\n`;
 	const temp = `${target}.tmp-${crypto.randomUUID()}`;
 	const run = (async () => {
@@ -1009,6 +1062,7 @@ export function resetMastery(options: { rebuild?: boolean } = {}, sources: Maste
 	delete globalState[EVENTS_CACHE];
 	delete globalState[SNAPSHOT_CACHE];
 	delete globalState[FILES_CACHE];
+	delete globalState[CALIBRATION_CACHE];
 	const sync: SyncFile = {
 		version: MASTERY_SYNC_VERSION,
 		chats: {},
@@ -1145,6 +1199,7 @@ export function clearMasteryCacheForTests(): void {
 	delete globalState[EVENTS_CACHE];
 	delete globalState[SNAPSHOT_CACHE];
 	delete globalState[FILES_CACHE];
+	delete globalState[CALIBRATION_CACHE];
 	delete (globalThis as Record<symbol, unknown>)[BRIDGE_CACHE];
 }
 

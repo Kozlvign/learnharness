@@ -1,8 +1,9 @@
 /**
  * Mastery views (fork feature, docs/questions-and-mastery.md): what the API
  * returns, built from a replayed ledger. Entity snapshots joined with their
- * states, freshness at read time, the root-cause radar, the history of one
- * entity, and the evolution analytics. Pure; browser-safe.
+ * states, freshness (R(t), with the learner's calibrated curve) and fluency
+ * at read time, the root-cause radar, the history of one entity, and the
+ * evolution analytics. Pure; browser-safe.
  */
 
 import {
@@ -14,6 +15,7 @@ import {
 	type MasteryEntityKind,
 	type MasteryEntityState,
 	type MasteryEvent,
+	type MasteryFluency,
 	type MasteryFreshness,
 	type MasteryNextGate,
 	type MasteryRetest,
@@ -36,7 +38,9 @@ import {
 import type { MasteryBridgeIndex, MasteryBridgeOrigin } from "./bridge.ts";
 import { findRootCauseSuspects, type MasteryDag, type RootCauseReport } from "./dag.ts";
 import { computeNextGate, emptyMasteryState } from "./engine.ts";
-import { computeFreshness, DAY_MS } from "./freshness.ts";
+import { computeFluency } from "./fluency.ts";
+import { computeFreshness, DAY_MS, type FreshnessCalibration } from "./freshness.ts";
+import { DEFAULT_FSRS_CALIBRATION, type FsrsCalibration } from "./fsrs.ts";
 
 /** The replayed ledger a view is built from. */
 export interface MasteryLedgerView {
@@ -50,6 +54,8 @@ export interface MasteryLedgerView {
 	bridges?: MasteryBridgeIndex;
 	/** Optional study-day resolver matching the replay options. */
 	dayKeyOf?: (ms: number) => string;
+	/** The FSRS curve fitted on the learner's re-tests (default curve when absent). */
+	calibration?: FsrsCalibration;
 }
 
 export interface MasteryEntityView extends MasteryEntity {
@@ -61,6 +67,8 @@ export interface MasteryEntityView extends MasteryEntity {
 	lastEventAt: string | null;
 	lastGradedAt: string | null;
 	freshness: MasteryFreshness | null;
+	/** How effortless its correct answers are (null without a timed answer). */
+	fluency: MasteryFluency | null;
 	openGaps: string[];
 	counts: MasteryCounts;
 	missClasses: MasteryEntityState["missClasses"];
@@ -113,11 +121,19 @@ function fallbackEntity(key: string, state: MasteryEntityState | undefined): Mas
 	};
 }
 
+export interface MasteryEntityViewContext {
+	/** The learner's calibrated curve, for freshness. */
+	calibration?: FreshnessCalibration | null;
+	/** The prerequisite DAG, for the fluency's out-degree. */
+	dag?: MasteryDag | null;
+}
+
 export function masteryEntityView(
 	entity: MasteryEntity,
 	state: MasteryEntityState | undefined,
 	nowMs: number,
 	dayKeyOf?: (ms: number) => string,
+	context: MasteryEntityViewContext = {},
 ): MasteryEntityView {
 	const s = state ?? emptyMasteryState(entity.key);
 	const recentExecutiveSlips = trailingExecutiveSlips(s.recentGraded);
@@ -130,7 +146,8 @@ export function masteryEntityView(
 		highestRung: s.highestRung,
 		lastEventAt: s.lastEventAt,
 		lastGradedAt: s.lastGradedAt,
-		freshness: computeFreshness(s, nowMs),
+		freshness: computeFreshness(s, nowMs, context.calibration),
+		fluency: computeFluency(s, context.dag),
 		openGaps: [...s.openGaps],
 		counts: { ...s.counts },
 		missClasses: { ...s.missClasses },
@@ -179,6 +196,8 @@ export interface MasteryOverview {
 	freshness: Record<FreshnessState, number>;
 	entities: MasteryEntityView[];
 	rootCauses: RootCauseReport[];
+	/** The FSRS memory curve freshness was read with (fsrs.ts). */
+	calibration: FsrsCalibration;
 }
 
 export function buildMasteryOverview(ledger: MasteryLedgerView, nowMs: number, filter: MasteryOverviewFilter = {}): MasteryOverview {
@@ -189,7 +208,9 @@ export function buildMasteryOverview(ledger: MasteryLedgerView, nowMs: number, f
 				(!filter.chatId || entity.chatId === filter.chatId) &&
 				(!filter.keys || filter.keys.has(entity.key)),
 		)
-		.map((entity) => masteryEntityView(entity, ledger.states.get(entity.key), nowMs, ledger.dayKeyOf))
+		.map((entity) =>
+			masteryEntityView(entity, ledger.states.get(entity.key), nowMs, ledger.dayKeyOf, { calibration: ledger.calibration, dag: ledger.dag }),
+		)
 		.sort(compareViews);
 	const keys = new Set(views.map((view) => view.key));
 	const freshness = Object.fromEntries(FRESHNESS_STATES.map((state) => [state, 0])) as Record<FreshnessState, number>;
@@ -200,7 +221,10 @@ export function buildMasteryOverview(ledger: MasteryLedgerView, nowMs: number, f
 		counts: stageCountsByKind(views),
 		freshness,
 		entities: views,
-		rootCauses: findRootCauseSuspects(ledger.states, ledger.dag, nowMs).filter((report) => keys.has(report.entityKey)),
+		rootCauses: findRootCauseSuspects(ledger.states, ledger.dag, nowMs, { calibration: ledger.calibration }).filter((report) =>
+			keys.has(report.entityKey),
+		),
+		calibration: ledger.calibration ?? DEFAULT_FSRS_CALIBRATION,
 	};
 }
 
@@ -246,14 +270,16 @@ export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string,
 			kind: otherEntity.kind,
 			title: otherEntity.title,
 			stage: otherState?.stage ?? "not_started",
-			freshness: otherState ? (computeFreshness(otherState, nowMs)?.state ?? null) : null,
+			freshness: otherState ? (computeFreshness(otherState, nowMs, ledger.calibration)?.state ?? null) : null,
 			...(otherEntity.missing ? { missing: otherEntity.missing } : {}),
 		};
 	};
 	const limit = Math.max(1, Math.min(1000, options.limit ?? 200));
-	const rootCause = state ? (findRootCauseSuspects(ledger.states, ledger.dag, nowMs).find((report) => report.entityKey === key) ?? null) : null;
+	const rootCause = state
+		? (findRootCauseSuspects(ledger.states, ledger.dag, nowMs, { calibration: ledger.calibration }).find((report) => report.entityKey === key) ?? null)
+		: null;
 	return {
-		entity: masteryEntityView(entity, state, nowMs, ledger.dayKeyOf),
+		entity: masteryEntityView(entity, state, nowMs, ledger.dayKeyOf, { calibration: ledger.calibration, dag: ledger.dag }),
 		events: ledger.events
 			.filter((event) => event.entityKeys.includes(key))
 			.sort((a, b) => b.at.localeCompare(a.at) || b.recordedAt.localeCompare(a.recordedAt))
@@ -333,6 +359,9 @@ export function buildMasteryTimeline(ledger: MasteryLedgerView, nowMs: number, q
 		),
 		calibration: calibrationOf(scopedEvents.filter((event) => event.at >= from)),
 		misses: missProfileOf(scopedEvents, { from }),
-		retention: retentionOf(ledger.retests.filter((retest) => keys.has(retest.entityKey)), { from }),
+		retention: retentionOf(ledger.retests.filter((retest) => keys.has(retest.entityKey)), {
+			from,
+			calibration: ledger.calibration ?? DEFAULT_FSRS_CALIBRATION,
+		}),
 	};
 }

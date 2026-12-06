@@ -32,11 +32,13 @@ export function ankiQuestionCardShown(
 export function AnkiQuestionCard({ chatId, toolCallId }: { chatId: string; toolCallId: string }) {
 	const cardId = useMemo(() => ankiCardId(`${chatId}:${toolCallId}`), [chatId, toolCallId]);
 	const live = useAnkiCardLive(cardId);
-	const { read, record } = live;
+	const { read, record, hasSession } = live;
 	useServerEvent("anki-changed", (event) => {
-		if (event.chatId === chatId) void read();
+		if (!hasSession && event.chatId === chatId) void read();
 	});
-	useServerResync(() => void read());
+	useServerResync(() => {
+		if (!hasSession) void read();
+	});
 	if (!ankiQuestionCardShown(record)) return null;
 	return <AnkiCardChipView inline input={{ reason: "mistake", ...record.card }} {...live.viewProps} />;
 }

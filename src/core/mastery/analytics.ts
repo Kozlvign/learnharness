@@ -19,6 +19,7 @@ import {
 } from "./contract.ts";
 import { confidenceBandOfEvent } from "./engine.ts";
 import { DAY_MS } from "./freshness.ts";
+import { DEFAULT_FSRS_CALIBRATION, type FsrsCalibration } from "./fsrs.ts";
 
 export type StageCounts = Record<MasteryStage, number>;
 
@@ -191,18 +192,44 @@ export interface RetentionBucket {
 	rate: number | null;
 }
 
+/** Re-tests grouped by elapsed time over the stability they had (t / S),
+ *  the R(t) curve's own axis. */
+export interface RetentionStabilityBucket {
+	/** Upper bound of t / S; null = no bound. */
+	maxRatio: number | null;
+	retests: number;
+	held: number;
+	rate: number | null;
+	/** Mean t / S of the bucket's re-tests (where to plot it). */
+	meanRatio: number | null;
+}
+
 export interface RetentionReport {
 	retests: number;
 	held: number;
 	rate: number | null;
 	byElapsed: RetentionBucket[];
+	byStability: RetentionStabilityBucket[];
+	/** The FSRS memory curve fitted on the learner's re-tests (fsrs.ts). */
+	calibration: FsrsCalibration;
 }
 
+/** Upper bounds of the t / S buckets. */
+export const RETENTION_STABILITY_RATIOS: readonly number[] = [0.5, 1, 2, 4];
+
 /** How spaced re-tests of proficient and mastered entities turned out, by
- *  how long it had been. */
-export function retentionOf(retests: readonly MasteryRetest[], options: { bucketDays?: readonly number[]; from?: string } = {}): RetentionReport {
+ *  how long it had been (in days, and over the stability they had). */
+export function retentionOf(
+	retests: readonly MasteryRetest[],
+	options: { bucketDays?: readonly number[]; from?: string; calibration?: FsrsCalibration } = {},
+): RetentionReport {
 	const edges = [...(options.bucketDays ?? [3, 7, 30])].sort((a, b) => a - b);
 	const buckets: RetentionBucket[] = [...edges.map((maxDays) => ({ maxDays, retests: 0, held: 0, rate: null })), { maxDays: null, retests: 0, held: 0, rate: null }];
+	const byStability: RetentionStabilityBucket[] = [
+		...RETENTION_STABILITY_RATIOS.map((maxRatio) => ({ maxRatio, retests: 0, held: 0, rate: null, meanRatio: null })),
+		{ maxRatio: null, retests: 0, held: 0, rate: null, meanRatio: null },
+	];
+	const ratioSums = byStability.map(() => 0);
 	let total = 0;
 	let held = 0;
 	for (const retest of retests) {
@@ -212,9 +239,28 @@ export function retentionOf(retests: readonly MasteryRetest[], options: { bucket
 		const bucket = buckets.find((candidate) => candidate.maxDays === null || retest.elapsedDays <= candidate.maxDays)!;
 		bucket.retests += 1;
 		if (retest.held) bucket.held += 1;
+		if (retest.stabilityBefore > 0) {
+			const ratio = retest.elapsedDays / retest.stabilityBefore;
+			const index = byStability.findIndex((candidate) => candidate.maxRatio === null || ratio <= candidate.maxRatio);
+			byStability[index]!.retests += 1;
+			if (retest.held) byStability[index]!.held += 1;
+			ratioSums[index]! += ratio;
+		}
 	}
-	for (const bucket of buckets) bucket.rate = bucket.retests > 0 ? Math.round((bucket.held / bucket.retests) * 1000) / 1000 : null;
-	return { retests: total, held, rate: total > 0 ? Math.round((held / total) * 1000) / 1000 : null, byElapsed: buckets };
+	const rateOf = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 1000 : null);
+	for (const bucket of buckets) bucket.rate = rateOf(bucket.held, bucket.retests);
+	byStability.forEach((bucket, index) => {
+		bucket.rate = rateOf(bucket.held, bucket.retests);
+		bucket.meanRatio = bucket.retests > 0 ? Math.round((ratioSums[index]! / bucket.retests) * 1000) / 1000 : null;
+	});
+	return {
+		retests: total,
+		held,
+		rate: rateOf(held, total),
+		byElapsed: buckets,
+		byStability,
+		calibration: options.calibration ?? DEFAULT_FSRS_CALIBRATION,
+	};
 }
 
 /** Stage counts per entity kind. */

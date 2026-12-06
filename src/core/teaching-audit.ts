@@ -25,6 +25,7 @@ import { CREATE_COURSE_TOOL } from "./course.ts";
 import { ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, atlasNodeIndex, deriveAtlasProgressLh } from "./atlas.ts";
 import type { CourseAtlas } from "./contracts/atlas.ts";
 import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
+import { EXPLAINER_TOOL, parseExplainer, type ExplainerKind } from "./explainer/contract.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
 type ToolResult = Extract<LhMessage, { role: "toolResult" }>;
@@ -151,6 +152,8 @@ export interface AuditReport {
 	ankiCards: Record<string, number>;
 	coursesCreated: { index: number; title: string; ok: boolean }[];
 	visuals: AuditVisual[];
+	/** Fork (docs/multimodal-explainers.md): count of valid explainer cards by kind. */
+	explainers: Partial<Record<ExplainerKind, number>>;
 	atlas?: AuditAtlasSummary;
 	/** Share of teach questions carrying an intent tag (0–1). */
 	tagCoverage: number;
@@ -611,21 +614,31 @@ export function auditChat(record: AuditRecord): AuditReport {
 		flags.push({ rule: "C7", index, message: `Turno de ensino terminou sem pergunta: “${clip(text, 140)}”. Conferir na transcrição: um balanço após o aluno pedir para parar é uma exceção legítima.` });
 	});
 
-	// P1/P2/P3 — delivery (fork, docs/reading-flow.md; teacher/19-delivery.md):
-	// a new step's or a repair's teaching without its core in a
-	// `> [!IMPORTANT]` callout; a worked solution written as a numbered list
-	// in prose instead of a worked_example card; a teaching turn whose visible
-	// prose runs past the concise budget. Review leads: the transcript decides.
+	// P1/P2/P3 & M1/M2/M3 — delivery & multimodality (fork, docs/reading-flow.md,
+	// docs/multimodal-explainers.md; teacher/19-delivery.md):
+	const explainers: Partial<Record<ExplainerKind, number>> = {};
+	let previousModality: string | null = null;
 	for (const turn of teachingTurns(messages, teachStart, failedOutputs, results)) {
-		if (teachesNewCore(turn) && !hasImportantCallout(turn.text)) {
+		for (const kind of turn.explainers) explainers[kind] = (explainers[kind] ?? 0) + 1;
+		const hasExplainer = turn.explainers.length > 0;
+		const visible = visibleProseLength(turn.text);
+		if (teachesNewCore(turn) && !hasExplainer && !hasImportantCallout(turn.text)) {
 			flags.push({ rule: "P1", index: turn.index, message: `Turno que ensina um passo novo ou um reparo sem o núcleo num callout > [!IMPORTANT]: “${clip(turn.text.replace(/\s+/g, " "), 100)}”.` });
 		}
 		if (!turn.workedExample) {
 			const steps = longestMathList(turn.text);
 			if (steps >= 3) flags.push({ rule: "P2", index: turn.index, message: `Lista numerada de ${steps} passos com matemática escrita em prosa, sem worked_example; conferir na transcrição se era um exemplo ou uma prova resolvidos.` });
 		}
-		const visible = visibleProseLength(turn.text);
 		if (visible > DELIVERY_PROSE_BUDGET) flags.push({ rule: "P3", index: turn.index, message: `Turno de ensino com ${visible} caracteres de prosa visível (orçamento: ${DELIVERY_PROSE_BUDGET}) fora de [!DETAILS], código e diagramas: “${clip(turn.text.replace(/\s+/g, " "), 100)}”.` });
+		if (hasExplainer && visible > EXPLAINER_PROSE_BUDGET) {
+			flags.push({ rule: "M1", index: turn.index, message: `Turno com explicador multimodal (${turn.explainers.join(", ")}) acompanhado de ${visible} caracteres de prosa (orçamento: ${EXPLAINER_PROSE_BUDGET}); evite duplicar o card em texto.` });
+		}
+		const modality = turn.explainers[0] ?? (turn.workedExample ? "worked_example" : "prose");
+		const isRepair = turn.questions.some((q) => q.intent === "repair");
+		if (isRepair && previousModality && modality === previousModality) {
+			flags.push({ rule: "M2", index: turn.index, message: `Reparo repetiu a mesma modalidade (${modality}) do turno anterior que falhou; troque de formato para reconstruir a intuição.` });
+		}
+		if (teachesNewCore(turn) || hasExplainer) previousModality = modality;
 	}
 
 	// V1 — every delivered visual/demo/shown image/inline Mermaid diagram is
@@ -707,6 +720,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 		ankiCards,
 		coursesCreated,
 		visuals,
+		explainers,
 		...(atlasSummary ? { atlas: atlasSummary } : {}),
 		tagCoverage,
 	};
@@ -716,15 +730,18 @@ export function auditChat(record: AuditRecord): AuditReport {
 
 /** P3: visible prose per teaching turn, in characters, before it reads as a wall. */
 export const DELIVERY_PROSE_BUDGET = 1800;
+/** M1: visible prose budget when the turn already presents an `explainer` card. */
+export const EXPLAINER_PROSE_BUDGET = 700;
 
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1[ \t]*(?=\n|$)|(?![\s\S]))/gm;
 
 /** One teaching turn: its prose, whether a worked_example card was shown in
- *  it, and the role tags of the teach questions it posed. */
+ *  it, any multimodal explainer kinds shown, and the role tags of its teach questions. */
 interface TeachingTurn {
 	index: number;
 	text: string;
 	workedExample: boolean;
+	explainers: ExplainerKind[];
 	questions: { intent?: string; type: "predict" | "check" }[];
 }
 
@@ -737,9 +754,17 @@ function teachingTurns(
 	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
 ): TeachingTurn[] {
 	const turns: TeachingTurn[] = [];
-	let current: { index: number; chunks: string[]; workedExample: boolean; questions: TeachingTurn["questions"] } | null = null;
+	let current: { index: number; chunks: string[]; workedExample: boolean; explainers: ExplainerKind[]; questions: TeachingTurn["questions"] } | null = null;
 	const close = () => {
-		if (current && current.chunks.length) turns.push({ index: current.index, text: current.chunks.join("\n\n"), workedExample: current.workedExample, questions: current.questions });
+		if (current && (current.chunks.length || current.explainers.length || current.workedExample)) {
+			turns.push({
+				index: current.index,
+				text: current.chunks.join("\n\n"),
+				workedExample: current.workedExample,
+				explainers: current.explainers,
+				questions: current.questions,
+			});
+		}
 		current = null;
 	};
 	messages.forEach((m, index) => {
@@ -747,13 +772,17 @@ function teachingTurns(
 		if (isLearnerInput(m)) { close(); return; }
 		if (m.role !== "assistant") return;
 		const a = m as Assistant;
-		current ??= { index, chunks: [], workedExample: false, questions: [] };
+		current ??= { index, chunks: [], workedExample: false, explainers: [], questions: [] };
 		const text = userFacingTextOf(a.content, failedOutputs).join("\n");
 		if (text.trim()) current.chunks.push(text);
 		for (const block of a.content) {
 			if (block.type !== "toolCall") continue;
 			const result = results.get(block.id);
 			if (block.name === WORKED_EXAMPLE_TOOL && result?.message.isError === false) current.workedExample = true;
+			if (block.name === EXPLAINER_TOOL && result?.message.isError === false) {
+				const parsed = parseExplainer(result.message.details ?? block.arguments);
+				if (parsed) current.explainers.push(parsed.kind);
+			}
 			// A rejected call never posed its question (an unanswered one did).
 			if ((block.name === "quiz" || block.name === "explain") && result?.message.isError !== true) {
 				const args = healedQuestionArgs(block.arguments);
@@ -1042,6 +1071,13 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 	L.push("## Anki (K1)", "");
 	const cards = Object.entries(report.ankiCards);
 	L.push(cards.length ? cards.map(([reason, n]) => `- ${reason}: ${n}`).join("\n") : "Nenhum card criado pelo tutor.");
+	L.push("");
+
+	L.push("## Explicadores multimodais (M1–M3)", "");
+	const explainerEntries = Object.entries(report.explainers);
+	L.push(explainerEntries.length
+		? explainerEntries.map(([kind, n]) => `- ${kind}: ${n}`).join("\n")
+		: "Nenhum explicador multimodal emitido na sessão.");
 	L.push("");
 
 	L.push("## Ancoragem visual (V1–V4)", "");

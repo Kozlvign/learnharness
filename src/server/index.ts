@@ -75,6 +75,7 @@ export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 // Fork: Anki cards (docs/anki.md).
 export { ankiCardResponse, ankiReorganizeResponse, ankiResponse, ankiStatus, ankiSyncResponse } from "./anki/http.ts";
+export { readAnkiLedger } from "./anki/store.ts";
 // Fork: study time (docs/study-time.md).
 export {
 	studyTimeActionResponse,
@@ -91,6 +92,18 @@ export { notebookPrefsResponse, notebookResponse } from "./notebook/http.ts";
 // Fork: reading flow (docs/reading-flow.md).
 export { readingPrefsResponse } from "./reading-http.ts";
 export { readReadingPrefs } from "../agent/reading-prefs.ts";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+export {
+	explainersAnkiResponse,
+	explainersEventResponse,
+	explainersRecastResponse,
+	explainersStateResponse,
+} from "./explainers/http.ts";
+export {
+	ttsModelResponse,
+	ttsResponse,
+	ttsSynthesizeResponse,
+} from "./tts/http.ts";
 // Fork: study sheets (docs/study-sheets.md).
 export {
 	studySheetGenerateResponse,
@@ -111,6 +124,7 @@ export {
 	glossaryMuteResponse,
 	glossarySettingsResponse,
 	glossaryViewResponse,
+	readGlossaryViewForChat,
 } from "./glossary/http.ts";
 // Fork: multi-plan Atlas (docs/atlas.md).
 export { patchChatAtlas, type AtlasPatchResult } from "./atlas.ts";
@@ -132,6 +146,8 @@ export {
 	questionsExecutionDrillResponse,
 	questionsExtractPreflightResponse,
 	questionsExtractResponse,
+	questionsFluencyDrillResponse,
+	questionsGateGenerateResponse,
 	questionsLocalSourceResponse,
 	questionsFinishResponse,
 	questionsGeneratePreflightResponse,

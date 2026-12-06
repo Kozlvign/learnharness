@@ -40,6 +40,8 @@ describe("reading preferences record", () => {
 		assert.deepEqual(prefs, {
 			defaultPace: "concise",
 			sessionPaces: {},
+			defaultDeliveryMode: "auto",
+			sessionDeliveryModes: {},
 			leftAlignMath: true,
 			focusMode: false,
 			tts: { voiceURI: "", rate: 1.2, pitch: 0.92 },

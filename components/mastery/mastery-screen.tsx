@@ -26,7 +26,7 @@ import {
 	parseEntityKey,
 	type MasteryEntityKind,
 	type MasteryTimelineView,
-	type QuestionNeedSpec,
+	type QuestionGap,
 	type StudyTimeStatsResponse,
 } from "@/src/core";
 import { TopBar } from "@/components/top-bar";
@@ -75,6 +75,8 @@ export function MasteryScreen({
 	const [confirmReset, setConfirmReset] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
+	/** Topics the last challenge or prerequisite check could not serve well. */
+	const [runGaps, setRunGaps] = useState<QuestionGap[]>([]);
 
 	const loadOverview = useCallback(async () => {
 		try {
@@ -148,9 +150,11 @@ export function MasteryScreen({
 	const startChallenge = async () => {
 		setBusyAction(true);
 		setError(null);
+		setRunGaps([]);
 		try {
 			const res = await createRunApi({ mode: "challenge" });
 			if (!res.run) {
+				setRunGaps(res.gaps);
 				setError("No unused questions fit a mastery challenge yet. Add or generate questions for your topics in the Question bank.");
 				return;
 			}
@@ -165,9 +169,11 @@ export function MasteryScreen({
 	const checkPrerequisites = async (entityKey: string) => {
 		setBusyAction(true);
 		setError(null);
+		setRunGaps([]);
 		try {
 			const res = await createRunApi({ mode: "root_cause", entityKey });
 			if (!res.run) {
+				setRunGaps(res.gaps);
 				setError("No unused questions are linked to those prerequisites yet. Generate questions for them in the Question bank.");
 				return;
 			}
@@ -188,13 +194,8 @@ export function MasteryScreen({
 		}
 	};
 
-	const generateForEntity = (entityKey: string, title: string, spec?: QuestionNeedSpec) => {
-		const params = new URLSearchParams({
-			generate: entityKey,
-			generateTitle: title,
-			...(spec ? { generateRung: String(spec.minRung), generateKind: spec.preferredKind } : {}),
-		});
-		router.push(`/questions?${params.toString()}`);
+	const generateForEntity = (entityKey: string, title: string) => {
+		router.push(`/questions?generate=${encodeURIComponent(entityKey)}&generateTitle=${encodeURIComponent(title)}`);
 	};
 
 	const toggleRecording = async (enabled: boolean) => {
@@ -345,6 +346,7 @@ export function MasteryScreen({
 								onStartChallenge={() => void startChallenge()}
 								onCheckPrerequisites={(key) => void checkPrerequisites(key)}
 								busyAction={busyAction}
+								gaps={runGaps}
 							/>
 						) : tab === "evolution" ? (
 							<MasteryEvolutionTab

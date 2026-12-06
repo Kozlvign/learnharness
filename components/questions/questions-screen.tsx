@@ -22,7 +22,6 @@ import {
 	SMART_NOTEBOOKS,
 	type BankQuestionKind,
 	type QuestionFilter,
-	type QuestionNeedSpec,
 	type QuestionJobView,
 	type QuestionRecord,
 	type QuestionSort,
@@ -78,7 +77,7 @@ function readSavedView(): SavedView {
 
 /** The generator's presets for a gate's rung and kind: that kind, from
  *  that rung to one above. */
-function generateSpecPreset(spec: QuestionNeedSpec | undefined): Pick<GenerateDialogInitial, "kinds" | "rungMin" | "rungMax"> {
+function generateSpecPreset(spec: { minRung: number; preferredKind: BankQuestionKind } | undefined): Pick<GenerateDialogInitial, "kinds" | "rungMin" | "rungMax"> {
 	if (!spec) return {};
 	return { kinds: [spec.preferredKind], rungMin: spec.minRung, rungMax: Math.min(6, spec.minRung + 1) };
 }
@@ -244,15 +243,12 @@ export function QuestionsScreen({
 					startAt={startAt}
 					requireConfidence={overview?.settings.requireConfidence ?? false}
 					ankiEnabled={overview?.ankiEnabled ?? false}
-					onGenerateMissing={(titles, entityKeys, spec) => {
+					onGenerateMissing={(titles, entityKeys) => {
 						router.push("/questions");
 						setGenerating({
 							mode: "prompt",
-							prompt: spec
-								? `Create practice questions at rung ${spec.minRung} or above covering these topics: ${titles.join(", ")}.`
-								: `Create diagnostic practice questions covering these topics: ${titles.join(", ")}.`,
+							prompt: `Create diagnostic practice questions covering these topics: ${titles.join(", ")}.`,
 							links: entityKeys,
-							...generateSpecPreset(spec),
 						});
 					}}
 				/>

@@ -14,6 +14,7 @@ import { PATHS } from "../../config.ts";
 import {
 	applyReadingPrefsPatch,
 	DEFAULT_READING_PREFS,
+	effectiveDeliveryMode,
 	effectiveTeachingPace,
 	sanitizeReadingPrefs,
 	teachingPaceNote,
@@ -31,7 +32,13 @@ export function readingPrefsFile(): string {
 }
 
 function copy(prefs: ReadingPrefs): ReadingPrefs {
-	return { ...prefs, sessionPaces: { ...prefs.sessionPaces }, tts: { ...prefs.tts }, stuckNudge: { ...prefs.stuckNudge } };
+	return {
+		...prefs,
+		sessionPaces: { ...prefs.sessionPaces },
+		sessionDeliveryModes: { ...prefs.sessionDeliveryModes },
+		tts: { ...prefs.tts },
+		stuckNudge: { ...prefs.stuckNudge },
+	};
 }
 
 /** The current preferences. The file is re-read only when it changes on disk;
@@ -72,5 +79,5 @@ export function saveReadingPrefs(patch: unknown): ReadingPrefs | null {
 export function teachingPaceContextNote(chatId: string | undefined): string {
 	let prefs: ReadingPrefs;
 	try { prefs = readReadingPrefs(); } catch { prefs = sanitizeReadingPrefs(DEFAULT_READING_PREFS); }
-	return teachingPaceNote(effectiveTeachingPace(prefs, chatId));
+	return teachingPaceNote(effectiveTeachingPace(prefs, chatId), effectiveDeliveryMode(prefs, chatId));
 }

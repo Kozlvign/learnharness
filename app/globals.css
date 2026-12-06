@@ -783,9 +783,13 @@ body {
 .lh-electron .lh-wco-gutter {
 	padding-right: calc(0.75rem + var(--lh-wco-right, 0px));
 }
+/* The home's floating top-right rows: the right offset clears the native
+   buttons; the max-width also reserves the home header's left cluster
+   (--lh-home-left-chrome, measured by home.tsx; 5rem until measured). A side
+   panel beside the graph zeroes --lh-wco-right on the graph column. */
 .lh-electron .lh-wco-floating {
 	right: calc(0.5rem + var(--lh-wco-right, 0px));
-	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px)));
+	max-width: max(0px, calc(100% - 0.5rem - var(--lh-home-left-chrome, 5rem) - var(--lh-wco-right, 0px)));
 }
 
 /* A closed graph rail starts below the floating toggle/native lights band.

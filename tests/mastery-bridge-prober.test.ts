@@ -395,7 +395,7 @@ describe("the prober reads the record", () => {
 		const view = {
 			stage: "familiar" as const,
 			peakStage: "proficient" as const,
-			freshness: { state: "due" as const, elapsedDays: 21.4, halfLifeDays: 7, dueAt: iso(T0) },
+			freshness: { state: "due" as const, elapsedDays: 21.4, halfLifeDays: 7, dueAt: iso(T0), retrievability: 0.6, stabilityDays: 7, difficulty: 5, calibrated: false },
 			openGaps: ["sign-flip", "domain"],
 			overconfidentMissAt: iso(T0),
 			regressedAt: iso(T0),
@@ -421,7 +421,7 @@ describe("the prober reads the record", () => {
 			listChats: () => [{ id: "c1", title: "First lesson", createdAt: "2026-09-20T10:00:00.000Z", updatedAt: "2026-09-21T10:00:00.000Z", messageCount: 0 } as unknown as ChatSummary],
 			getChat: () => undefined,
 		} as unknown as ChatStore;
-		const mastery = new Map([["p1", { stage: "mastered" as const, peakStage: "mastered" as const, freshness: { state: "fresh" as const, elapsedDays: 2, halfLifeDays: 14, dueAt: iso(T0) }, openGaps: [], overconfidentMissAt: null, regressedAt: null }]]);
+		const mastery = new Map([["p1", { stage: "mastered" as const, peakStage: "mastered" as const, freshness: { state: "fresh" as const, elapsedDays: 2, halfLifeDays: 14, dueAt: iso(T0), retrievability: 0.96, stabilityDays: 14, difficulty: 5, calibrated: false }, openGaps: [], overconfidentMissAt: null, regressedAt: null }]]);
 		const tools = createProberTools({
 			chatId: "c9",
 			chatStore,

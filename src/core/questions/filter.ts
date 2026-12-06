@@ -12,7 +12,7 @@
  *  - aging: a linked topic's freshness is aging or due.
  */
 
-import { computeFreshness, isMasterySpaced } from "../mastery/freshness.ts";
+import { computeFreshness, isMasterySpaced, type FreshnessCalibration } from "../mastery/freshness.ts";
 import type { MasteryEntityState } from "../mastery/contract.ts";
 import {
 	QUESTION_DIFFICULTIES,
@@ -121,6 +121,8 @@ export interface QuestionFilterContext {
 		states: ReadonlyMap<string, MasteryEntityState>;
 		nowMs: number;
 		dayKeyOf: (ms: number) => string;
+		/** The learner's calibrated FSRS curve (aging reads R(t)). */
+		calibration?: FreshnessCalibration | null;
 	};
 }
 
@@ -230,7 +232,7 @@ export function inSmartNotebook(question: QuestionRecord, id: SmartNotebookId, c
 						isMasterySpaced(state.proficientAt!, new Date(mastery.nowMs).toISOString(), mastery.dayKeyOf)
 					);
 				}
-				const freshness = computeFreshness(state, mastery.nowMs);
+				const freshness = computeFreshness(state, mastery.nowMs, mastery.calibration);
 				return freshness !== null && freshness.state !== "fresh";
 			});
 		}

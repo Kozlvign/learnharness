@@ -115,8 +115,8 @@ describe("mastery challenge", () => {
 		question("fading-1", { topicId: "fading" }),
 		question("ready-1", { topicId: "ready" }),
 		question("too-soon-1", { topicId: "too-soon" }),
-		applied("fragile-old", { topicId: "fragile", createdAt: iso(-200) }),
-		applied("fragile-new", { topicId: "fragile", createdAt: iso(-10) }),
+		question("fragile-old", { topicId: "fragile", createdAt: iso(-200) }),
+		question("fragile-new", { topicId: "fragile", createdAt: iso(-10) }),
 		question("slipped-1", { topicId: "slipped" }),
 		question("fresh-1", { topicId: "mastered-fresh" }),
 	];
@@ -129,12 +129,18 @@ describe("mastery challenge", () => {
 		assert.equal(categories.get("fragile-old"), "fragile", "the oldest unseen question first");
 		assert.equal(categories.get("ready-1"), "ready");
 		assert.equal(categories.get("fading-1"), "aging");
-		// A topic with no question is reported, and one whose questions cannot
-		// meet its gate (true/false only for a topic ready to master).
-		assert.deepEqual(result.gaps, [
-			{ entityKey: "topic:empty", reason: "no-questions", category: "fragile" },
-			{ entityKey: "topic:ready", reason: "no-qualifying-rung", category: "ready", minRung: 4, preferredKind: "open" },
+		// A topic with no question is reported; so is every topic whose only
+		// questions (true/false, no rung) cannot close its next gate — they
+		// are still picked as fallbacks.
+		assert.deepEqual(result.gaps.map((gap) => [gap.entityKey, gap.reason, gap.category]), [
+			["topic:slipped", "no-gate-matching-questions", "regressed"],
+			["topic:fragile", "no-gate-matching-questions", "fragile"],
+			["topic:empty", "no-questions", "fragile"],
+			["topic:ready", "no-gate-matching-questions", "ready"],
+			["topic:fading", "no-gate-matching-questions", "aging"],
 		]);
+		assert.equal(result.gaps.find((gap) => gap.entityKey === "topic:empty")?.gateSpec?.nextStage, "familiar");
+		assert.ok(result.picks.every((pick) => pick.gateMatched === false));
 		// The size caps the battery, by priority.
 		const small = buildMasteryChallenge({ questions: bank, stats: new Map(), states, nowMs, dayKeyOf, size: 2 });
 		assert.deepEqual(small.picks.map((pick) => pick.category).sort(), ["fragile", "regressed"]);
@@ -145,7 +151,8 @@ describe("mastery challenge", () => {
 		const recent = questionStatsOf([attempt("fragile-old", -2, "incorrect"), attempt("fragile-new", -3, "incorrect")]);
 		const none = buildMasteryChallenge({ questions: bank, stats: recent, states: onlyFragile, nowMs, dayKeyOf });
 		assert.deepEqual(none.picks, []);
-		assert.deepEqual(none.gaps, [{ entityKey: "topic:fragile", reason: "no-unseen-questions", category: "fragile" }]);
+		assert.deepEqual(none.gaps.map((gap) => [gap.entityKey, gap.reason, gap.category]), [["topic:fragile", "no-unseen-questions", "fragile"]]);
+		assert.equal(none.gaps[0]?.gateSpec?.nextStage, "proficient");
 		const days = CHALLENGE_REPEAT_AFTER_MS / 3_600_000;
 		const older = questionStatsOf([attempt("fragile-old", -days - 5, "incorrect"), attempt("fragile-new", -days - 1, "incorrect")]);
 		const repeat = buildMasteryChallenge({ questions: bank, stats: older, states: onlyFragile, nowMs, dayKeyOf });
@@ -192,8 +199,12 @@ describe("root-cause battery", () => {
 		const result = buildRootCauseBattery({ questions: bank, stats: new Map(), states, nowMs: T0, dayKeyOf, dag, entityKey: target });
 		assert.deepEqual(result.picks.map((pick) => pick.questionId).sort(), ["lim-1", "lim-2"]);
 		assert.ok(result.picks.every((pick) => pick.category === "prerequisite" && pick.entityKey === "plan:chat_1:limits"));
-		// The mastered, fresh prerequisite is no suspect; the unverified one has no question.
-		assert.deepEqual(result.gaps, [{ entityKey: "plan:chat_1:functions", reason: "no-questions", category: "prerequisite" }]);
+		// The mastered, fresh prerequisite is no suspect; the unverified one has
+		// no question; the limits items (true/false) fit no diagnostic gate.
+		assert.deepEqual(result.gaps.map((gap) => [gap.entityKey, gap.reason, gap.category]), [
+			["plan:chat_1:limits", "no-gate-matching-questions", "prerequisite"],
+			["plan:chat_1:functions", "no-questions", "prerequisite"],
+		]);
 	});
 
 	it("without a radar report every weak or due ancestor is a suspect", () => {

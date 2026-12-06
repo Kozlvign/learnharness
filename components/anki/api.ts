@@ -57,6 +57,16 @@ export function loadAnkiStatus(): Promise<AnkiStatus> {
 	return request("");
 }
 
+/** Fast ledger-only read for one chat (no AnkiConnect network probe). */
+export async function loadAnkiChatLedger(chatId: string): Promise<AnkiCardRecord[]> {
+	const response = await fetch(`${ANKI_API}?chatId=${encodeURIComponent(chatId)}&ledgerOnly=1`, { cache: "no-store" });
+	const body: unknown = await response.json().catch(() => null);
+	const cards = body && typeof body === "object" ? (body as { cards?: unknown }).cards : undefined;
+	if (response.ok && Array.isArray(cards)) return cards.filter(isRecord);
+	const error = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+	throw new Error(typeof error === "string" && error.trim() ? error : `Anki request failed (${response.status})`);
+}
+
 /** One card's record, from the ledger only (the chat's card status); null
  *  when the ledger has no such card. Throws like the other requests. */
 export async function loadAnkiCard(id: string): Promise<AnkiCardRecord | null> {

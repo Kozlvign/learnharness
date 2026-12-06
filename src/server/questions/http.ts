@@ -82,6 +82,8 @@ import {
 	preflightGenerate,
 	retryGenerateJob,
 	startExecutionDrill,
+	startFluencyDrill,
+	startGateGenerate,
 	startGenerateJob,
 } from "./generate-pipeline.ts";
 import { readQuestionBankSettings, readQuestionJobs, saveQuestionBankSettings } from "./store.ts";
@@ -351,6 +353,23 @@ export function createQuestionsHttp(overrides: Partial<QuestionBankDeps> = {}) {
 			});
 		},
 
+		/** POST /api/questions/fluency-drill (hybrid: instant drill run or 5-item fluency-drill job). */
+		async fluencyDrillResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => {
+				const result = await startFluencyDrill(body, { bankDeps: deps });
+				return json(result, result.kind === "run" ? 201 : 202);
+			});
+		},
+
+		/** POST /api/questions/gate-generate (items that can close an entity's pending gate). */
+		async gateGenerateResponse(request: Request): Promise<Response> {
+			const body = await guard(request);
+			if (body instanceof Response) return body;
+			return attemptAsync(async () => ({ job: await startGateGenerate(body, { bankDeps: deps }) }), 202);
+		},
+
 		/** GET /api/questions/jobs. */
 		async jobsResponse(request: Request): Promise<Response> {
 			const body = await guard(request);
@@ -468,6 +487,8 @@ export const questionsGenerateSourcesResponse = http.generateSourcesResponse;
 export const questionsGeneratePreflightResponse = http.generatePreflightResponse;
 export const questionsGenerateResponse = http.generateResponse;
 export const questionsExecutionDrillResponse = http.executionDrillResponse;
+export const questionsFluencyDrillResponse = http.fluencyDrillResponse;
+export const questionsGateGenerateResponse = http.gateGenerateResponse;
 export const questionsJobsResponse = http.jobsResponse;
 export const questionsJobResponse = http.jobResponse;
 export const questionsJobCancelResponse = http.jobCancelResponse;

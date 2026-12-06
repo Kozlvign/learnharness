@@ -26,6 +26,7 @@ import {
 	isSpaced,
 } from "../src/core/mastery/freshness.ts";
 import { confidenceBandOf, type MasteryEntityState, type MasteryEvent } from "../src/core/mastery/contract.ts";
+import { FSRS_LAPSE_FLOOR_SEVERE_DAYS, intervalForRetrievability } from "../src/core/mastery/fsrs.ts";
 
 const KEY = "plan:chat_1:node-a";
 const TOPIC_KEY = "topic:t_1";
@@ -380,7 +381,11 @@ describe("mastery engine: misses, regressions, and flag recovery", () => {
 		const structural = run([ev({ outcome: "incorrect", missClass: "structural", confidence: 60, mixedContext: true, atMs: T0 + 2 * DAY })], mastered());
 		assert.equal(structural.state.stage, "familiar");
 		assert.equal(structural.transitions[0]?.reason, "conceptual-miss");
-		assert.equal(structural.state.halfLifeDays, 3);
+		// A conceptual miss is a severe FSRS lapse: stability drops below
+		// mastered's 14 days, never under the 2-day severe floor.
+		const stability = structural.state.stabilityDays!;
+		assert.ok(stability >= FSRS_LAPSE_FLOOR_SEVERE_DAYS && stability < 14, `stability ${stability}`);
+		assert.equal(structural.state.halfLifeDays, stability, "halfLifeDays mirrors the stability");
 		assert.ok(structural.state.regressedAt);
 	});
 
@@ -474,15 +479,22 @@ describe("mastery engine: misses, regressions, and flag recovery", () => {
 });
 
 describe("mastery engine: adaptive freshness", () => {
-	it("fresh, aging and due follow the half-life; nothing below familiar", () => {
+	it("fresh, aging and due follow the continuous retrievability R(t); nothing below familiar", () => {
 		const state = proficient();
 		const anchorMs = Date.parse(state.freshnessAnchorAt!);
 		const at = (days: number) => computeFreshness(state, anchorMs + days * DAY)?.state;
+		// Proficient starts at S = 7 days: R(S) = 90%, so fresh until day 7,
+		// aging down to R = 78% (≈ 2.74·S ≈ 19.2 days), then due.
 		assert.equal(at(0), "fresh");
-		assert.equal(at(4.8), "fresh");
-		assert.equal(at(6), "aging");
-		assert.equal(at(9.2), "due");
-		assert.equal(computeFreshness(state, anchorMs)?.dueAt, new Date(anchorMs + 1.3 * 7 * DAY).toISOString());
+		assert.equal(at(6.9), "fresh");
+		assert.equal(at(7.5), "aging");
+		assert.equal(at(19), "aging");
+		assert.equal(at(19.5), "due");
+		const now = computeFreshness(state, anchorMs + 7 * DAY)!;
+		assert.ok(Math.abs(now.retrievability - 0.9) < 1e-6, `R(S) ${now.retrievability}`);
+		assert.equal(now.stabilityDays, 7);
+		assert.equal(now.calibrated, false);
+		assert.equal(computeFreshness(state, anchorMs)?.dueAt, new Date(anchorMs + intervalForRetrievability(7, 0.78) * DAY).toISOString());
 		assert.equal(computeFreshness(run([ev({ outcome: "incorrect" })]).state, T0), null);
 	});
 

@@ -15,11 +15,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeftIcon, ArrowRightIcon, EyeIcon, EyeOffIcon, FlagIcon, NotebookPenIcon, SparklesIcon, TimerIcon } from "lucide-react";
 import {
-	groupQuestionGaps as gapGroups,
 	messageAnchorId,
 	OPTION_LETTERS,
 	type GlossaryResolvedEntry,
-	type QuestionNeedSpec,
 	type MissClass,
 	type QuestionAnswer,
 	type QuestionAttempt,
@@ -48,6 +46,7 @@ import {
 	type QuestionRunView,
 } from "./api";
 import { cardHasAnswer, emptyCardState, QuestionCard, type CardState } from "./question-card";
+import { GateGapList } from "./gate-gap-list";
 import { QuestionSideChat } from "./question-side-chat";
 import { RunReport } from "./run-report";
 import { KIND_LABEL, MODE_LABEL } from "./labels";
@@ -100,8 +99,7 @@ export function QuestionRunner({
 	startAt?: string | null;
 	requireConfidence: boolean;
 	ankiEnabled?: boolean;
-	/** `spec`: the rung and kind the topics' gates need (no-qualifying-rung). */
-	onGenerateMissing?(titles: string[], entityKeys: string[], spec?: QuestionNeedSpec): void;
+	onGenerateMissing?(titles: string[], entityKeys: string[]): void;
 }) {
 	const router = useRouter();
 	const [view, setView] = useState<QuestionRunView | null>(null);
@@ -689,39 +687,30 @@ export function QuestionRunner({
 			<div className="flex min-h-0 flex-1">
 				<div ref={scrollRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
 					<div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-5 py-6">
-						{index === 0 &&
-							gapGroups(run.gaps ?? []).map((group) => {
-								const names = [...new Set(group.gaps.map((gap) => view.titles[gap.entityKey] ?? gap.entityKey))];
-								const keys = [...new Set(group.gaps.map((gap) => gap.entityKey))];
-								return (
-									<div
-										key={group.spec ? `${group.spec.preferredKind}-${group.spec.minRung}` : "missing"}
-										className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+						{run.gaps && run.gaps.length > 0 && index === 0 && run.gaps.some((gap) => gap.gateSpec) && (
+							<GateGapList gaps={run.gaps} titleOf={(key) => view.titles[key] ?? key} />
+						)}
+						{run.gaps && run.gaps.length > 0 && index === 0 && !run.gaps.some((gap) => gap.gateSpec) && (
+							<div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+								<span>
+									No unused questions for: <span data-lh-i18n="off">{[...new Set(run.gaps.map((gap) => view.titles[gap.entityKey] ?? gap.entityKey))].join(", ")}</span>.
+								</span>
+								{onGenerateMissing && (
+									<Button
+										size="xs"
+										variant="outline"
+										data-testid="generate-missing-gaps"
+										onClick={() => {
+											const keys = [...new Set(run.gaps!.map((g) => g.entityKey))];
+											const names = [...new Set(run.gaps!.map((g) => view.titles[g.entityKey] ?? g.entityKey))];
+											onGenerateMissing(names, keys);
+										}}
 									>
-										<span>
-											{group.spec ? (
-												<>
-													No question at rung {group.spec.minRung}+ ({KIND_LABEL[group.spec.preferredKind]}) yet for:{" "}
-												</>
-											) : (
-												"No unused questions for: "
-											)}
-											<span data-lh-i18n="off">{names.join(", ")}</span>.
-										</span>
-										{onGenerateMissing && (
-											<Button
-												size="xs"
-												variant="outline"
-												data-testid={group.spec ? "generate-qualifying-gaps" : "generate-missing-gaps"}
-												onClick={() => onGenerateMissing(names, keys, group.spec ?? undefined)}
-											>
-												<SparklesIcon aria-hidden className="size-3" />{" "}
-												{group.spec ? `Generate rung ${group.spec.minRung}+ questions` : "Generate missing questions"}
-											</Button>
-										)}
-									</div>
-								);
-							})}
+										<SparklesIcon aria-hidden className="size-3" /> Generate missing questions
+									</Button>
+								)}
+							</div>
+						)}
 						<div className="flex items-center gap-2 text-sm text-muted-foreground">
 							<span className="tabular-nums">Question {index + 1} of {questions.length}</span>
 						</div>

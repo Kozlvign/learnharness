@@ -274,4 +274,91 @@ describe("session capture and optional mistake auto-capture", () => {
 		assert.equal(runRes.kind, "run");
 		assert.equal(runRes.count, 5);
 	});
+
+	/** A fake Commit & Check batch that records what it was asked for. */
+	function recordingBatch(seen: Array<{ contextBody: string; kinds: readonly string[]; rungMin: number; rungMax: number; tags: readonly string[]; count: number }>, rung: number) {
+		return async ({ input }: Parameters<typeof worker.generateQuestionsCommitCheck>[0]) => {
+			seen.push({ contextBody: input.contextBody, kinds: [...input.kinds], rungMin: input.rungMin, rungMax: input.rungMax, tags: [...(input.tags ?? [])], count: input.count });
+			return Array.from({ length: input.count }, (_, i) => ({
+				kind: "open" as const,
+				origin: "generated" as const,
+				stem: `Generated item ${seen.length}.${i + 1}`,
+				commentary: "Check it.",
+				hints: [],
+				links: [...(input.links ?? [])],
+				tags: [...(input.tags ?? [])],
+				rung,
+				flagged: false,
+				archived: false,
+			}));
+		};
+	}
+
+	it("startFluencyDrill drills quick bank items at once, else generates 5 atomic rung 1–2 items tagged fluency-drill", async () => {
+		const chat = seedTeachChat();
+		const entityKey = `plan:${chat.id}:one-sided`;
+		const seen: Parameters<typeof recordingBatch>[0] = [];
+		const jobRes = await gen.startFluencyDrill(
+			{ entityKey, title: "One-sided limits" },
+			{ wait: true, resolveEngine: async () => ({ engine: FAKE_ENGINE }), generateBatch: recordingBatch(seen, 1) },
+		);
+		assert.equal(jobRes.kind, "job");
+		assert.equal(jobRes.job.totalCreated, 5);
+		assert.equal(seen.length, 1);
+		assert.ok(seen[0]!.contextBody.includes("FLUENCY (AUTOMATICITY) MICRO-DRILL MODE"));
+		assert.deepEqual(seen[0]!.kinds, ["mcq"]);
+		assert.equal(seen[0]!.rungMin, 1);
+		assert.equal(seen[0]!.rungMax, 2);
+		assert.deepEqual(seen[0]!.tags, ["fluency-drill"]);
+
+		// Now the bank has quick items about it: a drill starts with zero AI calls.
+		const runRes = await gen.startFluencyDrill({ entityKey, title: "One-sided limits" });
+		assert.equal(runRes.kind, "run");
+		assert.equal(runRes.count, 5);
+		assert.ok(runRes.title.startsWith("Fluency drill · "));
+		// forceGenerate skips the bank.
+		const forced = await gen.startFluencyDrill(
+			{ entityKey, title: "One-sided limits", forceGenerate: true },
+			{ wait: true, resolveEngine: async () => ({ engine: FAKE_ENGINE }), generateBatch: recordingBatch(seen, 1) },
+		);
+		assert.equal(forced.kind, "job");
+		await assert.rejects(gen.startFluencyDrill({ entityKey: "nope" }), /entityKey/);
+	});
+
+	it("startGateGenerate writes 3 gate-target items matching the gate spec, derived from the ledger when absent", async () => {
+		const chat = seedTeachChat();
+		const entityKey = `plan:${chat.id}:one-sided`;
+		const seen: Parameters<typeof recordingBatch>[0] = [];
+		const deps = { wait: true, resolveEngine: async () => ({ engine: FAKE_ENGINE }), generateBatch: recordingBatch(seen, 4) };
+
+		const job = await gen.startGateGenerate(
+			{
+				entityKey,
+				title: "One-sided limits",
+				gateSpec: { nextStage: "proficient", missingCodes: ["transfer-proof", "plan-challenge"], minRung: 4, openMinRung: 3, preferredKinds: ["open", "mcq"], excludeKinds: ["tf"] },
+			},
+			deps,
+		);
+		assert.equal(job.totalCreated, 3);
+		assert.deepEqual(seen[0]!.kinds, ["open", "mcq"]);
+		assert.equal(seen[0]!.rungMin, 4, "the stricter floor, so every format matches the gate");
+		assert.equal(seen[0]!.rungMax, 5);
+		assert.deepEqual(seen[0]!.tags, ["gate-target"]);
+		assert.ok(seen[0]!.contextBody.includes("transfer"), seen[0]!.contextBody);
+
+		// No spec: derived from the ledger (the teach quiz was missed → toward familiar, rung ≤ 3).
+		await gen.startGateGenerate({ entityKey, count: 2 }, deps);
+		assert.equal(seen[1]!.count, 2);
+		assert.equal(seen[1]!.rungMin, 1);
+		assert.ok(seen[1]!.rungMax <= 3);
+		assert.ok(!seen[1]!.kinds.includes("tf"));
+
+		assert.deepEqual(gen.parseQuestionGateSpec({ nextStage: "bogus" }), null);
+		assert.deepEqual(gen.parseQuestionGateSpec({ nextStage: null, missingCodes: ["nope", "transfer-proof"], minRung: 9, preferredKinds: ["open", "x"] }), {
+			nextStage: null,
+			missingCodes: ["transfer-proof"],
+			preferredKinds: ["open"],
+		});
+		assert.deepEqual(gen.gateGenerationOf({ nextStage: "familiar", missingCodes: ["valid-evidence"], maxRung: 3, preferredKinds: ["open", "mcq"] }).rungMax, 3);
+	});
 });
