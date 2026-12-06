@@ -88,37 +88,60 @@ export function useNotesImport(callbacks: { onStart?: () => void; onFinish?: () 
 	};
 }
 
-/** PR198's shared Files / Folder native picker. Unlike the donor, it remains
- * available while work is running; later selections join the SAME queue. */
-export function NotesImportControl({ importing, onImportFiles }: { importing: boolean; onImportFiles: (files: FileList | null) => void }) {
+/** The Files / Folder native pickers' hidden inputs and their choices. Fork:
+ * shared by NotesImportControl and the graph chrome row's "⋯" menu, which
+ * offers the same choices once the Extract button no longer fits the row. */
+export function useNotesImportInputs(onImportFiles: (files: FileList | null) => void) {
 	const filesRef = useRef<HTMLInputElement>(null);
 	const folderRef = useRef<HTMLInputElement>(null);
-	const [open, setOpen] = useState(false);
-	const hintId = useId();
 	const onChange = (event: ChangeEvent<HTMLInputElement>) => {
 		onImportFiles(event.target.files);
 		event.target.value = "";
 	};
+	const inputs = (
+		<>
+			<input ref={filesRef} type="file" multiple accept={IMPORT_ACCEPT} className="hidden" onChange={onChange} />
+			<input ref={folderRef} type="file" {...{ webkitdirectory: "" }} className="hidden" onChange={onChange} />
+		</>
+	);
+	const choices = [["Files", filesRef], ["Folder", folderRef]] as const;
+	return { inputs, choices };
+}
+
+/** The Extract choices' explanation, shown above Files / Folder. */
+export const NOTES_IMPORT_HINT = "For lessons, attach material to a session instead.";
+
+/** PR198's shared Files / Folder native picker. Unlike the donor, it remains
+ * available while work is running; later selections join the SAME queue.
+ * Fork: `compact` is the graph chrome row's icon-only mode (graph-view.tsx
+ * fitGraphChrome) — the text turns sr-only and the tooltip names it. */
+export function NotesImportControl({ importing, onImportFiles, compact = false }: {
+	importing: boolean;
+	onImportFiles: (files: FileList | null) => void;
+	compact?: boolean;
+}) {
+	const { inputs, choices } = useNotesImportInputs(onImportFiles);
+	const [open, setOpen] = useState(false);
+	const hintId = useId();
 	const rootRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const interactions = useInteractionLayers();
 	const popupLayer = useInteractionLayer({ kind: "popup", enabled: open, rootRef: panelRef, anchorRef: rootRef,
 		onClose: () => { setOpen(false); return "closed"; } });
-	const choices = [["Files", filesRef], ["Folder", folderRef]] as const;
 	return (
-		<div ref={rootRef} className="relative shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur"
+		<div ref={rootRef} data-graph-chrome-action="extract" className="relative shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur"
 			onBlur={(event) => { if (interactions.isElementEligible(panelRef.current) && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-			<input ref={filesRef} type="file" multiple accept={IMPORT_ACCEPT} className="hidden" onChange={onChange} />
-			<input ref={folderRef} type="file" {...{ webkitdirectory: "" }} className="hidden" onChange={onChange} />
-			<Hint label="Extract files into the graph" side="bottom">
+			{inputs}
+			<Hint label={compact ? (importing ? "Extracting…" : "Extract files…") : "Extract files into the graph"} side="bottom">
 				<button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="menu" data-testid="import-notes"
 					className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent">
-					<WaypointsIcon className="size-3" />{importing ? "Extracting…" : "Extract files…"}
+					<WaypointsIcon className="size-3" />
+					<span data-graph-chrome-label="" className={compact ? "sr-only" : undefined}>{importing ? "Extracting…" : "Extract files…"}</span>
 				</button>
 			</Hint>
 			{open && (
 				<div ref={panelRef} role="menu" aria-label="Extract files into the graph" aria-describedby={hintId} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="absolute right-0 top-full mt-1 w-52 rounded-lg border bg-card p-1 shadow-lg">
-					<div role="none"><p id={hintId} className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">For lessons, attach material to a session instead.</p></div>
+					<div role="none"><p id={hintId} className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">{NOTES_IMPORT_HINT}</p></div>
 					{choices.map(([label, input]) => <button key={label} type="button" role="menuitem" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-accent"
 						onClick={() => { setOpen(false); input.current?.click(); }}>{label}</button>)}
 				</div>

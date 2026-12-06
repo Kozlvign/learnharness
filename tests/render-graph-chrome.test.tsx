@@ -8,18 +8,28 @@
  * (effects never fire), so these pins exercise the component directly.
  */
 
-import React from "react";
+import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { renderWithInteractionLayers as renderToStaticMarkup } from "./interaction-layer-render.tsx";
-import { GraphChromeRow, GraphView, NodeCardText, observeNodeCardPosition } from "../components/graph-view.tsx";
+import {
+	fitGraphChrome,
+	GRAPH_CHROME_SEARCH_FLOOR_REM,
+	GraphChromeRow,
+	GraphView,
+	NodeCardText,
+	observeNodeCardPosition,
+} from "../components/graph-view.tsx";
 import type { GraphRenderSettings } from "../components/graph-canvas.ts";
 import { ServerEventsProvider } from "../components/server-events.tsx";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { installModalDom } from "./modal-dom.ts";
 
 /** Ref doubles — the SSR harness never attaches them. */
 const ref = { current: null };
@@ -77,6 +87,235 @@ describe("GraphChromeRow — the empty-graph ruling (owner, 2026-09-25)", () => 
 			createElement(GraphChromeRow, { ...PROPS, isEmpty: false, query: "zzz", noMatch: false }),
 		);
 		assert.ok(!quiet.includes("No matching nodes."));
+	});
+});
+
+/** How the row fits its room (owner, 2026-12-06): one row always; the
+ *  search shrinks to a 9rem floor first, then the buttons drop their text
+ *  (still their accessible name, the tooltip naming them), then the icons
+ *  move into a "⋯" menu one by one from the right, and only then may the
+ *  search shrink past its floor. */
+describe("GraphChromeRow — fitting its room (owner, 2026-12-06)", () => {
+	const SHEETS = { missing: 3, pending: 0, onGenerate: () => {} };
+	const HEATMAP = { on: false, onToggle: () => {} };
+	const row = (fit: { compact: boolean; visible: number }) => parseHTML(`<html><body>${renderToStaticMarkup(
+		createElement(GraphChromeRow, { ...PROPS, isEmpty: false, fit, studySheets: SHEETS, heatmap: HEATMAP }),
+	)}</body></html>`).document;
+	const ALL = Number.POSITIVE_INFINITY;
+
+	it("full: every button shows its text and the search keeps its 9rem floor", () => {
+		const document = row({ compact: false, visible: ALL });
+		const labels = [...document.querySelectorAll("[data-graph-chrome-label]")];
+		assert.deepEqual(labels.map((label) => label.textContent), ["Chains", "Memory heatmap", "Generate missing sheets (3)", "Extract files…"]);
+		for (const label of labels) assert.ok(!label.classList.contains("sr-only"), `${label.textContent} is visible`);
+		const search = document.querySelector("[data-graph-chrome-search]")!;
+		assert.ok(search.classList.contains("w-56") && search.classList.contains("min-w-36"), "14rem, never under 9rem");
+		assert.equal(document.querySelector('[data-testid="graph-chrome-more"]'), null, "no ⋯ while everything fits");
+	});
+
+	it("icon-only: the text turns sr-only — still the buttons' names — and the search keeps its floor", () => {
+		const document = row({ compact: true, visible: ALL });
+		const labels = [...document.querySelectorAll("[data-graph-chrome-label]")];
+		assert.equal(labels.length, 4);
+		for (const label of labels) assert.ok(label.classList.contains("sr-only"), `${label.textContent} is hidden but still named`);
+		assert.equal(document.querySelector('[data-testid="open-chain-table"]')?.textContent, "Chains");
+		assert.equal(document.querySelector('[data-testid="import-notes"]')?.textContent, "Extract files…");
+		assert.ok(document.querySelector("[data-graph-chrome-search]")!.classList.contains("min-w-36"));
+		assert.ok(document.querySelector('[data-testid="graph-memory-heatmap"] .lucide-thermometer'), "the icon stays");
+	});
+
+	it("the icons leave from the right into the ⋯ pill, the gear keeps the corner", () => {
+		const document = row({ compact: true, visible: 2 });
+		const actions = [...document.querySelectorAll("[data-graph-chrome-action]")].map((pill) => pill.getAttribute("data-graph-chrome-action"));
+		assert.deepEqual(actions, ["chains", "heatmap"]);
+		assert.equal(document.querySelector('[data-testid="generate-missing-sheets"]'), null);
+		assert.equal(document.querySelector('[data-testid="import-notes"]'), null);
+		const items = [...document.body.children].filter((item) => !item.hasAttribute("data-graph-chrome-probes"));
+		const more = items.findIndex((item) => item.hasAttribute("data-graph-chrome-more"));
+		assert.equal(more, items.length - 2, "⋯ sits just before the gear");
+		assert.ok(items.at(-1)!.querySelector(".lucide-settings"));
+		assert.equal(document.querySelectorAll('[data-graph-chrome-more] input[type="file"]').length, 2, "the Extract pickers move with it");
+		assert.ok(document.querySelector("[data-graph-chrome-search]")!.classList.contains("min-w-36"), "the floor holds while icons can still leave");
+	});
+
+	it("with every action in the menu the search may shrink past its floor", () => {
+		const document = row({ compact: true, visible: 0 });
+		assert.equal(document.querySelectorAll("[data-graph-chrome-action]").length, 0);
+		assert.ok(document.querySelector('[data-testid="graph-chrome-more"]'));
+		const search = document.querySelector("[data-graph-chrome-search]")!;
+		assert.ok(search.classList.contains("min-w-0") && !search.classList.contains("min-w-36"));
+	});
+
+	it("off-flow probes measure every action with its text plus one icon-only pill, whatever the state", () => {
+		for (const fit of [{ compact: false, visible: ALL }, { compact: true, visible: 0 }]) {
+			const probes = row(fit).querySelector("[data-graph-chrome-probes]")!;
+			assert.equal(probes.getAttribute("aria-hidden"), "true");
+			for (const token of ["invisible", "pointer-events-none", "fixed", "w-max"]) assert.ok(probes.classList.contains(token));
+			assert.deepEqual([...probes.querySelectorAll("[data-probe-full]")].map((probe) => probe.textContent), ["Chains", "Memory heatmap", "Generate missing sheets (3)", "Extract files…"]);
+			assert.equal(probes.querySelectorAll("[data-probe-icon]").length, 1);
+			assert.equal(probes.querySelector("button, input, [tabindex]"), null, "nothing focusable");
+		}
+	});
+
+	it("the tooltips name the buttons only in the icon-only mode", () => {
+		const source = readFileSync(new URL("../components/graph-view.tsx", import.meta.url), "utf8");
+		assert.match(source, /label=\{compact \? "Chains" : "Every reasoning chain"\}/);
+		assert.match(source, /label=\{compact \? "Memory heatmap" : heatmap\.on/);
+		assert.match(source, /label=\{compact\s+\? sheetsLabel\(studySheets\)/);
+		const notes = readFileSync(new URL("../components/notes-import.tsx", import.meta.url), "utf8");
+		assert.match(notes, /label=\{compact \? \(importing \? "Extracting…" : "Extract files…"\) : "Extract files into the graph"\}/);
+	});
+});
+
+describe("GraphChromeRow — the ⋯ menu", () => {
+	it("offers the hidden actions in row order and Extract as a section with its hint and pickers", async () => {
+		const dom = parseHTML("<!doctype html><html><head></head><body><div id='root'></div></body></html>");
+		const saved = new Map(["window", "document", "HTMLElement", "Element", "IS_REACT_ACT_ENVIRONMENT"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+		Object.assign(globalThis, {
+			window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element,
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+		const restoreModalDom = installModalDom(dom);
+		dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+			return { top: 8, bottom: 44, left: 600, right: 642, width: 42, height: 36, x: 600, y: 8, toJSON() {} };
+		};
+		const calls: string[] = [];
+		const root = createRoot(dom.document.querySelector("#root")!);
+		const click = async (element: Element | null) => {
+			assert.ok(element, "the element exists");
+			await act(async () => { element.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+		};
+		const menu = () => dom.document.querySelector('[data-testid="graph-chrome-more-menu"]');
+		try {
+			await act(async () => {
+				root.render(createElement(InteractionLayersProvider, null, createElement(GraphChromeRow, {
+					...PROPS,
+					isEmpty: false,
+					onOpenChains: () => calls.push("chains"),
+					heatmap: { on: true, onToggle: () => calls.push("heatmap") },
+					studySheets: { missing: 3, pending: 0, onGenerate: () => calls.push("sheets") },
+					fit: { compact: true, visible: 1 },
+				})));
+			});
+			const trigger = dom.document.querySelector('[data-testid="graph-chrome-more"]');
+			assert.equal(trigger?.getAttribute("aria-label"), "More graph actions");
+			assert.equal(trigger?.getAttribute("aria-haspopup"), "menu");
+			await click(trigger);
+			assert.equal(trigger?.getAttribute("aria-expanded"), "true");
+			const list = menu()?.querySelector('[role="menu"][aria-label="More graph actions"]');
+			assert.ok(list, "the menu opens");
+			assert.equal(list!.querySelector('[data-testid="graph-chrome-more-chains"]'), null, "Chains still fits the row");
+			const heatmap = list!.querySelector('[data-testid="graph-chrome-more-heatmap"]')!;
+			assert.equal(heatmap.getAttribute("role"), "menuitemcheckbox");
+			assert.equal(heatmap.getAttribute("aria-checked"), "true");
+			assert.equal(list!.querySelector('[data-testid="graph-chrome-more-sheets"]')?.textContent, "Generate missing sheets (3)");
+			assert.ok(list!.querySelector('[role="separator"]'), "Extract is its own section");
+			assert.ok(list!.textContent!.includes("Extract files…"));
+			assert.ok(list!.textContent!.includes("For lessons, attach material to a session instead."));
+			const order = [...list!.querySelectorAll('[role^="menuitem"]')].map((item) => item.textContent);
+			assert.deepEqual(order, ["Memory heatmap", "Generate missing sheets (3)", "Files", "Folder"]);
+
+			await click(heatmap);
+			assert.deepEqual(calls, ["heatmap"]);
+			assert.equal(menu(), null, "choosing closes the menu");
+
+			await click(trigger);
+			const picked: string[] = [];
+			for (const input of dom.document.querySelectorAll<HTMLInputElement>('[data-graph-chrome-more] input[type="file"]')) {
+				input.click = () => { picked.push(input.hasAttribute("webkitdirectory") ? "folder" : "files"); };
+			}
+			await click(menu()!.querySelector('[data-testid="graph-chrome-more-extract-folder"]'));
+			assert.deepEqual(picked, ["folder"], "Folder opens the folder picker, which outlives the menu");
+			assert.equal(menu(), null);
+		} finally {
+			await act(async () => { root.unmount(); });
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			restoreModalDom();
+			for (const [key, descriptor] of saved) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else Reflect.deleteProperty(globalThis, key);
+			}
+		}
+	});
+});
+
+describe("fitGraphChrome", () => {
+	// Text pills: Chains 92, heatmap 200, sheets 230, extract 150; icon pill 42;
+	// gear 36; gap 8; search floor 144.
+	const BASE = { fullWidths: [92, 200, 230, 150], iconWidth: 42, fixedWidths: [36], gap: 8, searchFloor: 144 };
+	// 672 + 36 + 144 + 5 gaps (40) = 892.
+	const FULL = 892;
+	// 4 icons (168) + 36 + 144 + 5 gaps = 388.
+	const ICONS = 388;
+	// 3 icons + ⋯ (168) + 36 + 144 + 5 gaps = 388 as well; 2 icons + ⋯ + 4 gaps = 338.
+	it("keeps the text while the row fits with the search at its floor", () => {
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: FULL }), { compact: false, visible: 4 });
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 2000 }), { compact: false, visible: 4 });
+	});
+
+	it("drops the text once even the floor leaves the row too wide", () => {
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: FULL - 1 }), { compact: true, visible: 4 });
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: ICONS }), { compact: true, visible: 4 });
+	});
+
+	it("then moves the icons into ⋯ one by one from the right, the floor still held", () => {
+		// One icon out → its slot goes to ⋯: no room is won, so two leave.
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: ICONS - 1 }), { compact: true, visible: 2 });
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 338 }), { compact: true, visible: 2 });
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 337 }), { compact: true, visible: 1 });
+		// 1 icon + ⋯ + gear + floor + 3 gaps = 84 + 36 + 144 + 24 = 288.
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 288 }), { compact: true, visible: 1 });
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 287 }), { compact: true, visible: 0 });
+	});
+
+	it("with nothing left to hide, everything is in the menu", () => {
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 131 }), { compact: true, visible: 0 });
+		assert.deepEqual(fitGraphChrome({ ...BASE, available: 0 }), { compact: true, visible: 0 });
+	});
+
+	it("an empty graph has no search: no floor and one gap fewer", () => {
+		const empty = { fullWidths: [92, 150], iconWidth: 42, fixedWidths: [], gap: 8, searchFloor: null };
+		// 92 + 150 + 1 gap = 250.
+		assert.deepEqual(fitGraphChrome({ ...empty, available: 250 }), { compact: false, visible: 2 });
+		assert.deepEqual(fitGraphChrome({ ...empty, available: 249 }), { compact: true, visible: 2 });
+		// 2 icons + 1 gap = 92; 1 icon + ⋯ = 92 too; ⋯ alone = 42.
+		assert.deepEqual(fitGraphChrome({ ...empty, available: 91 }), { compact: true, visible: 0 });
+	});
+
+	it("the floor is 9rem", () => {
+		assert.equal(GRAPH_CHROME_SEARCH_FLOOR_REM, 9);
+	});
+});
+
+/** The floating rows reserve the home header's left cluster and, beside a
+ *  side panel, drop the native-window-button gutter (home.tsx). */
+describe("home top band reservations", () => {
+	const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+	const graph = readFileSync(new URL("../components/graph-view.tsx", import.meta.url), "utf8");
+	const minimal = readFileSync(new URL("../components/minimal-home.tsx", import.meta.url), "utf8");
+	const home = readFileSync(new URL("../components/home.tsx", import.meta.url), "utf8");
+
+	it("the Electron cap subtracts the left cluster and the right gutter", () => {
+		assert.match(css, /\.lh-electron \.lh-wco-floating \{\s*right: calc\(0\.5rem \+ var\(--lh-wco-right, 0px\)\);\s*max-width: max\(0px, calc\(100% - 0\.5rem - var\(--lh-home-left-chrome, 5rem\) - var\(--lh-wco-right, 0px\)\)\);\s*\}/);
+	});
+
+	it("both floating rows carry the same cap in the browser, and the ruler spans exactly that room", () => {
+		const cap = "max-w-[calc(100%_-_0.5rem_-_var(--lh-home-left-chrome,5rem))]";
+		assert.ok(graph.includes(`lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex ${cap}`));
+		assert.ok(minimal.includes(`lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex ${cap}`));
+		assert.ok(!graph.includes("max-w-[calc(100%-5.5rem)]") && !minimal.includes("max-w-[calc(100%-5.5rem)]"));
+		assert.match(graph, /style=\{\{ left: "var\(--lh-home-left-chrome, 5rem\)" \}\}\s+className="lh-wco-floating pointer-events-none invisible absolute right-2 top-2 h-0"/);
+		// Held to the cap, so the search really shrinks whatever the
+		// Chromium's flex intrinsic sizing; an overflow goes left, never over
+		// a side panel.
+		assert.ok(graph.includes('className="relative z-20 flex min-w-0 max-w-full items-start justify-end gap-2"'));
+	});
+
+	it("home publishes the left cluster's end and zeroes the gutter while a side panel is open", () => {
+		assert.match(home, /column\.style\.setProperty\("--lh-home-left-chrome"/);
+		assert.match(home, /const sidePanelOpen = sheetOpen \|\| globalGlossaryOpen;/);
+		assert.match(home, /style=\{sidePanelOpen \? \(\{ "--lh-wco-right": "0px" \} as CSSProperties\) : undefined\}/);
+		assert.match(home, /<header ref=\{headerRef\}/);
 	});
 });
 
