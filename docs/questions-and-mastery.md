@@ -25,7 +25,7 @@ An **entity** is something you can know:
 - `graph:<propositionId>`: a proposition of the knowledge graph (practice targets);
 - `topic:<topicId>`: a topic of the question bank.
 
-An **event** is one piece of evidence about one or more entities: an answered teach check, a concluded practice problem, a bank answer, and later a flashcard review. Events are kept forever; the stages are recomputed from them.
+An **event** is one piece of evidence about one or more entities: an answered teach check, a concluded practice problem, a bank answer, a flashcard review. Events are kept forever; the stages are recomputed from them.
 
 ## Stages
 
@@ -67,7 +67,7 @@ Time never lowers a stage. Freshness says when to recheck, independently of the 
 
 The half-life starts at 3 days for familiar, 7 for proficient and 14 for mastered. Each spaced success at proficient or above grows it adaptively (up to `2.0×` for clean entities, slower down to `1.25×` for entities with regressions or conceptual misses, and scaled by how much of the half-life had actually elapsed), capped at 180 days. A counted miss sets it back to 3 days.
 
-**Implicit refresh.** An independent success that is not a guess, at rung 4+ or on a topic already proficient, also refreshes the topic's direct prerequisites that are proficient or mastered. Their last-success mark moves forward by 35% of their half-life, never past the success itself. Their stage does not change.
+**Implicit refresh.** An independent, calibrated success (not a guess, not a verbatim repeat), at rung 4+ or on a topic already proficient, also refreshes the topic's prerequisites up to three levels up. Their last-success mark moves forward by 40% of their half-life one level up, 20% two levels up and 10% three levels up, never past the success itself. Only prerequisites familiar or above, with no open gap and no active regression, are refreshed: the credit never hides a real gap. Their stage does not change. The same success also extends the [flashcards](#flashcards) of the propositions it covers.
 
 **Retests.** A graded answer on a proficient or mastered topic, spaced from its last success, is a retest. It "held" when it was correct without heavy help. Retention reports group retests by how long it had been (up to 3, 7, 30 days, and longer).
 
@@ -86,6 +86,49 @@ Prerequisites come from:
 - the plan trees' edges;
 - the Atlas's `requires` edges, from the last nodes of the required plan to the first nodes of the plan that needs it;
 - the graph's chains (each premise is a prerequisite of the conclusion).
+
+The walk crosses [linked concepts](#linked-concepts) at no cost. A missed bank topic reaches the lesson node it is linked to, that node's prerequisites, and the propositions linked to those, in any course. A linked entity the learner never studied is not listed as a suspect: its link already says what it would.
+
+## Linked concepts
+
+A lesson's plan node, the propositions the graph extracted from that lesson and the bank topic whose questions practice it are often the same idea under three keys. The ledger links them, without a model (`src/core/mastery/bridge.ts`):
+
+- **Plan node ↔ proposition.** A proposition remembers each message where it came up. The message is placed in the lesson: the node of a teach check posed in it, else of the next teach check in the same turn, else the node the lesson was on (the plan's cursor; a review or exam check does not move it). A point with no message anchor, or one the transcript cannot place, falls back to the proposition's name or an alias matching exactly one node's title.
+- **Topic ↔ plan node or proposition.** A topic is linked to an entity when at least 2 of its questions, or at least half of them, link it.
+
+The sync finds the links: a session's when it is folded or when the graph's provenance in it changes, the bank's when its questions change. They are stored in `entities.json`. A linked proposition gets a snapshot, so it shows in the overview.
+
+Evidence crosses a link in one step, asymmetrically, and the ledger still holds each event once:
+
+- **A strong success** (independent, calibrated, R3+ application or production, not a repeat) credits each linked entity with half its weight, as its own item, with transfer proof. A plan node's challenge passes only from an R4+, open or practice success. The credit can reach familiar and proficient, never mastered: mastered needs the entity's own spaced successes. A linked entity already familiar or above is refreshed. Stage changes it causes have the reason `bridged`.
+- **A conceptual or confident miss, or a regression,** raises an alert on each linked entity already studied (`bridgedAlertAt`, with its source) and lowers its half-life to at most 3 days, so it comes back for a recheck soon. The stage is left alone. An independent calibrated success on the entity clears the alert.
+
+The entity drawer lists the links under **Linked concepts**. A session's `<learner_mastery>` covers the entities linked to its own, and a `mastery-changed` scope includes the sessions of linked plan nodes.
+
+## Flashcards
+
+The Flashcards plugin and the ledger feed each other (`src/server/mastery/flashcards-bridge.ts`, the plugin's `apply-implicit-credit` operation).
+
+**Reviews are evidence.** Each review of a card made from a graph proposition is an event on `graph:<propositionId>`: source `flashcards`, out of context, dedupe key `flashcard:<review id>`. Again is a miss of the cue type, Hard a partial answer, Good and Easy a success. Cards made from files or by hand have no proposition and stay out. The sync reads the plugin's `flashcards.json` when its signature changed, and a review in the plugin schedules a sync as a settled turn does. A reviewed proposition gets a snapshot, so it shows in the overview.
+
+**Leeches.** A proposition is a leech when its cards were forgotten (Again) 3 times in 14 days, or twice in a row on the same card. Two independent successes outside flashcards, or two Good or Easy reviews on different study days, clear it. A leech is listed in `<learner_mastery>`, which tells the tutor to rebuild the idea with a contrast or an example instead of drilling the card. The prober's map tags it, and the entity drawer shows a warning.
+
+**Successes elsewhere extend the cards.** An independent success outside flashcards asks the plugin to push back the next review of the cards it covers. The success must be correct, without hints or a given-away topic, not a guess, not true/false, and at rung 3+ or a non-recall practice problem.
+
+| Cards | Weight |
+|---|---|
+| The success's propositions, and the propositions [linked](#linked-concepts) to its entities | 1 |
+| Their prerequisites one, two and three levels up | 0.40, 0.20, 0.10 |
+
+The plugin decides what a card takes:
+
+- Only a card in review whose proposition is still in the graph. New cards and cards in learning or relearning are left alone.
+- Not a card reviewed on the success's study day or after the success, nor one forgotten twice or more in the last 14 days.
+- The card's stability grows by `stability × 0.35 × weight × maturity`. The maturity is the time since the card's last review over its stability, between 0.15 and 1 (the time counts up to twice the stability). Implicit credit never takes a stability past 180 days. The due date moves by the same number of days, rounded.
+- In one study day a card takes the credit of its strongest success, not the sum.
+- Each success applies once, even after the ledger is rebuilt: the plugin keeps the last 2,000 (`implicitReceipts`). The first backfill sends nothing, so old work never moves today's cards.
+
+A disabled or missing Flashcards plugin is not an error: the cards keep their schedule.
 
 ## Sources of evidence
 
@@ -107,11 +150,11 @@ Dismissed problems are no practice.
 
 **Question bank.** Every graded answer to a question with a topic or links ([below](#answers-as-evidence)).
 
-**Not yet:** flashcard reviews. The engine already handles flashcards (a correct review moves a new topic to familiar and refreshes freshness; a miss resets the half-life) but none are recorded yet.
+**Flashcards.** Every review of a card made from a graph proposition ([below](#flashcards)). A correct review moves a new topic to familiar and refreshes freshness; a miss resets the half-life.
 
 ## Backfill and sync
 
-The first read of `/api/mastery/*` folds every existing session into the ledger, so old work counts from day one. After that, a light trigger (started in `instrumentation.ts`) listens for settled turns, record writes and session-list changes and syncs 1.5 seconds after the last one. Each sync folds only the session files whose signature (modification time and size) changed.
+The first read of `/api/mastery/*` folds every existing session into the ledger, so old work counts from day one. After that, a light trigger (started in `instrumentation.ts`) listens for settled turns, record writes, session-list changes and changes in the Flashcards plugin, and syncs 1.5 seconds after the last one. Each sync folds only the session files whose signature (modification time and size) changed, and the flashcards file when its signature changed.
 
 The ledger is **independent of the sessions**:
 
@@ -132,9 +175,9 @@ Everything lives under `<data>/mastery/`:
 | File | Content |
 |---|---|
 | `events.jsonl` | Append-only evidence, one event per line. A later line with the same dedupe key replaces an earlier one (regrades). A torn line is skipped. |
-| `entities.json` | Entity snapshots (titles survive deletion) and each teaching session's plan edges. |
-| `sync.json` | Each session file's last folded signature, the reset cutoff, backfill and sync dates. |
-| `snapshot.json` | The last replay (a cache, rebuilt freely). |
+| `entities.json` | Entity snapshots (titles survive deletion), each teaching session's plan edges, and the [linked concepts](#linked-concepts). |
+| `sync.json` | Each session file's last folded signature, the flashcards file's, the reset cutoff, backfill and sync dates. |
+| `snapshot.json` | The last replay (a cache, rebuilt freely, written off the request path; [performance.md](performance.md)). |
 | `settings.json` | On/off. |
 
 ## API
@@ -221,11 +264,31 @@ Each practice session is a **run**, with one of four modes:
 A **mastery challenge** takes 8 topics by default, in this order:
 
 1. topics that regressed;
-2. fragile ones (attempted or familiar);
-3. proficient ones ready to become mastered;
-4. mastered or proficient ones that are aging or due.
+2. [flashcard leeches](#flashcards);
+3. topics missed in a [linked concept](#linked-concepts);
+4. fragile ones (attempted or familiar);
+5. proficient ones ready to become mastered;
+6. mastered or proficient ones that are aging or due.
 
-For each topic it prefers a question never answered, then the one answered longest ago (not within the last day). Topics with no usable question are listed at the top of the run, so you can write questions for them. The prerequisite check is available in the API; its button comes with the Mastery screen (M4).
+For each topic it picks the usable question that can do the most for the topic's next gate (`scoreQuestionForEntity` in `src/core/questions/challenge.ts`). A question is usable when it was never answered, or answered more than a day ago and not answered right within 14 days. The rules follow what the ledger credits for a bank answer:
+
+| The topic | Preferred questions |
+|---|---|
+| Familiar, missing its transfer proof | Not true/false, rung 3+ |
+| A familiar plan node, missing its challenge | Not true/false, rung 4+, or open at rung 3+ |
+| Ready to master, missing a strong spaced success | Not true/false, rung 3+; open or rung 4+ also counts for the spacing |
+| Slipped back, attempted, or never shown | Rung 2–3, with hints first: it is rebuilt, not pushed |
+| After a confident or discrimination miss | Multiple choice with explained distractors, or rung 3+ |
+| A flashcard leech | An application, rung 3+ |
+
+While a gate need is open, true/false and rung 1–2 questions come last. A question without a rung shows no rung. A question never answered wins a tie, but a usable repeat that can meet the gate comes before a new one that cannot.
+
+The run lists the topics it could not serve well at the top, so you can write or generate questions for them:
+
+- **No unused questions:** the topic has no question, none usable, or none usable that can meet its gate.
+- **No question at rung N+ yet** (`no-qualifying-rung`): the topic has questions, but none can meet its gate (a topic ready to master with only true/false questions, say). The gap carries the lowest rung and the kind to write, and **Generate rung N+ questions** opens the generator with them: an open rung-4 question for a plan challenge or the spacing's strong success, multiple choice at rung 3 for a transfer proof.
+
+The entity drawer's **Generate questions** sets the same rung and kind from the topic's next gate. The prerequisite check scores its questions the same way but reports only missing and used-up questions.
 
 A run holds up to 500 questions. A run is a **mixed context** when its questions span more than one topic.
 
@@ -393,7 +456,12 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
 
 ### Compaction-proof `<learner_mastery>` digest
 - `src/core/mastery/context.ts` (`masteryContextNote`) builds a compact, bounded `<learner_mastery>` digest summarizing recently slipped topics, recent illusions of competence (sure and wrong), spaced proficient topics ready for `C3` consolidation, due mastered topics, and suspected DAG root causes.
-- `src/server/mastery/store.ts` (`readMasteryContextNote`) computes it per Teaching or Practice turn and injects it into the system prompt tail alongside `<course_atlas>` via `src/server/chat-handler.ts` and `src/agent/teacher-agent.ts`.
+- `src/server/mastery/store.ts` (`readMasteryContextNote`) computes it per Teaching or Practice turn and sends it as the turn's tutor state alongside `<course_atlas>` via `src/server/chat-handler.ts` and `src/agent/teacher-agent.ts` ([performance.md](performance.md#the-prompt-cache)). It covers the session's entities and the ones [linked](#linked-concepts) to them: what the same idea did in the bank, the graph or another course. It also lists linked concepts' misses, flashcard leeches and, in practice, the open gaps of the lesson nodes behind the practiced propositions.
+
+### The prober reads the record
+- With the map tools on, `list_sessions` adds each session's health (tracked, mastered, due, fragile) and `list_propositions` tags each proposition: `[stage · freshness and days since last shown · flags]`, the flags being slipped, confident miss, open gap, missed elsewhere and leech; `[not_started]` when nothing is recorded (`src/core/mastery/tags.ts`, `src/agent/tools/graph.ts`). Statements and session prose still never reach the prober.
+- The prober's turn carries a global `<learner_mastery>` (mode `probe`): recent slips, confident misses, linked concepts' misses and leeches across everything studied.
+- The probe doctrine (`src/agent/prompts/prober/10-probe-doctrine.md`) builds on prerequisites recorded as mastered and fresh and aims the bracket at the flagged ones.
 
 ### Atlas & Knowledge Graph integration
 - **Macro Atlas (`components/atlas-view.tsx`)**: each plan card displays a compact `MasteryStrip` for its nodes plus review/gap counts.
@@ -411,6 +479,8 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
   - `engine.ts`: the deterministic replay;
   - `freshness.ts`: half-lives, spacing, study days;
   - `dag.ts`: prerequisite edges, ancestors, implicit refresh, root-cause radar;
+  - `bridge.ts`: the links between plan nodes, propositions and bank topics;
+  - `tags.ts`: the map tools' compact tags;
   - `backfill.ts`: the fold of a session record into evidence, entities and edges;
   - `analytics.ts`: timeline filter, stage series, calibration, miss profile, retention;
   - `views.ts`: the overview, entity detail and timeline payloads.
@@ -418,6 +488,7 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
   - `store.ts`: the ledger files, sync, replay cache, reset, `recordMasteryEvents` for the bank;
   - `settings.ts`;
   - `trigger.ts`: the debounced event-bus trigger;
+  - `flashcards-bridge.ts`: flashcard reviews as evidence, and the implicit credit sent back to the Flashcards plugin;
   - `http.ts`: the route handlers, wired under `app/api/mastery/`.
 - **Bank core (`src/core/questions/`, browser-safe, pure):**
   - `contract.ts`: types, limits, keys, parsers, settings;

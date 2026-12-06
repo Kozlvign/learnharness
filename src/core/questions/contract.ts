@@ -238,12 +238,21 @@ export interface QuestionRunDraft {
 export interface QuestionGap {
 	entityKey: string;
 	/** no-questions: none linked; no-unseen-questions: every linked one was
-	 *  already answered (a repeat may have been used). */
-	reason: "no-questions" | "no-unseen-questions";
+	 *  already answered (a repeat may have been used); no-qualifying-rung:
+	 *  questions exist, but none usable can meet the topic's next gate (a
+	 *  proficient topic with only true/false questions, say). */
+	reason: "no-questions" | "no-unseen-questions" | "no-qualifying-rung";
 	category: ChallengeCategory;
+	/** no-qualifying-rung: the lowest rung that would count, and the kind
+	 *  to write (questions-screen presets the generator with them). */
+	minRung?: number;
+	preferredKind?: BankQuestionKind;
 }
 
-export const CHALLENGE_CATEGORIES = ["regressed", "fragile", "ready", "aging", "prerequisite"] as const;
+/** Why a challenge picked a topic, in priority order: slipped back, a
+ *  flashcard leech, missed in a linked concept, fragile, ready to master,
+ *  fading; `prerequisite` for the root-cause battery. */
+export const CHALLENGE_CATEGORIES = ["regressed", "leech", "linked-miss", "fragile", "ready", "aging", "prerequisite"] as const;
 export type ChallengeCategory = (typeof CHALLENGE_CATEGORIES)[number];
 
 export interface QuestionRun {

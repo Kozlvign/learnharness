@@ -20,7 +20,7 @@ const SKIP_PATHS = /(^|\/)src\/core\/i18n\//;
 // model, not the learner. Fork (docs/rigor.md): the course proposal's schema,
 // seed note and refusals are the model's too, and the teaching audit's
 // report is written in Portuguese for review conversations.
-const SKIP_FILES = /(\.test\.|\.d\.ts$|prompt|instructions|teacher-agent|grader|probe|tool-execute|native-messages|compaction\.ts$|coverage\.ts$|plan-tree\.ts$|question-core\.ts$|input-events\.ts$|session-markdown\.ts$|\/tools\.ts$|contracts\/(chat|jobs)\.ts$|transcript\.ts$|events-stream\.ts$|turn-runs\.ts$|agent\/attachments\.ts$|core\/course\.ts$|server\/courses\.ts$|teaching-audit\.ts$)/i;
+const SKIP_FILES = /(\.test\.|\.d\.ts$|prompt|instructions|teacher-agent|grader|probe|tool-execute|native-messages|compaction\.ts$|coverage\.ts$|worked-example\.ts$|plan-tree\.ts$|question-core\.ts$|input-events\.ts$|session-markdown\.ts$|\/tools\.ts$|contracts\/(chat|jobs)\.ts$|transcript\.ts$|events-stream\.ts$|turn-runs\.ts$|agent\/attachments\.ts$|agent\/pedagogical-guard\.ts$|core\/course\.ts$|server\/courses\.ts$|study-sheets\/insights\.ts$|teaching-audit\.ts$)/i;
 
 const UI_ATTRIBUTES = new Set([
 	"title", "placeholder", "aria-label", "aria-description", "aria-valuetext", "alt", "label", "hint",

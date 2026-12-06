@@ -163,6 +163,7 @@ export * from "./mastery/contract.ts";
 export * from "./mastery/freshness.ts";
 export * from "./mastery/engine.ts";
 export * from "./mastery/dag.ts";
+export * from "./mastery/bridge.ts";
 export * from "./mastery/analytics.ts";
 export * from "./mastery/views.ts";
 export * from "./mastery/context.ts";

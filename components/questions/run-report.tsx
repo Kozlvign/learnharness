@@ -7,14 +7,14 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon, CircleHelpIcon, MinusIcon, XIcon } from "lucide-react";
-import { type MissClass, type QuestionOutcome, type QuestionRecord } from "@/src/core";
+import { groupQuestionGaps, type MissClass, type QuestionOutcome, type QuestionRecord } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { QuestionSnippet } from "@/components/question-preview";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { createRunApi, gradeOpenApi, type QuestionRunView } from "./api";
 import { TransitionList } from "./question-card";
-import { CONFIDENCE_LABEL, formatDuration, MISS_LABEL, MODE_LABEL, OUTCOME_LABEL, percent } from "./labels";
+import { CONFIDENCE_LABEL, formatDuration, KIND_LABEL, MISS_LABEL, MODE_LABEL, OUTCOME_LABEL, percent } from "./labels";
 
 export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(): void }) {
 	const router = useRouter();
@@ -106,11 +106,15 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 				</section>
 			)}
 
-			{run.gaps && run.gaps.length > 0 && (
-				<p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-					No unused questions for: <span data-lh-i18n="off">{[...new Set(run.gaps.map((gap) => view.titles[gap.entityKey] ?? gap.entityKey))].join(", ")}</span>.
+			{groupQuestionGaps(run.gaps ?? []).map((group) => (
+				<p
+					key={group.spec ? `${group.spec.preferredKind}-${group.spec.minRung}` : "missing"}
+					className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+				>
+					{group.spec ? <>No question at rung {group.spec.minRung}+ ({KIND_LABEL[group.spec.preferredKind]}) yet for: </> : "No unused questions for: "}
+					<span data-lh-i18n="off">{[...new Set(group.gaps.map((gap) => view.titles[gap.entityKey] ?? gap.entityKey))].join(", ")}</span>.
 				</p>
-			)}
+			))}
 
 			<section className="flex flex-col gap-2">
 				<h3 className="text-sm font-semibold">Questions</h3>

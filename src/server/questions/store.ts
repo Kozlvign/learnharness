@@ -2,10 +2,16 @@
  * The question bank, server storage (fork feature,
  * docs/questions-and-mastery.md):
  *
- *   <data>/questions/store.json     questions, topics, notebooks, runs
+ *   <data>/questions/store.json     questions, topics, notebooks
+ *   <data>/questions/runs.json      drills, exams and challenges (kept apart
+ *                                   so answering one question never rewrites
+ *                                   the whole bank; docs/performance.md)
  *   <data>/questions/attempts.jsonl append-only answers, one per line (a
  *                                   later line with the same id is a regrade)
  *   <data>/questions/settings.json  the bank's settings
+ *
+ * Banks written before runs.json existed keep their runs in store.json:
+ * they are read from there until the first write moves them.
  *
  * Reads are cached by file signature; every write is synchronous and
  * atomic (no interleaving in the process) and announced as
@@ -28,6 +34,7 @@ import {
 	type QuestionRun,
 	type QuestionTopic,
 } from "../../core/questions/contract.ts";
+import { questionStatsOf, type QuestionStats } from "../../core/questions/filter.ts";
 import {
 	QUESTION_SIDE_MESSAGES_MAX,
 	type QuestionJob,
@@ -53,6 +60,7 @@ export function questionsDir(): string {
 
 const file = {
 	store: () => path.join(questionsDir(), "store.json"),
+	runs: () => path.join(questionsDir(), "runs.json"),
 	attempts: () => path.join(questionsDir(), "attempts.jsonl"),
 	settings: () => path.join(questionsDir(), "settings.json"),
 	jobs: () => path.join(questionsDir(), "jobs.json"),
@@ -74,7 +82,7 @@ export function announceQuestions(): void {
 function signatureOf(target: string): string {
 	try {
 		const stat = statSync(target);
-		return `${stat.mtimeMs}:${stat.size}`;
+		return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
 	} catch {
 		return "absent";
 	}
@@ -91,9 +99,18 @@ function writeJson(target: string, value: unknown): void {
 
 const BANK_CACHE = Symbol.for("lh.questions.bank");
 const ATTEMPTS_CACHE = Symbol.for("lh.questions.attempts");
+const STATS_CACHE = Symbol.for("lh.questions.stats");
+interface BankCache {
+	file: string;
+	/** store.json's signature, and runs.json's. */
+	signature: string;
+	runsSignature: string;
+	bank: QuestionBankFile;
+}
 const globalState = globalThis as typeof globalThis & {
-	[BANK_CACHE]?: { file: string; signature: string; bank: QuestionBankFile };
+	[BANK_CACHE]?: BankCache;
 	[ATTEMPTS_CACHE]?: { file: string; signature: string; byId: Map<string, QuestionAttempt> };
+	[STATS_CACHE]?: { attempts: Map<string, QuestionAttempt>; signature: string; stats: Map<string, QuestionStats> };
 };
 
 // ─── the store file ─────────────────────────────────────────────────────────
@@ -130,12 +147,20 @@ function emptyBank(): QuestionBankFile {
 	return { version: QUESTIONS_STORE_VERSION, questions: [], topics: [], notebooks: [], runs: [] };
 }
 
-/** The bank as stored (a cached copy: never mutate it, use `mutateBank`). */
+/** The bank as stored (a cached copy: never mutate it, use `mutateBank` or
+ *  `mutateRuns`). */
 export function readBank(): QuestionBankFile {
 	const target = file.store();
 	const signature = signatureOf(target);
+	const runsSignature = signatureOf(file.runs());
 	const cached = globalState[BANK_CACHE];
-	if (cached && cached.file === target && cached.signature === signature) return cached.bank;
+	if (cached && cached.file === target && cached.signature === signature) {
+		if (cached.runsSignature === runsSignature) return cached.bank;
+		// Only the runs changed: re-read them alone.
+		const bank = { ...cached.bank, runs: runsSignature === "absent" ? cached.bank.runs : readRunsFile() };
+		globalState[BANK_CACHE] = { ...cached, runsSignature, bank };
+		return bank;
+	}
 	const bank = emptyBank();
 	if (signature !== "absent") {
 		let raw: unknown;
@@ -159,14 +184,34 @@ export function readBank(): QuestionBankFile {
 				const notebook = parseNotebook(item);
 				if (notebook) bank.notebooks.push(notebook);
 			}
-			if (Array.isArray(raw.runs)) for (const item of raw.runs) {
+			// Legacy banks keep their runs here until runs.json exists.
+			if (runsSignature === "absent" && Array.isArray(raw.runs)) for (const item of raw.runs) {
 				const run = parseRun(item);
 				if (run) bank.runs.push(run);
 			}
 		}
 	}
-	globalState[BANK_CACHE] = { file: target, signature, bank };
+	if (runsSignature !== "absent") bank.runs = readRunsFile();
+	globalState[BANK_CACHE] = { file: target, signature, runsSignature, bank };
 	return bank;
+}
+
+/** runs.json's runs (a missing or unreadable file reads as none). */
+function readRunsFile(): QuestionRun[] {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(readFileSync(file.runs(), "utf8"));
+	} catch (err) {
+		console.error("[questions] could not read the runs:", err);
+		return [];
+	}
+	const list = isObject(raw) && Array.isArray(raw.runs) ? raw.runs : [];
+	const runs: QuestionRun[] = [];
+	for (const item of list) {
+		const run = parseRun(item);
+		if (run) runs.push(run);
+	}
+	return runs;
 }
 
 function pruneRuns(runs: QuestionRun[]): QuestionRun[] {
@@ -177,17 +222,53 @@ function pruneRuns(runs: QuestionRun[]): QuestionRun[] {
 
 /**
  * Read, change and write the bank in one synchronous step. `change` gets a
- * deep copy; returning normally saves it and announces the change.
+ * deep copy; returning normally saves it and announces the change. The
+ * runs are written only when they changed (or still live in store.json).
  */
 export function mutateBank<T>(change: (bank: QuestionBankFile) => T, options: { announce?: boolean } = {}): T {
-	const bank = structuredClone(readBank());
+	const current = readBank();
+	const bank = structuredClone(current);
 	const result = change(bank);
 	bank.runs = pruneRuns(bank.runs);
 	const target = file.store();
-	writeJson(target, bank);
-	globalState[BANK_CACHE] = { file: target, signature: signatureOf(target), bank };
+	const runsTarget = file.runs();
+	// runs.json first: a crash between the two writes leaves the runs in
+	// both files, never in neither.
+	if (signatureOf(runsTarget) === "absent" || JSON.stringify(bank.runs) !== JSON.stringify(current.runs)) writeRuns(bank.runs);
+	const { runs: _runs, ...stored } = bank;
+	writeJson(target, stored);
+	globalState[BANK_CACHE] = { file: target, signature: signatureOf(target), runsSignature: signatureOf(runsTarget), bank };
 	if (options.announce !== false) announceQuestions();
 	return result;
+}
+
+/**
+ * Read, change and write the runs alone (starting, answering, finishing a
+ * run): store.json is neither copied nor rewritten. `change` gets a deep
+ * copy of the runs.
+ */
+export function mutateRuns<T>(change: (runs: QuestionRun[]) => T, options: { announce?: boolean } = {}): T {
+	const current = readBank();
+	const target = file.store();
+	const storeSignature = signatureOf(target);
+	const runs = structuredClone(current.runs);
+	const result = change(runs);
+	const pruned = pruneRuns(runs);
+	const migrating = signatureOf(file.runs()) === "absent";
+	writeRuns(pruned);
+	const bank = { ...current, runs: pruned };
+	if (migrating && storeSignature !== "absent") {
+		// The first runs.json: drop the legacy runs from store.json too.
+		const { runs: _runs, ...stored } = bank;
+		writeJson(target, stored);
+	}
+	globalState[BANK_CACHE] = { file: target, signature: signatureOf(target), runsSignature: signatureOf(file.runs()), bank };
+	if (options.announce !== false) announceQuestions();
+	return result;
+}
+
+function writeRuns(runs: readonly QuestionRun[]): void {
+	writeJson(file.runs(), { version: QUESTIONS_STORE_VERSION, runs });
 }
 
 // ─── attempts ───────────────────────────────────────────────────────────────
@@ -225,6 +306,18 @@ function attemptsCache(): { byId: Map<string, QuestionAttempt>; signature: strin
 /** Every attempt (a regrade replaces the original), in file order. */
 export function readAttempts(): QuestionAttempt[] {
 	return [...attemptsCache().byId.values()];
+}
+
+/** questionStatsOf over every attempt, cached until an attempt is added:
+ *  every list, filter and answer reads it (docs/performance.md). The map
+ *  is shared: never change it. */
+export function readQuestionStats(): Map<string, QuestionStats> {
+	const cache = attemptsCache();
+	const cached = globalState[STATS_CACHE];
+	if (cached && cached.attempts === cache.byId && cached.signature === cache.signature) return cached.stats;
+	const stats = questionStatsOf([...cache.byId.values()]);
+	globalState[STATS_CACHE] = { attempts: cache.byId, signature: cache.signature, stats };
+	return stats;
 }
 
 function endsMidLine(target: string): boolean {
@@ -365,10 +458,12 @@ export function clearQuestionsForTests(): void {
 	rmSync(questionsDir(), { recursive: true, force: true });
 	delete globalState[BANK_CACHE];
 	delete globalState[ATTEMPTS_CACHE];
+	delete globalState[STATS_CACHE];
 }
 
 /** Forget the in-memory caches, as a fresh process would (tests). */
 export function clearQuestionsCacheForTests(): void {
 	delete globalState[BANK_CACHE];
 	delete globalState[ATTEMPTS_CACHE];
+	delete globalState[STATS_CACHE];
 }

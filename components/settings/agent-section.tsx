@@ -235,6 +235,12 @@ export function composeGraphTools(agent: AgentSettings | undefined, on: boolean)
 	return { ...agent, graphTools: { enabled: on } };
 }
 
+/** Compose the pedagogical supervisor switch (fork, docs/rigor.md):
+ *  absent = ON; the write is explicit either way. Pure — exported for tests. */
+export function composePedagogicalSupervisor(agent: AgentSettings | undefined, on: boolean): AgentSettings {
+	return { ...agent, pedagogicalSupervisor: on };
+}
+
 /** Compose: one slot's model/thinking override. Empty model = absent
  *  override (Default — falls to the factory pin); empty thinking = the
  *  tier keeps its resolved thinking budget. Per-field independence, same
@@ -855,6 +861,18 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})()}
+				{/* Fork (docs/rigor.md, "The supervisor"): absent = ON. */}
+				<SettingsRow
+					label="Pedagogical supervisor"
+					hint="Holds the tutor to the rigor rules: review after a break, a challenge before leaving a topic, questions at your edge"
+					testid="pedagogical-supervisor-row"
+				>
+					<Toggle
+						checked={agent?.pedagogicalSupervisor ?? true}
+						label="pedagogical supervisor"
+						onChange={(on) => onSectionChange(composePedagogicalSupervisor(agent, on))}
+					/>
+				</SettingsRow>
 				{TOGGLE_TOOLS.map((id) => (
 					<SettingsRow
 						key={id}

@@ -21,6 +21,10 @@ const memberships = (s, id) => s.decks.filter(d => d.propositionIds.includes(id)
 const isLocal = p => p.origin === 'file' || p.origin === 'manual';
 const reviewConfiguration = s => fingerprint({ retention: s.retention, learningSteps: s.learningSteps, relearningSteps: s.relearningSteps, dayStart: s.dayStart, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
 const fail = (message) => { throw new Error(message); };
+// Implicit credit (apply-implicit-credit): a share of the card's stability
+// per success elsewhere, capped at a stability of 180 days.
+const IMPLICIT_SHARE = 0.35, IMPLICIT_MAX_STABILITY = 180, IMPLICIT_DAY = 86400000;
+const IMPLICIT_LEECH_WINDOW = 14 * IMPLICIT_DAY, IMPLICIT_RECEIPTS_KEPT = 2000;
 function requiredText(value, label) { if (typeof value !== 'string' || !value.trim()) fail(`${label} must not be blank.`); return value; }
 function validateSettings(patch, old) {
   const allowed = new Set(['retention', 'learningSteps', 'relearningSteps', 'dayStart', 'chunkBudget', 'modelOverride', 'thinkingOverride']);
@@ -563,6 +567,72 @@ function activate(ctx) {
       s.reviews.push({ id: randomUUID(), requestId, ticketId, propositionId: p.id, cueId: c.id, rating, at: now, before, after: p.schedule, introduced, deckIds: introduced ? memberships(s, p.id) : [], settings: structuredClone(s.settings) });
     });
     tickets.delete(ticketId); return { ok: true };
+  });
+
+  // Implicit credit (the app's mastery ledger, docs/questions-and-mastery.md,
+  // "Flashcards"). A success shown elsewhere — a lesson, practice, the
+  // question bank — on a graph proposition, on a concept linked to it, or on
+  // something built on it extends that card's memory a little:
+  // { eventId, at, credits: [{ propositionId, weight }] }, weight 1 for the
+  // proposition itself and less for prerequisites. Only a card in review
+  // takes it, never one reviewed on the success's study day or after it, nor
+  // a leech (2+ Again in 14 days). In one study day a card takes the credit
+  // of its strongest success, not the sum. Each eventId applies once.
+  function implicitCredit(s, p, weight, at) {
+    const schedule = p.schedule, dayStart = s.settings.dayStart;
+    if (!schedule || schedule.state !== 2 || schedule.last_review == null || !(schedule.stability > 0)) return null;
+    if (at <= schedule.last_review) return null;
+    const day = scheduler.studyDay(at, dayStart);
+    if (scheduler.studyDay(schedule.last_review, dayStart) === day) return null;
+    let lapses = 0;
+    for (const r of s.reviews) if (r.propositionId === p.id && r.rating === 1 && r.at <= at && r.at > at - IMPLICIT_LEECH_WINDOW) lapses++;
+    if (lapses > 1) return null;
+    const prior = p.implicitCredit?.day === day && p.implicitCredit.lastReview === schedule.last_review ? p.implicitCredit : null;
+    const base = prior ? prior.stability : schedule.stability, strongest = Math.max(weight, prior?.weight ?? 0);
+    const elapsed = Math.min(Math.max((at - schedule.last_review) / IMPLICIT_DAY, 0), base * 2);
+    const maturity = Math.min(Math.max(elapsed / Math.max(1, base), 0.15), 1);
+    const total = Math.max(0, Math.min(base * IMPLICIT_SHARE * strongest * maturity, IMPLICIT_MAX_STABILITY - base));
+    if (!(total - (prior?.bonus ?? 0) > 1e-6)) return null;
+    return { day, base, total, strongest, shift: Math.round(total) - Math.round(prior?.bonus ?? 0) };
+  }
+  register('apply-implicit-credit', input => {
+    const eventId = requiredText(input.eventId, 'Event ID');
+    if (eventId.length > 300) fail('Invalid event ID.');
+    if (!Number.isFinite(input.at) || input.at <= 0 || input.at > Date.now() + 60000) fail('Invalid credit time.');
+    if (!Array.isArray(input.credits) || input.credits.length > 500) fail('Invalid credits.');
+    const at = input.at, weights = new Map();
+    for (const credit of input.credits) {
+      if (!credit || typeof credit !== 'object' || typeof credit.propositionId !== 'string' || !credit.propositionId) fail('Invalid credit.');
+      if (!Number.isFinite(credit.weight) || credit.weight <= 0 || credit.weight > 1) fail('Credit weights must be in (0, 1].');
+      weights.set(credit.propositionId, Math.max(weights.get(credit.propositionId) ?? 0, credit.weight));
+    }
+    if (store.get().implicitReceipts?.includes(eventId)) return { applied: [], duplicate: true };
+    const live = new Set(graphNow().propositions.map(n => n.id));
+    const eligible = s => [...weights].flatMap(([id, weight]) => {
+      const p = Object.hasOwn(s.propositions, id) ? s.propositions[id] : null;
+      if (!p || isLocal(p) || !live.has(id) || !p.cues.length) return [];
+      const credit = implicitCredit(s, p, weight, at);
+      return credit ? [{ p, credit }] : [];
+    });
+    if (!eligible(store.get()).length) return { applied: [] };
+    const applied = change(s => {
+      const rows = [];
+      for (const { p, credit } of eligible(s)) {
+        const schedule = p.schedule, dayStart = s.settings.dayStart, stabilityBefore = schedule.stability;
+        schedule.stability = +(credit.base + credit.total).toFixed(8);
+        if (credit.shift > 0) {
+          schedule.due = scheduler.reviewDue(schedule.due, credit.shift, dayStart);
+          schedule.scheduled_days += credit.shift;
+          schedule.dueDay = scheduler.studyDay(schedule.due, dayStart);
+        }
+        p.implicitCredit = { day: credit.day, lastReview: schedule.last_review, weight: credit.strongest, stability: credit.base, bonus: credit.total };
+        p.implicitCreditAt = at; p.version++;
+        rows.push({ propositionId: p.id, stabilityBefore, stabilityAfter: schedule.stability, shiftDays: credit.shift });
+      }
+      s.implicitReceipts = [...(s.implicitReceipts ?? []), eventId].slice(-IMPLICIT_RECEIPTS_KEPT);
+      return rows;
+    });
+    return { applied };
   });
   const cleanup = () => { disposed = true; for (const stop of observers.values()) stop(); observers.clear(); preflights.clear(); tickets.clear(); };
   ctx.cleanup(cleanup);

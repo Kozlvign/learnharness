@@ -2,7 +2,8 @@
 /**
  * Detail drawer for one mastery entity (fork feature,
  * docs/questions-and-mastery.md — M4): stage, freshness, open gaps,
- * DAG prerequisites & dependents, root-cause suspects, direct actions
+ * DAG prerequisites & dependents, the same idea in the other universes
+ * (linked concepts, bridge.ts), root-cause suspects, direct actions
  * (Practice in bank, Check prerequisites, Generate questions, Open session),
  * and full chronological evidence/transition log.
  */
@@ -24,7 +25,7 @@ import {
 	XIcon,
 	ZapIcon,
 } from "lucide-react";
-import { messageAnchorId, stageRank, type MasteryEntityDetail } from "@/src/core";
+import { gateQuestionNeeds, messageAnchorId, questionNeedSpec, stageRank, type MasteryEntityDetail, type QuestionNeedSpec } from "@/src/core";
 import { startExecutionDrillApi } from "@/components/questions/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -33,6 +34,7 @@ import {
 	DIRECTION_LABEL,
 	FRESHNESS_LABEL,
 	KIND_LABEL,
+	LINK_ORIGIN_LABEL,
 	MISS_CLASS_LABEL,
 	REASON_LABEL,
 	ROOT_CAUSE_REASON_LABEL,
@@ -57,7 +59,8 @@ export function MasteryEntityDrawer({
 	onSelectEntity(key: string): void;
 	onPracticeEntity(entityKey: string): void;
 	onCheckPrerequisites(entityKey: string): void;
-	onGenerateForEntity(entityKey: string, title: string): void;
+	/** `spec`: the rung and kind the entity's next gate needs. */
+	onGenerateForEntity(entityKey: string, title: string, spec?: QuestionNeedSpec): void;
 	busyAction?: boolean;
 }) {
 	const router = useRouter();
@@ -188,6 +191,18 @@ export function MasteryEntityDrawer({
 									Sure and wrong on {formatShortDate(entity.overconfidentMissAt)} — priority for review.
 								</p>
 							)}
+							{entity.bridgedAlertAt && (
+								<p data-testid="mastery-bridged-alert" className="flex items-center gap-1.5 text-xs text-[color:var(--lh-warning)]">
+									<TriangleAlertIcon className="size-3.5 shrink-0" />
+									Missed in a linked concept on {formatShortDate(entity.bridgedAlertAt)} — recheck it here.
+								</p>
+							)}
+							{entity.leechAt && (
+								<p data-testid="mastery-leech" className="flex items-center gap-1.5 text-xs text-[color:var(--lh-warning)]">
+									<TriangleAlertIcon className="size-3.5 shrink-0" />
+									Flashcard leech: forgotten {entity.leechCount ?? 0} times in 14 days, last on {formatShortDate(entity.leechAt)} — rebuild the idea, don&apos;t just drill the card.
+								</p>
+							)}
 							{entity.openGaps.length > 0 && (
 								<p className="text-xs text-destructive">
 									Open gaps: <span data-lh-i18n="off" className="font-mono">{entity.openGaps.join(", ")}</span>
@@ -269,7 +284,7 @@ export function MasteryEntityDrawer({
 										</Button>
 									</>
 								)}
-								<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onGenerateForEntity(entity.key, entity.title)}>
+								<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onGenerateForEntity(entity.key, entity.title, questionNeedSpec(gateQuestionNeeds(entity.nextGate)) ?? undefined)}>
 									<SparklesIcon className="size-3.5" /> Generate questions
 								</Button>
 								{detail.rootCause && (
@@ -296,7 +311,7 @@ export function MasteryEntityDrawer({
 								</h3>
 								<ul className="flex flex-col gap-1.5 text-xs">
 									{detail.rootCause.suspects.map((s) => {
-										const linked = detail.prerequisites.find((p) => p.key === s.key);
+										const linked = detail.prerequisites.find((p) => p.key === s.key) ?? (detail.suspects ?? []).find((p) => p.key === s.key);
 										return (
 											<li key={s.key} className="flex items-center justify-between gap-2">
 												<button
@@ -313,6 +328,28 @@ export function MasteryEntityDrawer({
 										);
 									})}
 								</ul>
+							</section>
+						)}
+
+						{/* The same idea in the other universes (bridge.ts) */}
+						{(detail.linked ?? []).length > 0 && (
+							<section data-testid="mastery-linked-concepts" className="flex flex-col gap-1.5">
+								<h3 className="text-xs uppercase tracking-wider text-muted-foreground">Linked concepts</h3>
+								<div className="flex flex-wrap gap-1.5">
+									{(detail.linked ?? []).map((l) => (
+										<button
+											key={l.key}
+											type="button"
+											onClick={() => onSelectEntity(l.key)}
+											title={LINK_ORIGIN_LABEL[l.origin]}
+											className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 text-xs hover:border-foreground/40"
+										>
+											<MasteryStageGlyph stage={l.stage} size="sm" freshnessState={l.freshness} />
+											<span className="text-[10px] uppercase tracking-wide text-muted-foreground">{KIND_LABEL[l.kind]}</span>
+											<span data-lh-i18n="off" className="max-w-44 truncate">{l.title}</span>
+										</button>
+									))}
+								</div>
 							</section>
 						)}
 

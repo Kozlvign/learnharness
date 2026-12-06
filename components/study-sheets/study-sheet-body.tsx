@@ -8,9 +8,19 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { DumbbellIcon, FileTextIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
-import type { GraphNode, StudySheetContent, StudySheetMaterial, StudySheetNote, StudySheetView } from "@/src/core";
-import { propositionSessionHref } from "@/src/core";
+import { AlertTriangleIcon, DumbbellIcon, FileTextIcon, Loader2Icon, RefreshCwIcon, SparklesIcon } from "lucide-react";
+import type {
+	GraphNode,
+	MissClass,
+	StudySheetContent,
+	StudySheetMaterial,
+	StudySheetNote,
+	StudySheetPersonalInsights,
+	StudySheetUpdateAvailable,
+	StudySheetView,
+} from "@/src/core";
+import { graphEntityKey } from "@/src/core";
+import { STAGE_LABEL, FRESHNESS_LABEL } from "@/components/mastery/helpers";
 import { ToolContentResponse, MessageResponse } from "@/components/ai-elements/message";
 import { ChatActionsContext } from "@/components/chat";
 import { DemoOutputCard } from "@/components/artifacts/demo-card";
@@ -242,6 +252,189 @@ function Notes({ nodeId, note }: { nodeId: string; note: StudySheetNote | null }
 	);
 }
 
+const MISS_CLASS_LABEL: Record<MissClass, string> = {
+	cue: "Cue miss",
+	discrimination: "Discrimination",
+	execution: "Execution",
+	careless: "Careless slip",
+	structural: "Structural",
+};
+
+function updateSummaryParts(update: StudySheetUpdateAvailable): string[] {
+	const parts: string[] = [];
+	if (update.newSessions > 0) parts.push(update.newSessions === 1 ? "1 new session" : `${update.newSessions} new sessions`);
+	if (update.newExamples > 0) parts.push(update.newExamples === 1 ? "1 new example" : `${update.newExamples} new examples`);
+	if (update.newPitfalls > 0) parts.push(update.newPitfalls === 1 ? "1 new pitfall" : `${update.newPitfalls} new pitfalls`);
+	return parts;
+}
+
+/** Calm zero-token banner shown when newer sessions, examples, or personal
+ *  pitfalls arrived since this ready study sheet was written. */
+function UpdateAvailableBanner({
+	update,
+	busy,
+	onRefresh,
+}: {
+	update: StudySheetUpdateAvailable;
+	busy: boolean;
+	onRefresh: () => void;
+}) {
+	const parts = updateSummaryParts(update);
+	return (
+		<div
+			role="status"
+			data-testid="study-sheet-update-banner"
+			className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+		>
+			<div className="flex min-w-0 items-center gap-1.5 text-foreground">
+				<SparklesIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+				<span className="font-medium">Update available</span>
+				{parts.length > 0 && (
+					<span className="text-muted-foreground">· {parts.join(", ")}</span>
+				)}
+			</div>
+			<Button
+				type="button"
+				size="xs"
+				variant="outline"
+				disabled={busy}
+				data-testid="study-sheet-refresh-now"
+				onClick={onRefresh}
+			>
+				<RefreshCwIcon aria-hidden />Refresh sheet
+			</Button>
+		</div>
+	);
+}
+
+/** Deterministic zero-token section: personal pitfalls, open gaps, leech
+ *  warnings, mastery stage, and reappearances across sessions. */
+function PersonalEvolution({
+	nodeId,
+	insights,
+}: {
+	nodeId: string;
+	insights: StudySheetPersonalInsights;
+}) {
+	const missEntries = Object.entries(insights.missClasses)
+		.filter(([, n]) => typeof n === "number" && n > 0)
+		.sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
+	const hasContent =
+		insights.stage !== "not_started" ||
+		insights.openGaps.length > 0 ||
+		insights.leechCount > 0 ||
+		insights.personalPitfalls.length > 0 ||
+		insights.reappearances.length > 0 ||
+		missEntries.length > 0;
+	if (!hasContent) return null;
+
+	const bankHref = `/questions?link=${encodeURIComponent(graphEntityKey(nodeId))}`;
+	return (
+		<Section
+			title="Your real pitfalls & evolution"
+			testid="study-sheet-personal-insights"
+			action={
+				<Link
+					href={bankHref}
+					className="text-[11px] font-medium text-primary underline-offset-2 hover:underline"
+				>
+					Practice in bank
+				</Link>
+			}
+		>
+			<div className="flex flex-wrap items-center gap-1.5 text-xs">
+				<span className="rounded-md border border-border bg-card px-2 py-0.5 font-medium text-foreground">
+					{STAGE_LABEL[insights.stage]}
+				</span>
+				{insights.freshness && (
+					<span className="rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-muted-foreground">
+						{FRESHNESS_LABEL[insights.freshness]}
+					</span>
+				)}
+				{insights.overconfidentMisses > 0 && (
+					<span className="inline-flex items-center gap-1 rounded-md border border-[color:var(--lh-warning)]/50 bg-[color:var(--lh-warning)]/10 px-2 py-0.5 text-foreground">
+						<AlertTriangleIcon aria-hidden className="size-3 text-[color:var(--lh-warning)]" />
+						{insights.overconfidentMisses === 1 ? "1 confident miss" : `${insights.overconfidentMisses} confident misses`}
+					</span>
+				)}
+				{insights.leechCount > 0 && (
+					<span className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-destructive">
+						{insights.leechCount === 1 ? "1 flashcard lapse" : `${insights.leechCount} flashcard lapses`}
+					</span>
+				)}
+			</div>
+
+			{insights.openGaps.length > 0 && (
+				<div className="flex flex-wrap items-center gap-1 text-xs">
+					<span className="text-muted-foreground">Open gaps:</span>
+					{insights.openGaps.map((gap) => (
+						<span key={gap} data-lh-i18n="off" className="rounded border border-destructive/30 bg-destructive/5 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+							{gap}
+						</span>
+					))}
+				</div>
+			)}
+
+			{missEntries.length > 0 && (
+				<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+					<span>Miss pattern:</span>
+					{missEntries.map(([cls, count]) => (
+						<span key={cls} className="rounded bg-muted/60 px-1.5 py-0.5 text-foreground">
+							{MISS_CLASS_LABEL[cls as MissClass] ?? cls} ×{count}
+						</span>
+					))}
+				</div>
+			)}
+
+			{insights.personalPitfalls.length > 0 && (
+				<ul data-testid="study-sheet-personal-pitfalls" className="flex flex-col gap-1.5 text-xs">
+					{insights.personalPitfalls.map((pitfall, index) => (
+						<li key={`${pitfall.at}-${index}`} className="rounded-md border border-border/70 bg-card/60 px-2.5 py-1.5">
+							<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+								{pitfall.missClass && (
+									<span className="font-medium text-foreground">{MISS_CLASS_LABEL[pitfall.missClass]}</span>
+								)}
+								{pitfall.overconfident && (
+									<span className="text-[color:var(--lh-warning)]">· Sure and wrong</span>
+								)}
+								<span data-lh-i18n="off">· {pitfall.at.slice(0, 10)}</span>
+							</div>
+							{pitfall.firstBreak && (
+								<p data-lh-i18n="off" className="mt-0.5 text-foreground">{pitfall.firstBreak}</p>
+							)}
+							{pitfall.label && (
+								<p data-lh-i18n="off" className="mt-0.5 line-clamp-2 text-muted-foreground">{pitfall.label}</p>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+
+			{insights.reappearances.length > 0 && (
+				<div className="flex flex-wrap items-center gap-1.5 text-xs">
+					<span className="text-muted-foreground">Also appeared in:</span>
+					{insights.reappearances.map((item) => (
+						item.href ? (
+							<Link
+								key={item.chatId}
+								href={item.href}
+								scroll={false}
+								className="max-w-52 truncate rounded-md border border-border bg-card px-2 py-0.5 text-foreground underline-offset-2 hover:bg-accent hover:underline"
+							>
+								<span data-lh-i18n="off">{item.title}</span>
+							</Link>
+						) : (
+							<span key={item.chatId} data-lh-i18n="off" className="max-w-52 truncate rounded-md border border-border bg-card px-2 py-0.5 text-foreground">
+								{item.title}
+							</span>
+						)
+					))}
+				</div>
+			)}
+		</Section>
+	);
+}
+
 /** The generated part's state line: waiting, failed, or nothing yet. */
 function SheetStatus({ view, onGenerate, busy }: { view: StudySheetView; onGenerate: () => void; busy: boolean }) {
 	const { status, sheet } = view;
@@ -306,6 +499,9 @@ export function StudySheetBody({
 			{loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
 			{!view && !loadError && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
 			{view && <SheetStatus view={view} onGenerate={onGenerate} busy={busy} />}
+			{view?.updateAvailable && !regenerating && (
+				<UpdateAvailableBanner update={view.updateAvailable} busy={busy} onRefresh={onGenerate} />
+			)}
 			{content && (
 				<div className={cn("flex flex-col gap-5 transition-opacity", regenerating && "opacity-60")}>
 					<Section title="Explanation" testid="study-sheet-explanation">
@@ -336,6 +532,7 @@ export function StudySheetBody({
 					)}
 				</div>
 			)}
+			{view?.personalInsights && <PersonalEvolution nodeId={node.id} insights={view.personalInsights} />}
 			<Connections chains={chains} onOpenNode={onOpenNode} />
 			<Section title="Practice" testid="study-sheet-practice">
 				<PropositionEvidence nodeId={node.id} />

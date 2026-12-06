@@ -26,10 +26,11 @@ import {
 	parseEntityKey,
 	type MasteryEntityKind,
 	type MasteryTimelineView,
+	type QuestionNeedSpec,
 	type StudyTimeStatsResponse,
 } from "@/src/core";
 import { TopBar } from "@/components/top-bar";
-import { useServerEvent } from "@/components/server-events";
+import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import { createRunApi } from "@/components/questions/api";
 import { fetchStudyTimeStats } from "@/components/study-time/api";
 import { Button } from "@/components/ui/button";
@@ -122,8 +123,8 @@ export function MasteryScreen({
 		if (tab === "evolution" || tab === "diagnosis") void loadTimeline();
 	}, [loadOverview, loadTimeline, tab]);
 
-	useServerEvent("mastery-changed", refreshAll);
-	useServerEvent("questions-changed", refreshAll);
+	// Fork (docs/performance.md): one refetch per burst of notifications.
+	useCoalescedRefresh(["mastery-changed", "questions-changed"], refreshAll);
 
 	const syncNow = async (opts: { force?: boolean; rebuild?: boolean } = {}) => {
 		setSyncing(true);
@@ -187,8 +188,12 @@ export function MasteryScreen({
 		}
 	};
 
-	const generateForEntity = (entityKey: string, title: string) => {
-		const params = new URLSearchParams({ generate: entityKey, generateTitle: title });
+	const generateForEntity = (entityKey: string, title: string, spec?: QuestionNeedSpec) => {
+		const params = new URLSearchParams({
+			generate: entityKey,
+			generateTitle: title,
+			...(spec ? { generateRung: String(spec.minRung), generateKind: spec.preferredKind } : {}),
+		});
 		router.push(`/questions?${params.toString()}`);
 	};
 

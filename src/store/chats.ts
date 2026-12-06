@@ -21,6 +21,67 @@ import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts"
 import { phaseAt3Lh } from "../core/phases.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { migrateClaudeChat } from "./claude-migration.ts";
+import { fileSignature, freezeForTests } from "./read-cache.ts";
+
+// ─── the read caches (docs/performance.md) ──────────────────────────────────
+//
+// Both caches are keyed by the record file's path and checked against its
+// signature (mtime, ctime, size, inode) on every read, so a write from
+// anywhere, this process or not, is seen on the next read. Every write
+// through this module drops the record's entries as well.
+//
+//  - records: the parsed record of recently read chats. getChat hands out
+//    the cached object: callers treat records as read-only and write through
+//    the store (frozen under tests to prove it). Bounded by count and bytes.
+//  - summaries: the list projection of every chat, so listChats re-reads
+//    only the files that changed since the last list.
+
+interface CachedRecord { signature: string; record: ChatRecord; bytes: number }
+interface CachedSummary { signature: string; summary: ChatSummary | null }
+
+const CHAT_CACHE = Symbol.for("lh.chats.cache");
+const chatCacheState = globalThis as typeof globalThis & {
+	[CHAT_CACHE]?: { records: Map<string, CachedRecord>; summaries: Map<string, CachedSummary>; bytes: number };
+};
+
+/** Hot records kept, and the total size they may take. */
+const RECORD_CACHE_MAX = 24;
+const RECORD_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+
+function chatCache() {
+	return (chatCacheState[CHAT_CACHE] ??= { records: new Map(), summaries: new Map(), bytes: 0 });
+}
+
+function forgetRecord(file: string): void {
+	const cache = chatCache();
+	const entry = cache.records.get(file);
+	if (entry) cache.bytes -= entry.bytes;
+	cache.records.delete(file);
+}
+
+function forgetChat(file: string): void {
+	forgetRecord(file);
+	chatCache().summaries.delete(file);
+}
+
+function rememberRecord(file: string, signature: string, record: ChatRecord, bytes: number): void {
+	const cache = chatCache();
+	forgetRecord(file);
+	if (bytes > RECORD_CACHE_MAX_BYTES / 4) return; // one huge record never evicts the rest
+	cache.records.set(file, { signature, record: freezeForTests(record), bytes });
+	cache.bytes += bytes;
+	// Least recently used first: Map keeps insertion order and reads re-insert.
+	for (const [oldest, entry] of cache.records) {
+		if (cache.records.size <= RECORD_CACHE_MAX && cache.bytes <= RECORD_CACHE_MAX_BYTES) break;
+		cache.records.delete(oldest);
+		cache.bytes -= entry.bytes;
+	}
+}
+
+/** Forget every cached record and summary, as a fresh process would (tests). */
+export function clearChatStoreCacheForTests(): void {
+	delete chatCacheState[CHAT_CACHE];
+}
 
 function chatFile(id: string): string {
 	if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Invalid chat id: ${id}`);
@@ -61,13 +122,43 @@ function createChat(title: string, kind?: "practice", opts: { titleSource?: Titl
  *  lazy migration means existing files only get stamped on their next write.
  *  A future-version guard lives on the read side (getChat). */
 function writeChat(record: ChatRecord): void {
-	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	const file = chatFile(record.id);
+	forgetChat(file);
+	try {
+		writeFileAtomicSync(file, JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	} finally {
+		forgetChat(file); // a failed write may still have landed in place
+	}
 }
 
 function getChat(id: string): ChatRecord | null {
+	const file = chatFile(id);
+	const signature = fileSignature(file);
+	if (signature === null) {
+		forgetChat(file);
+		return null;
+	}
+	const cached = chatCache().records.get(file);
+	if (cached && cached.signature === signature) {
+		// Most recently used: move to the end of the eviction order.
+		chatCache().records.delete(file);
+		chatCache().records.set(file, cached);
+		return cached.record;
+	}
+	const read = readChatFile(file, id);
+	if (read && read.signature === signature) rememberRecord(file, signature, read.record, read.bytes);
+	return read?.record ?? null;
+}
+
+/** Read and validate one record file. The signature is taken again after
+ *  the read: a write racing the read must not be cached under the old one. */
+function readChatFile(file: string, id: string): { record: ChatRecord; signature: string | null; bytes: number } | null {
 	let parsed: unknown;
+	let bytes = 0;
 	try {
-		parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ chatFile(id), "utf-8"));
+		const text = fs.readFileSync(/* turbopackIgnore: true */ file, "utf-8");
+		bytes = text.length;
+		parsed = JSON.parse(text);
 	} catch {
 		return null;
 	}
@@ -81,63 +172,95 @@ function getChat(id: string): ChatRecord | null {
 	}
 	// Fork: the Claude connection's models move to its own id (docs/claude.md).
 	if (migrateClaudeChat(parsed as ChatRecord)) writeChat(parsed as ChatRecord);
-	return parsed as ChatRecord;
+	return { record: parsed as ChatRecord, signature: fileSignature(file), bytes };
 }
 
 function listChats(): ChatSummary[] {
 	try {
 		fs.mkdirSync(PATHS.chats, { recursive: true });
-		return fs
-			.readdirSync(/* turbopackIgnore: true */ PATHS.chats)
-			.filter((f) => f.endsWith(".json"))
-			.map((f) => getChat(f.slice(0, -5)))
-			.filter((r): r is ChatRecord => r !== null)
-			.map(({ messages, tree, atlas: _atlas, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, titleSource: _titleSource, ...summary }) => {
-				// Per-record isolation (Wave B): a record whose messages fail the
-				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
-				// zero-back-compat wipe makes these "corrupt") must not blank the
-				// whole sidebar — same isolation getChat's per-file catch gives.
-				try {
-					return {
-						// turns and extractions stay out of the list payload (list =
-						// summaries; usage aggregates ride the full record, the picker
-						// never needs them).
-						...summary,
-						// Normalized kind: absent record field reads as teach.
-						kind: summary.kind ?? "teach",
-						messageCount: messages.length,
-						// Record-derived status for the session picker: phase from the
-						// transcript's explicit events (probe_done concluded / verdict
-						// accepted — docs/archive/probe-teach-split.md §4), pending question
-						// from the native dangling-call scan. Wave D: both folds read
-						// the NATIVE record (core/phases.ts phaseAt3Lh +
-						// native-messages.ts danglingQuestionOf). Liveness (busy) is
-						// NOT record-derived — the API route merges it (ChatListItem).
-						phase: phaseAt3Lh(messages),
-						pendingQuestion: danglingQuestionOf(messages) !== null,
-						// Practice: a posed problem with no conclude (the sidebar's
-						// "Problem waiting"); false on teaching sessions, which
-						// have no problem tool.
-						pendingProblem: activeProblemOf(messages) !== null,
-					};
-				} catch (err) {
-					console.error(`[chat ${summary.id}] summary projection failed:`, err);
-					return null;
-				}
-			})
-			.filter((s) => s !== null)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+		const cache = chatCache().summaries;
+		const seen = new Set<string>();
+		const summaries: ChatSummary[] = [];
+		for (const name of fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats)) {
+			if (!name.endsWith(".json")) continue;
+			const id = name.slice(0, -5);
+			let file: string;
+			try {
+				file = chatFile(id);
+			} catch {
+				continue; // not a chat id: never a record
+			}
+			seen.add(file);
+			const signature = fileSignature(file);
+			if (signature === null) continue;
+			let entry = cache.get(file);
+			if (!entry || entry.signature !== signature) {
+				const read = readChatFile(file, id);
+				const summary = read ? summaryOf(read.record) : null;
+				entry = { signature: read?.signature ?? signature, summary };
+				// Only a read the file did not change under is remembered.
+				if (read && read.signature === signature) cache.set(file, entry);
+				else cache.delete(file);
+			}
+			if (entry.summary) summaries.push({ ...entry.summary });
+		}
+		// Files gone from the folder: their summaries go too.
+		for (const file of cache.keys()) if (!seen.has(file) && path.dirname(file) === path.resolve(PATHS.chats)) cache.delete(file);
+		return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 	} catch {
 		return [];
 	}
+}
+
+/** One record's list projection, or null when it cannot be projected. */
+function summaryOf(record: ChatRecord): ChatSummary | null {
+	const { messages, tree: _tree, atlas: _atlas, turns: _turns, extractions: _extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, titleSource: _titleSource, ...summary } = record;
+	// Per-record isolation (Wave B): a record whose messages fail the
+	// projection (e.g. pre-Wave-B UIMessage-format scratch — the
+	// zero-back-compat wipe makes these "corrupt") must not blank the
+	// whole sidebar — same isolation getChat's per-file catch gives.
+	try {
+		return {
+			// turns and extractions stay out of the list payload (list =
+			// summaries; usage aggregates ride the full record, the picker
+			// never needs them).
+			...summary,
+			// Normalized kind: absent record field reads as teach.
+			kind: summary.kind ?? "teach",
+			messageCount: messages.length,
+			// Record-derived status for the session picker: phase from the
+			// transcript's explicit events (probe_done concluded / verdict
+			// accepted — docs/archive/probe-teach-split.md §4), pending question
+			// from the native dangling-call scan. Wave D: both folds read
+			// the NATIVE record (core/phases.ts phaseAt3Lh +
+			// native-messages.ts danglingQuestionOf). Liveness (busy) is
+			// NOT record-derived — the API route merges it (ChatListItem).
+			phase: phaseAt3Lh(messages),
+			pendingQuestion: danglingQuestionOf(messages) !== null,
+			// Practice: a posed problem with no conclude (the sidebar's
+			// "Problem waiting"); false on teaching sessions, which
+			// have no problem tool.
+			pendingProblem: activeProblemOf(messages) !== null,
+		} as ChatSummary;
+	} catch (err) {
+		console.error(`[chat ${summary.id}] summary projection failed:`, err);
+		return null;
+	}
+}
+
+/** The record a writer changes: a shallow copy, so the cached record
+ *  (which other readers hold) never changes before the write lands. */
+function editableChat(id: string): ChatRecord {
+	const record = getChat(id);
+	if (!record) throw new Error(`Chat not found: ${id}`);
+	return { ...record };
 }
 
 /** Persist the full native message list (the record IS the agent state —
  *  Wave B: replay is state.messages = record.messages). SILENT by the
  *  events law — see the SILENCE LAW comment at createChat. */
 function saveMessages(id: string, messages: LhMessage[]): void {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	// Side-delivery watermarks are part of the appended native entries,
 	// so input + updates commit together without mutating thread history.
 	record.messages = messages;
@@ -150,8 +273,7 @@ function saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot)
 	if (!/^[a-f0-9]{64}$/.test(snapshotId) || createHash("sha256").update(Buffer.from(image.data, "base64")).digest("hex") !== snapshotId) {
 		throw new Error("Invalid image snapshot identity");
 	}
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	if (record.imageSnapshots?.[snapshotId]) return;
 	record.imageSnapshots = { ...record.imageSnapshots, [snapshotId]: {
 		mimeType: image.mimeType, data: image.data, width: image.width, height: image.height,
@@ -164,8 +286,7 @@ function saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot)
  * persist appends once, while continuation turns (which share a response
  *  message id) each keep their usage. */
 function appendTurnUsage(id: string, entry: TurnUsage): void {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	record.turns = record.turns?.some((t) => t.id === entry.id)
 		? record.turns
 		: [...(record.turns ?? []), entry];
@@ -176,8 +297,7 @@ function appendTurnUsage(id: string, entry: TurnUsage): void {
  * log — idempotent per startedAt: a retry that reaches the append twice
  * (abort replays) does not double-count spend. */
 function appendExtractionUsage(id: string, entry: ExtractionRunUsage): void {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	record.extractions = record.extractions?.some((r) => r.startedAt === entry.startedAt)
 		? record.extractions
 		: [...(record.extractions ?? []), entry];
@@ -187,8 +307,7 @@ function appendExtractionUsage(id: string, entry: ExtractionRunUsage): void {
 /** Persist the per-chat model/thinking settings — replace-whole (the
  * picker sends the complete object; absent = config defaults). */
 function saveSettings(id: string, settings: ChatSettings): void {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	// Like saveTree: a settings tweak is not conversation activity, so it
 	// deliberately does NOT bump updatedAt (sidebar order must not churn).
 	record.settings = settings;
@@ -206,8 +325,7 @@ function saveSettings(id: string, settings: ChatSettings): void {
  * passes "agent". chat-renamed carries the new title so open views (the
  * header, the sidebar row, the map's labels) update without a refetch. */
 function renameChat(id: string, title: string, titleSource: TitleSource = "user"): ChatRecord {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	record.title = title.trim() || "Untitled session";
 	record.titleSource = titleSource;
 	writeChat(record);
@@ -222,8 +340,10 @@ function renameChat(id: string, title: string, titleSource: TitleSource = "user"
  *  choreography (core/graph-deletion.ts), not the store's. */
 function deleteChat(id: string): boolean {
 	try {
+		forgetChat(chatFile(id));
 		fs.unlinkSync(chatFile(id));
 		removeLeftoverTemps(chatFile(id));
+		forgetChat(chatFile(id));
 		emit("chats-changed", {}); // only a real removal — the present-entry law
 		return true;
 	} catch {
@@ -233,8 +353,7 @@ function deleteChat(id: string): boolean {
 
 /** Persist the session plan tree (plan tools call this in execute). */
 function saveTree(id: string, tree: PlanTree): void {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	record.tree = tree;
 	if (record.atlas) {
 		record.atlas = setAtlasPlanTree(record.atlas, record.atlas.activePlanId, tree);
@@ -247,8 +366,7 @@ function saveTree(id: string, tree: PlanTree): void {
 /** Persist the session's multi-plan Atlas and mirror the active plan's
  *  crystallized tree into `record.tree` (backwards-compatible single-plan view). */
 function saveAtlas(id: string, atlas: CourseAtlas): void {
-	const record = getChat(id);
-	if (!record) throw new Error(`Chat not found: ${id}`);
+	const record = editableChat(id);
 	record.atlas = atlas;
 	const active = activeAtlasPlan(atlas);
 	if (active?.tree && active.tree.nodes.length > 0) record.tree = active.tree;
@@ -262,8 +380,9 @@ function saveAtlas(id: string, atlas: CourseAtlas): void {
  *  chat is gone (a side answer finishing after session deletion). Silent
  *  and not conversation activity, like saveSettings. */
 function updateSideChats(id: string, update: (threads: SideChatThread[]) => SideChatThread[]): SideChatThread[] | null {
-	const record = getChat(id);
-	if (!record) return null;
+	const current = getChat(id);
+	if (!current) return null;
+	const record: ChatRecord = { ...current };
 	const next = update(record.sideChats ?? []);
 	if (next.length > 0) record.sideChats = next;
 	else delete record.sideChats;
@@ -271,9 +390,19 @@ function updateSideChats(id: string, update: (threads: SideChatThread[]) => Side
 	return next;
 }
 
+/** The record file's signature: changes on every write (ChatStore.revision). */
+function revision(id: string): string | null {
+	try {
+		return fileSignature(chatFile(id));
+	} catch {
+		return null;
+	}
+}
+
 export const chatStore: ChatStore = {
 	createChat,
 	getChat,
+	revision,
 	listChats,
 	saveMessages,
 	saveImageSnapshot,

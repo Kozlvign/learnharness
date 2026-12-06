@@ -55,6 +55,9 @@ export interface ServerEvents {
 	 *  merged new propositions; the study sheet pipeline writes their
 	 *  sheets. A server-side signal: no view listens to it. */
 	"graph-nodes-created": { chatId: string; nodeIds: string[] };
+	/** Fork: live study sheets (docs/study-sheets.md). A session's extraction
+	 *  linked re-encountered propositions to existing graph nodes. Server-side. */
+	"graph-nodes-linked": { chatId: string; nodeIds: string[] };
 	/** Fork: study sheets (docs/study-sheets.md). A sheet, its queue or its
 	 *  settings changed (nodeId when one sheet); open views re-read. */
 	"study-sheets-changed": { nodeId?: string };
@@ -63,8 +66,11 @@ export interface ServerEvents {
 	 *  views re-read. */
 	"glossary-changed": { chatId?: string };
 	/** Fork: mastery ledger (docs/questions-and-mastery.md). Evidence,
-	 *  entity snapshots or settings changed; open views re-read. */
-	"mastery-changed": Record<string, never>;
+	 *  entity snapshots or settings changed; open views re-read. Optional
+	 *  scope (docs/performance.md): `chatIds` lists the sessions whose plan
+	 *  nodes may have changed (absent = any session), `kinds` the entity
+	 *  kinds that may have changed (absent = any kind). */
+	"mastery-changed": { chatIds?: string[]; kinds?: Array<"plan" | "graph" | "topic"> };
 	/** Fork: question bank (docs/questions-and-mastery.md). Questions,
 	 *  topics, notebooks, runs, answers or settings changed. */
 	"questions-changed": Record<string, never>;

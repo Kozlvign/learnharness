@@ -5,6 +5,8 @@ import { serverExecute } from "../tool-execute.ts";
 import { getGraph, graphSessionIndex, graphSessionPropositions } from "../../core/graph.ts";
 import type { ChatStore, GraphStore } from "../../core/ports.ts";
 import { createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest } from "../../core/proposition-candidates.ts";
+import { masteryHealthOf, masteryTagOf, type MasteryTagView } from "../../core/mastery/tags.ts";
+import { birthSessionOf } from "../../core/session-clusters.ts";
 
 /**
  * THE PROBER'S GRAPH TOOLS (wave 7, owner-locked 2026-09-23): context
@@ -29,6 +31,21 @@ import { createPropositionCandidateSearch, propositionCandidateBatch, type Candi
 export interface GraphToolContext {
 	chatStore: ChatStore;
 	graphStore: GraphStore;
+	/** Fork (docs/questions-and-mastery.md): each proposition's mastery, by
+	 *  proposition id, read per call. Present, the map tools tag what they
+	 *  list with what the learner's record says (core/mastery/tags.ts). */
+	mastery?: () => ReadonlyMap<string, MasteryTagView>;
+}
+
+/** The mastery map, or null when absent or unreadable (the tools then list
+ *  as they always did). */
+function masteryOf(ctx: GraphToolContext): ReadonlyMap<string, MasteryTagView> | null {
+	if (!ctx.mastery) return null;
+	try {
+		return ctx.mastery();
+	} catch {
+		return null;
+	}
 }
 
 const listSessionsInput = Type.Object({});
@@ -49,14 +66,32 @@ export function proberGraphTools(ctx: GraphToolContext): Record<string, AgentToo
 			description:
 				"List the sessions of the learner's persistent knowledge graph — every chat or imported-notes file that ever contributed a proposition, most recent first. The map is organized into birth-session clusters (propositions grouped by the session they were first learned in), and session names are those clusters' labels. " +
 				"Each line: the session's name, kind (chat/file), how many propositions were born in it, its dates, and its id — use that id with list_propositions. " +
+				(ctx.mastery
+					? "When the learner's record tracks some of them, the line also says how they stand (tracked, mastered, due for a recheck, fragile). "
+					: "") +
 				"Reading this first shows what he has already covered and when, before you probe anything.",
 			parameters: listSessionsInput,
 			execute: serverExecute("list_sessions", listSessionsInput, async (): Promise<string> => {
 				const sessions = graphSessionIndex(deps);
 				if (sessions.length === 0) return "The knowledge graph is empty — no session has contributed propositions yet.";
+				const mastery = masteryOf(ctx);
+				const health = new Map<string, string>();
+				if (mastery && mastery.size > 0) {
+					const bySession = new Map<string, Array<MasteryTagView | undefined>>();
+					for (const node of getGraph(deps.graphStore).nodes) {
+						const session = birthSessionOf(node);
+						if (!session) continue;
+						(bySession.get(session) ?? bySession.set(session, []).get(session)!).push(mastery.get(node.id));
+					}
+					for (const [session, views] of bySession) {
+						const text = masteryHealthOf(views);
+						if (text) health.set(session, text);
+					}
+				}
 				const lines = sessions.map((s, i) =>
 					`${i + 1}. ${s.name} (${s.kind}, ${s.propositions} proposition${s.propositions === 1 ? "" : "s"}, ` +
-					`born ${s.createdAt ?? "unknown date"}${s.updatedAt ? `, last active ${s.updatedAt}` : ""}) — id: ${s.id}`,
+					`born ${s.createdAt ?? "unknown date"}${s.updatedAt ? `, last active ${s.updatedAt}` : ""})` +
+					`${health.has(s.id) ? ` · ${health.get(s.id)}` : ""} — id: ${s.id}`,
 				);
 				return `${sessions.length} session(s) in the knowledge graph, most recent first:\n${lines.join("\n")}`;
 			}),
@@ -66,14 +101,19 @@ export function proberGraphTools(ctx: GraphToolContext): Record<string, AgentToo
 			label: "list_propositions",
 			description:
 				"List the propositions BORN in one knowledge-graph session — what was covered there. " +
-				"Names only — no statement text, no session contents (owner ruling 2026-09-23: the map's ORGANIZATION is your business, its prose is not).",
+				"Names only — no statement text, no session contents (owner ruling 2026-09-23: the map's ORGANIZATION is your business, its prose is not)." +
+				(ctx.mastery
+					? " Each name carries the learner's record of it: [stage · freshness and days since last shown · flags], " +
+						"flags being slipped (fell from a higher stage), confident miss, open gap, missed elsewhere (the same idea failed in another course or the question bank), leech (flashcard forgotten again and again); [not_started] when nothing is recorded."
+					: ""),
 			parameters: listPropositionsInput,
 			execute: serverExecute("list_propositions", listPropositionsInput, async ({ session }): Promise<string> => {
 				const propositions = graphSessionPropositions(deps, session);
 				if (propositions.length === 0) {
 					return `No propositions born in session "${session}". Call list_sessions for the current ids.`;
 				}
-				const lines = propositions.map((p) => `- ${p.name}`);
+				const mastery = masteryOf(ctx);
+				const lines = propositions.map((p) => (mastery ? `- ${p.name} ${masteryTagOf(mastery.get(p.nodeId))}` : `- ${p.name}`));
 				return `${propositions.length} proposition(s) covered in this session:\n${lines.join("\n")}`;
 			}),
 		},

@@ -60,8 +60,13 @@ export interface ChatStore {
 	 *  `titleSource` records who set the title; absent leaves the field
 	 *  off the record (read as a legacy record). */
 	createChat(title: string, kind?: "practice", opts?: { titleSource?: TitleSource }): ChatRecord;
-	/** The full record, or null if unknown id / corrupt file. */
+	/** The full record, or null if unknown id / corrupt file. Treat it as
+	 *  read-only: the adapter may hand the same cached object to every
+	 *  caller (docs/performance.md); change records through the writers. */
 	getChat(id: string): ChatRecord | null;
+	/** Optional: a token that changes whenever the record changes, or null
+	 *  when it does not exist. Lets derived reads cache per record. */
+	revision?(id: string): string | null;
 	/** All sessions, newest activity first (the sidebar's list view). */
 	listChats(): ChatSummary[];
 	/** Persist the full native message list (the record IS the agent
@@ -123,6 +128,10 @@ export interface GraphStore {
 	 *  (premises, conclusion) appends another line; readers merge). */
 	appendChain(assertion: GraphChain): void;
 	readChains(): GraphChain[];
+	/** Optional: a token that changes whenever the nodes or chains ledgers
+	 *  change. When present, the derived graph is cached by it
+	 *  (core/graph.ts getGraph); fakes may leave it out. */
+	revision?(): string;
 
 	/** Append one emission checkpoint. */
 	appendCheckpoint(checkpoint: SessionCheckpoint): void;

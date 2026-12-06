@@ -33,6 +33,7 @@ import {
 	type StageCounts,
 	type StageSeriesPoint,
 } from "./analytics.ts";
+import type { MasteryBridgeIndex, MasteryBridgeOrigin } from "./bridge.ts";
 import { findRootCauseSuspects, type MasteryDag, type RootCauseReport } from "./dag.ts";
 import { computeNextGate, emptyMasteryState } from "./engine.ts";
 import { computeFreshness, DAY_MS } from "./freshness.ts";
@@ -45,6 +46,8 @@ export interface MasteryLedgerView {
 	transitions: readonly MasteryTransition[];
 	retests: readonly MasteryRetest[];
 	dag: MasteryDag;
+	/** Links between universes (bridge.ts). */
+	bridges?: MasteryBridgeIndex;
 	/** Optional study-day resolver matching the replay options. */
 	dayKeyOf?: (ms: number) => string;
 }
@@ -67,6 +70,13 @@ export interface MasteryEntityView extends MasteryEntity {
 	challengePassed: boolean;
 	/** Trailing consecutive careless/execution slips in recent graded checks (0 after a clean pass). */
 	recentExecutiveSlips?: number;
+	/** A conceptual or confident miss, or a regression, on a linked entity
+	 *  not yet answered by a success here (bridge.ts). */
+	bridgedAlertAt?: string;
+	bridgedAlertSource?: string;
+	/** Repeated flashcard lapses (flashcards). */
+	leechAt?: string;
+	leechCount?: number;
 	/** Transparent progress and requirements for reaching the next stage. */
 	nextGate: MasteryNextGate;
 }
@@ -129,6 +139,8 @@ export function masteryEntityView(
 		regressedAt: s.regressedAt,
 		challengePassed: s.challengePassed,
 		...(recentExecutiveSlips > 0 ? { recentExecutiveSlips } : {}),
+		...(s.bridgedAlertAt ? { bridgedAlertAt: s.bridgedAlertAt, ...(s.bridgedAlertSource ? { bridgedAlertSource: s.bridgedAlertSource } : {}) } : {}),
+		...(s.leechAt && (s.leechCount ?? 0) > 0 ? { leechAt: s.leechAt, leechCount: s.leechCount } : {}),
 		nextGate: computeNextGate(s, nowMs, dayKeyOf),
 	};
 }
@@ -156,6 +168,8 @@ function allEntities(ledger: MasteryLedgerView): MasteryEntity[] {
 export interface MasteryOverviewFilter {
 	kind?: MasteryEntityKind;
 	chatId?: string;
+	/** Only these entities. */
+	keys?: ReadonlySet<string>;
 }
 
 export interface MasteryOverview {
@@ -169,7 +183,12 @@ export interface MasteryOverview {
 
 export function buildMasteryOverview(ledger: MasteryLedgerView, nowMs: number, filter: MasteryOverviewFilter = {}): MasteryOverview {
 	const views = allEntities(ledger)
-		.filter((entity) => (!filter.kind || entity.kind === filter.kind) && (!filter.chatId || entity.chatId === filter.chatId))
+		.filter(
+			(entity) =>
+				(!filter.kind || entity.kind === filter.kind) &&
+				(!filter.chatId || entity.chatId === filter.chatId) &&
+				(!filter.keys || filter.keys.has(entity.key)),
+		)
 		.map((entity) => masteryEntityView(entity, ledger.states.get(entity.key), nowMs, ledger.dayKeyOf))
 		.sort(compareViews);
 	const keys = new Set(views.map((view) => view.key));
@@ -194,6 +213,10 @@ export interface MasteryEntityLink {
 	missing?: MasteryEntity["missing"];
 }
 
+export interface MasteryLinkedEntity extends MasteryEntityLink {
+	origin: MasteryBridgeOrigin;
+}
+
 export interface MasteryEntityDetail {
 	entity: MasteryEntityView;
 	/** Newest first. */
@@ -202,7 +225,11 @@ export interface MasteryEntityDetail {
 	transitions: MasteryTransition[];
 	prerequisites: MasteryEntityLink[];
 	dependents: MasteryEntityLink[];
+	/** The same idea in the other universes (bridge.ts). */
+	linked: MasteryLinkedEntity[];
 	rootCause: RootCauseReport | null;
+	/** The root-cause suspects as links (they may be in other universes). */
+	suspects: MasteryEntityLink[];
 }
 
 /** One entity's history; null when the ledger knows nothing about it. */
@@ -224,6 +251,7 @@ export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string,
 		};
 	};
 	const limit = Math.max(1, Math.min(1000, options.limit ?? 200));
+	const rootCause = state ? (findRootCauseSuspects(ledger.states, ledger.dag, nowMs).find((report) => report.entityKey === key) ?? null) : null;
 	return {
 		entity: masteryEntityView(entity, state, nowMs, ledger.dayKeyOf),
 		events: ledger.events
@@ -233,7 +261,9 @@ export function buildMasteryEntityDetail(ledger: MasteryLedgerView, key: string,
 		transitions: masteryTimeline(ledger.transitions, { entityKeys: new Set([key]), limit }),
 		prerequisites: (ledger.dag.prerequisites.get(key) ?? []).map(link),
 		dependents: (ledger.dag.dependents.get(key) ?? []).map(link),
-		rootCause: state ? (findRootCauseSuspects(ledger.states, ledger.dag, nowMs).find((report) => report.entityKey === key) ?? null) : null,
+		linked: (ledger.bridges?.equivalents.get(key) ?? []).map((equivalent) => ({ ...link(equivalent.key), origin: equivalent.origin })),
+		rootCause,
+		suspects: (rootCause?.suspects ?? []).map((suspect) => link(suspect.key)),
 	};
 }
 

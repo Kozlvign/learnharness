@@ -214,4 +214,4 @@ function isDue(schedule, now = Date.now(), startHour = 4) {
   return schedule.due <= now;
 }
 
-module.exports = { createSchedule, rate, preview, chooseCue, studyDay, dayBounds, isDue };
+module.exports = { createSchedule, rate, preview, chooseCue, studyDay, dayBounds, isDue, reviewDue };

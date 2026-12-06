@@ -15,7 +15,7 @@ import { useInteractionLayers } from "@/components/interaction-layers";
 import { useModelCatalog } from "@/components/model-catalog";
 import { prettyModel } from "@/components/usage-format";
 import { Hint } from "@/components/ui/hint";
-import { SettingsMenuTrigger, SettingsRow } from "@/components/settings/controls";
+import { SettingsMenuTrigger, SettingsRow, Toggle } from "@/components/settings/controls";
 import { ModelMenuList, ThinkingMenuList } from "@/components/settings/model-menu";
 import { fetchStudySheetSettings, saveStudySheetSettings } from "./api";
 
@@ -82,7 +82,10 @@ export function StudySheetModelRow() {
 			className="min-w-20"
 		/>
 	);
+	const autoRefresh = settings?.autoRefreshOnReencounter === true;
+	const keepAuto = autoRefresh ? { autoRefreshOnReencounter: true as const } : {};
 	return (
+		<>
 		<SettingsRow
 			label="Study sheets"
 			hint={failed === "save"
@@ -118,13 +121,13 @@ export function StudySheetModelRow() {
 							none={{
 								label: "None — use the session's model",
 								selected: !model,
-								onPick: () => save({ ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}) }),
+								onPick: () => save({ ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}), ...keepAuto }),
 							}}
 							onPick={(entry) => {
 								const level = settings.thinkingLevel && entry.supportedLevels.map(String).includes(settings.thinkingLevel)
 									? settings.thinkingLevel
 									: undefined;
-								save({ model: { provider: entry.provider, id: entry.id }, ...(level ? { thinkingLevel: level } : {}) });
+								save({ model: { provider: entry.provider, id: entry.id }, ...(level ? { thinkingLevel: level } : {}), ...keepAuto });
 							}}
 							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Keys" : "Writes the study sheets of new nodes"}
 						/>
@@ -144,11 +147,29 @@ export function StudySheetModelRow() {
 							onPick={(level) => save({
 								...(settings.model ? { model: settings.model } : {}),
 								...(level === noLevel ? {} : { thinkingLevel: level as NonNullable<StudySheetSettings["thinkingLevel"]> }),
+								...keepAuto,
 							})}
 						/>
 					</MenuShell>
 				)}
 			</span>
 		</SettingsRow>
+		<SettingsRow
+			label="Auto-refresh study sheets"
+			hint="Rewrite existing study sheets automatically in the background when an idea reappears in a later session"
+			testid="study-sheet-autorefresh-row"
+		>
+			<Toggle
+				checked={autoRefresh}
+				label="auto-refresh study sheets"
+				disabled={settings === null}
+				onChange={(on) => save({
+					...(settings?.model ? { model: settings.model } : {}),
+					...(settings?.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
+					...(on ? { autoRefreshOnReencounter: true } : {}),
+				})}
+			/>
+		</SettingsRow>
+		</>
 	);
 }

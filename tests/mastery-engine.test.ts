@@ -562,7 +562,7 @@ describe("mastery engine: flashcards, retests, assistance, replay & multi-entity
 		assert.equal(replay.states.get(sec2)?.stage, "familiar");
 	});
 
-	it("an advanced independent success refreshes proficient prerequisites, never past the success", () => {
+	it("an advanced independent success refreshes familiar-or-above prerequisites, never past the success", () => {
 		const pre = "plan:chat_1:pre";
 		const p1 = ev({ rung: 4, format: "open", entityKeys: [pre], atMs: T0 });
 		const p2 = ev({ rung: 4, format: "open", entityKeys: [pre], atMs: T0 + 10 * 60_000 });
@@ -570,9 +570,9 @@ describe("mastery engine: flashcards, retests, assistance, replay & multi-entity
 		const replay = replayMastery([p1, p2, later], { ...options, prerequisitesOf: (key) => (key === KEY ? [pre] : []) });
 		const state = replay.states.get(pre)!;
 		assert.equal(state.stage, "proficient");
-		assert.equal(state.freshnessAnchorAt, new Date(T0 + 10 * 60_000 + 0.35 * 7 * DAY).toISOString());
+		assert.equal(state.freshnessAnchorAt, new Date(T0 + 10 * 60_000 + 0.4 * 7 * DAY).toISOString());
 		assert.equal(state.implicitRefreshAt, later.at);
-		// A familiar prerequisite gets no credit.
+		// A prerequisite below familiar gets no credit.
 		const weak = ev({ rung: 2, format: "open", entityKeys: [pre] });
 		const replay2 = replayMastery([weak, ev({ rung: 5, format: "open", atMs: T0 + 4 * DAY })], { ...options, prerequisitesOf: () => [pre] });
 		assert.equal(replay2.states.get(pre)?.implicitRefreshAt, null);

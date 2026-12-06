@@ -34,8 +34,11 @@ import type {
 	StudySheetWriterContext,
 } from "../../agent/subagents/study-sheet-writer.ts";
 
-/** About how much of the session the writer reads (characters). */
+/** About how much of the primary session the writer reads (characters). */
 export const SESSION_EXCERPT_CHARS = 12_000;
+/** Shared character budget for later sessions where the idea reappeared. */
+const ADDITIONAL_SESSIONS_BUDGET = 4_000;
+const ADDITIONAL_SESSIONS_MAX = 2;
 /** The most materials offered to the writer. */
 const MATERIALS_MAX = 12;
 /** How much of a material's brief is shown. */
@@ -55,6 +58,10 @@ export interface BuiltStudySheetContext {
 	/** The session the sheet is written from, when there is one. */
 	sourceChatId?: string;
 	sourceMessageId?: string;
+	/** Snapshot counts for live staleness detection. */
+	provenanceCount: number;
+	workedExamplesCount: number;
+	pitfallsCount: number;
 }
 
 const ideaOf = (node: GraphNode): StudySheetIdea => ({ id: node.id, name: node.name, statement: node.statement });
@@ -222,7 +229,12 @@ export function sessionWorkedExamples(record: ChatRecord, anchorId: string | und
 }
 
 /** The writer's context for one node, or null when the node is gone. */
-export function buildStudySheetContext(nodeId: string, deps: StudySheetContextDeps, instruction?: string): BuiltStudySheetContext | null {
+export function buildStudySheetContext(
+	nodeId: string,
+	deps: StudySheetContextDeps,
+	instruction?: string,
+	personalPitfalls?: readonly string[],
+): BuiltStudySheetContext | null {
 	const graph = getGraph(deps);
 	const node = graph.nodes.find((n) => n.id === nodeId);
 	if (!node) return null;
@@ -245,36 +257,68 @@ export function buildStudySheetContext(nodeId: string, deps: StudySheetContextDe
 		return [{ conclusion: ideaOf(conclusion), together }];
 	});
 
-	// The source: the first provenance point in a session that still exists.
-	let record: ChatRecord | null = null;
-	let anchorId: string | undefined;
+	// Gather all distinct live provenance sessions (first = primary birth session,
+	// later ones = multi-session reappearances).
+	const liveSessions: Array<{ chat: ChatRecord; anchorId?: string }> = [];
+	const seenChats = new Set<string>();
 	for (const point of node.provenance) {
-		if (point.chatId.startsWith("src_")) continue;
+		if (point.chatId.startsWith("src_") || seenChats.has(point.chatId)) continue;
 		const chat = deps.getChat(point.chatId);
 		if (!chat) continue;
-		record = chat;
-		anchorId = point.messageId || undefined;
-		break;
+		seenChats.add(point.chatId);
+		liveSessions.push({ chat, anchorId: point.messageId || undefined });
 	}
+	const primary = liveSessions[0] ?? null;
+	const record = primary?.chat ?? null;
+	const anchorId = primary?.anchorId;
+
 	let notesFile: string | undefined;
 	if (!record) {
 		const sourceId = node.provenance.find((point) => point.chatId.startsWith("src_"))?.chatId;
 		notesFile = sourceId ? deps.readSources().find((s) => s.id === sourceId)?.filePath : undefined;
 	}
 
+	const additionalSessions: Array<{ title: string; excerpt: string }> = [];
+	const extras = liveSessions.slice(1, 1 + ADDITIONAL_SESSIONS_MAX);
+	if (extras.length > 0) {
+		const perSessionBudget = Math.floor(ADDITIONAL_SESSIONS_BUDGET / extras.length);
+		for (const extra of extras) {
+			const excerpt = sessionExcerpt(extra.chat, extra.anchorId, perSessionBudget);
+			if (excerpt) additionalSessions.push({ title: extra.chat.title ?? "", excerpt });
+		}
+	}
+
+	// Collect worked examples across all live sessions (primary nearest first, then later sessions).
+	const workedExamples: StudySheetSessionExample[] = [];
+	let totalWorkedExamples = 0;
+	for (const entry of liveSessions) {
+		const found = sessionWorkedExamples(entry.chat, entry.anchorId);
+		totalWorkedExamples += found.length;
+		for (const item of found) {
+			if (workedExamples.length < WORKED_EXAMPLES_MAX) workedExamples.push(item);
+		}
+	}
+
+	const cleanedPitfalls = (personalPitfalls ?? []).map((p) => p.trim()).filter(Boolean).slice(0, 8);
+
 	const context: StudySheetWriterContext = {
 		idea: { ...ideaOf(node), aliases: node.aliases },
 		derivedFrom,
 		leadsTo,
 		session: record ? { title: record.title ?? "", excerpt: sessionExcerpt(record, anchorId) } : null,
+		...(additionalSessions.length > 0 ? { additionalSessions } : {}),
 		...(notesFile ? { notesFile } : {}),
 		materials: record ? sessionMaterialChoices(record, anchorId) : [],
-		workedExamples: record ? sessionWorkedExamples(record, anchorId) : [],
+		workedExamples,
+		...(cleanedPitfalls.length > 0 ? { personalPitfalls: cleanedPitfalls } : {}),
 		...(instruction?.trim() ? { instruction: instruction.trim() } : {}),
 	};
 	return {
 		context,
 		...(record ? { sourceChatId: record.id } : {}),
 		...(anchorId ? { sourceMessageId: anchorId } : {}),
+		provenanceCount: liveSessions.length,
+		workedExamplesCount: totalWorkedExamples,
+		pitfallsCount: cleanedPitfalls.length,
 	};
 }

@@ -1,8 +1,10 @@
 import { QuestionsScreen } from "@/components/questions/questions-screen";
+import { QUESTION_KINDS, QUESTION_RUNG_MAX, QUESTION_RUNG_MIN, type BankQuestionKind } from "@/src/core";
 
 // Fork: question bank (docs/questions-and-mastery.md). `?run=<id>` opens a
 // run; `?q=<questionId>` opens it at that question; `?topic=`, `?link=`, and
-// `?generate=` deep-link from Mastery / Atlas / Graph.
+// `?generate=` deep-link from Mastery / Atlas / Graph (`generateRung` and
+// `generateKind`: what the topic's next gate needs).
 export const dynamic = "force-dynamic";
 
 export default async function QuestionsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -13,6 +15,10 @@ export default async function QuestionsPage({ searchParams }: { searchParams: Pr
 	const link = typeof params.link === "string" && params.link ? params.link : null;
 	const generate = typeof params.generate === "string" && params.generate ? params.generate : null;
 	const generateTitle = typeof params.generateTitle === "string" && params.generateTitle ? params.generateTitle : null;
+	const rung = typeof params.generateRung === "string" ? Number(params.generateRung) : NaN;
+	const generateRung = Number.isInteger(rung) && rung >= QUESTION_RUNG_MIN && rung <= QUESTION_RUNG_MAX ? rung : null;
+	const kind = typeof params.generateKind === "string" ? params.generateKind : "";
+	const generateKind = (QUESTION_KINDS as readonly string[]).includes(kind) ? (kind as BankQuestionKind) : null;
 	return (
 		<QuestionsScreen
 			runId={run}
@@ -21,6 +27,8 @@ export default async function QuestionsPage({ searchParams }: { searchParams: Pr
 			initialLink={link}
 			initialGenerateKey={generate}
 			initialGenerateTitle={generateTitle}
+			initialGenerateRung={generateRung}
+			initialGenerateKind={generateKind}
 		/>
 	);
 }

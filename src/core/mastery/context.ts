@@ -6,6 +6,12 @@
  * Pure and browser-safe: takes a `MasteryOverview` and returns a concise,
  * bounded digest of actionable cross-ecosystem signals (lessons, practice,
  * question bank, flashcards), or `undefined` when nothing actionable exists.
+ *
+ * Fork (docs/questions-and-mastery.md, "Linked concepts"): the caller may
+ * pass `keys`, the session's entities and the ones linked to them in the
+ * other universes (bridge.ts), so a teach turn also sees what the bank and
+ * the graph know about its nodes. `probe` is the prober's global digest:
+ * only what should change where it probes.
  */
 import { stageRank } from "./contract.ts";
 import type { MasteryEntityView, MasteryOverview } from "./views.ts";
@@ -18,12 +24,17 @@ export interface FrequentGlossaryLookup {
 }
 
 export interface MasteryContextOptions {
-	mode: "teach" | "practice";
+	mode: "teach" | "practice" | "probe";
 	chatId?: string;
 	propositionIds?: readonly string[];
 	nowMs?: number;
 	/** Terms the learner looked up repeatedly in the glossary (≥ 3×) in this session. */
 	frequentGlossaryLookups?: readonly FrequentGlossaryLookup[];
+	/** The entities to read, when the caller chose them (the session's and
+	 *  their linked ones); otherwise the mode decides. */
+	keys?: ReadonlySet<string>;
+	/** Titles of entities outside the overview (an alert's source). */
+	titleOf?: (key: string) => string | undefined;
 }
 
 function shortDay(iso: string | null): string {
@@ -32,7 +43,7 @@ function shortDay(iso: string | null): string {
 }
 
 function entityLabel(e: MasteryEntityView): string {
-	const id = e.nodeId ? ` [node: ${e.nodeId}]` : e.propositionId ? ` [prop: ${e.propositionId}]` : "";
+	const id = e.nodeId ? ` [node: ${e.nodeId}]` : e.propositionId ? ` [prop: ${e.propositionId}]` : e.topicId ? ` [bank topic]` : "";
 	return `${e.title}${id}`;
 }
 
@@ -50,6 +61,8 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 
 	const relevant = overview.entities.filter((e) => {
 		if (e.missing) return false;
+		if (options.keys) return options.keys.has(e.key);
+		if (options.mode === "probe") return true;
 		if (options.mode === "teach") {
 			return options.chatId ? e.kind === "plan" && e.chatId === options.chatId : e.kind === "plan";
 		}
@@ -58,7 +71,8 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		return true;
 	});
 
-	const frequentTerms = (options.frequentGlossaryLookups ?? [])
+	const probing = options.mode === "probe";
+	const frequentTerms = (probing ? [] : (options.frequentGlossaryLookups ?? []))
 		.filter((item) => item.count >= 3 && item.term.trim().length > 0)
 		.sort((a, b) => b.count - a.count || a.term.localeCompare(b.term))
 		.slice(0, SECTION_LIMIT);
@@ -77,23 +91,39 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		.sort((a, b) => (b.overconfidentMissAt ?? "").localeCompare(a.overconfidentMissAt ?? ""))
 		.slice(0, SECTION_LIMIT);
 
+	const linkedAlerts = relevant
+		.filter((e) => e.bridgedAlertAt)
+		.sort((a, b) => (b.bridgedAlertAt ?? "").localeCompare(a.bridgedAlertAt ?? ""))
+		.slice(0, SECTION_LIMIT);
+
+	const leeches = relevant
+		.filter((e) => (e.leechCount ?? 0) > 0)
+		.sort((a, b) => (b.leechCount ?? 0) - (a.leechCount ?? 0) || (b.leechAt ?? "").localeCompare(a.leechAt ?? ""))
+		.slice(0, SECTION_LIMIT);
+
+	// Practice: the lesson nodes behind the practiced propositions.
+	const lessonGaps = options.mode === "practice"
+		? relevant.filter((e) => e.kind === "plan" && e.openGaps.length > 0).slice(0, SECTION_LIMIT)
+		: [];
+
 	const readyToMaster = relevant
-		.filter((e) => e.nextGate.readyToMaster)
+		.filter((e) => !probing && e.nextGate.readyToMaster)
 		.sort((a, b) => (a.proficientAt ?? a.stageSince ?? "").localeCompare(b.proficientAt ?? b.stageSince ?? ""))
 		.slice(0, SECTION_LIMIT);
 
 	const dueMastered = relevant
-		.filter((e) => e.stage === "mastered" && e.freshness?.state === "due")
+		.filter((e) => !probing && e.stage === "mastered" && e.freshness?.state === "due")
 		.sort((a, b) => (b.freshness?.elapsedDays ?? 0) - (a.freshness?.elapsedDays ?? 0))
 		.slice(0, SECTION_LIMIT);
 
 	const rootCauses = overview.rootCauses
-		.filter((r) => relevantKeys.has(r.entityKey) && r.suspects.length > 0)
+		.filter((r) => !probing && relevantKeys.has(r.entityKey) && r.suspects.length > 0)
 		.slice(0, SECTION_LIMIT);
 
 	const executiveOverload = relevant
 		.filter(
 			(e) =>
+				!probing &&
 				(e.recentExecutiveSlips ?? 0) >= 2 &&
 				(e.counts.correct >= 1 || e.counts.partial >= 2),
 		)
@@ -107,14 +137,20 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		dueMastered.length === 0 &&
 		rootCauses.length === 0 &&
 		executiveOverload.length === 0 &&
-		frequentTerms.length === 0
+		frequentTerms.length === 0 &&
+		linkedAlerts.length === 0 &&
+		leeches.length === 0 &&
+		lessonGaps.length === 0
 	) {
 		return undefined;
 	}
+	const titleOf = (key: string) => byKey.get(key)?.title ?? options.titleOf?.(key) ?? key;
 
 	const lines: string[] = [
 		"<learner_mastery>",
-		"Cross-ecosystem mastery digest (lessons, practice, question bank, flashcards). Use quietly to guide opening review (C3), repair, and problem selection — never quote internal stage names or scores to the learner.",
+		probing
+			? "What the learner's record says about ideas they have studied before (lessons, practice, question bank, flashcards). Aim the probe at these before trusting them; never quote internal stage names or scores to the learner."
+			: "Cross-ecosystem mastery digest (lessons, practice, question bank, flashcards). Use quietly to guide opening review (C3), repair, and problem selection — never quote internal stage names or scores to the learner.",
 	];
 
 	if (regressed.length > 0) {
@@ -132,6 +168,27 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 		for (const e of overconfident) {
 			const misses = topMissClasses(e);
 			lines.push(`- ${entityLabel(e)}: confident miss ${shortDay(e.overconfidentMissAt)}${misses ? ` (${misses})` : ""}`);
+		}
+	}
+
+	if (linkedAlerts.length > 0) {
+		lines.push("", "The same idea failed elsewhere (a conceptual or confident miss in another course, the question bank or practice — check it before building on it):");
+		for (const e of linkedAlerts) {
+			lines.push(`- ${entityLabel(e)}: missed as ${e.bridgedAlertSource ? titleOf(e.bridgedAlertSource) : "a linked concept"} ${shortDay(e.bridgedAlertAt ?? null)}`);
+		}
+	}
+
+	if (leeches.length > 0) {
+		lines.push("", "Flashcard leeches (forgotten again and again — rebuild the idea with a contrast or an example; do not just drill the card):");
+		for (const e of leeches) {
+			lines.push(`- ${entityLabel(e)}: ${e.leechCount} lapses, last ${shortDay(e.leechAt ?? null)}`);
+		}
+	}
+
+	if (lessonGaps.length > 0) {
+		lines.push("", "Open gaps on the lesson nodes behind these propositions (target them):");
+		for (const e of lessonGaps) {
+			lines.push(`- ${entityLabel(e)}: ${e.openGaps.join(", ")}`);
 		}
 	}
 
@@ -156,7 +213,7 @@ export function masteryContextNote(overview: MasteryOverview, options: MasteryCo
 			const targetTitle = target ? entityLabel(target) : report.entityKey;
 			const suspects = report.suspects
 				.slice(0, 3)
-				.map((s) => `${byKey.get(s.key)?.title ?? s.key} (${s.reasons.join(", ")})`)
+				.map((s) => `${titleOf(s.key)} (${s.reasons.join(", ")})`)
 				.join("; ");
 			lines.push(`- ${targetTitle} ← ${suspects}`);
 		}

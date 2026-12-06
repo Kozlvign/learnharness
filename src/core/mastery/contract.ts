@@ -183,6 +183,8 @@ export interface MasteryEventRef {
 	attemptId?: string;
 	/** A drill, exam or challenge run in the bank. */
 	runId?: string;
+	/** The flashcard cue reviewed (flashcards). */
+	cueId?: string;
 }
 
 /** One piece of evidence, as the ledger stores it (one JSON line). */
@@ -304,7 +306,7 @@ export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
 	if (gap) event.gap = gap;
 	if (r.ref && typeof r.ref === "object" && !Array.isArray(r.ref)) {
 		const ref: MasteryEventRef = {};
-		for (const field of ["chatId", "callId", "concludeCallId", "questionId", "attemptId", "runId"] as const) {
+		for (const field of ["chatId", "callId", "concludeCallId", "questionId", "attemptId", "runId", "cueId"] as const) {
 			const value = shortString((r.ref as Record<string, unknown>)[field]);
 			if (value) ref[field] = value;
 		}
@@ -443,6 +445,26 @@ export interface MasteryEntityState {
 	masteredHasDayStrong: boolean;
 	/** Recent correct item hits (`itemKey -> lastSuccessIso`) to prevent repeat-question inflation. */
 	recentItemHits: Record<string, string>;
+	/** The last conceptual or confident miss, or regression, on a linked
+	 *  entity (bridge.ts); cleared by an independent calibrated success on
+	 *  this one. */
+	bridgedAlertAt: string | null;
+	/** The linked entity that raised `bridgedAlertAt`. */
+	bridgedAlertSource: string | null;
+	/** When repeated flashcard lapses marked it a leech (flashcards). */
+	leechAt: string | null;
+	/** Flashcard lapses inside the leech window when it was last marked. */
+	leechCount: number;
+	/** Flashcard "Again" ratings inside the leech window. */
+	flashcardLapses: string[];
+	/** Consecutive "Again" ratings per flashcard cue. */
+	flashcardAgainStreaks: Record<string, number>;
+	/** Since the leech: independent successes outside flashcards… */
+	leechRecoveryHits: number;
+	/** …and spaced "Good" or "Easy" ratings, the last one at
+	 *  `leechRecoveryGoodAt`. Two of either clear it. */
+	leechRecoveryGoods: number;
+	leechRecoveryGoodAt: string | null;
 	counts: MasteryCounts;
 	missClasses: Partial<Record<MissClass, number>>;
 	/** The last graded events, newest last (at most MASTERY_RECENT_MAX). */
@@ -470,6 +492,8 @@ export const MASTERY_TRANSITION_REASONS = [
 	"heavy-help-retest",
 	"gap-opened",
 	"flashcard",
+	/** Credit from strong evidence on a linked entity (bridge.ts). */
+	"bridged",
 ] as const;
 export type MasteryTransitionReason = (typeof MASTERY_TRANSITION_REASONS)[number];
 

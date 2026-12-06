@@ -109,19 +109,25 @@ describe("mastery DAG: edges", () => {
 });
 
 describe("mastery DAG: implicit refresh", () => {
-	it("extends a proficient prerequisite's anchor by 35% of its half-life, never past the success", () => {
+	it("extends a direct prerequisite's anchor by 40% of its half-life (20% and 10% further up), never past the success", () => {
 		const anchor = "2026-11-01T00:00:00.000Z";
 		const pre = state("a", "proficient", { freshnessAnchorAt: anchor, halfLifeDays: 10 });
 		const refreshed = applyImplicitRefresh(pre, "2026-11-10T00:00:00.000Z");
-		assert.equal(refreshed?.freshnessAnchorAt, new Date(Date.parse(anchor) + 3.5 * DAY).toISOString());
+		assert.equal(refreshed?.freshnessAnchorAt, new Date(Date.parse(anchor) + 4 * DAY).toISOString());
+		assert.equal(applyImplicitRefresh(pre, "2026-11-10T00:00:00.000Z", 2)?.freshnessAnchorAt, new Date(Date.parse(anchor) + 2 * DAY).toISOString());
+		assert.equal(applyImplicitRefresh(pre, "2026-11-10T00:00:00.000Z", 3)?.freshnessAnchorAt, new Date(Date.parse(anchor) + 1 * DAY).toISOString());
+		assert.equal(applyImplicitRefresh(pre, "2026-11-10T00:00:00.000Z", 4), null);
 		assert.equal(refreshed?.implicitRefreshAt, "2026-11-10T00:00:00.000Z");
 		const soon = applyImplicitRefresh(pre, "2026-11-02T00:00:00.000Z");
 		assert.equal(soon?.freshnessAnchorAt, "2026-11-02T00:00:00.000Z");
 		assert.equal(soon?.stage, "proficient", "the stage never changes");
 	});
 
-	it("gives nothing below proficient, without an anchor, or before the anchor", () => {
-		assert.equal(applyImplicitRefresh(state("a", "familiar", { freshnessAnchorAt: "2026-11-01T00:00:00.000Z", halfLifeDays: 3 }), "2026-11-05T00:00:00.000Z"), null);
+	it("gives nothing below familiar, with an open gap or a regression, without an anchor, or before the anchor", () => {
+		assert.ok(applyImplicitRefresh(state("a", "familiar", { freshnessAnchorAt: "2026-11-01T00:00:00.000Z", halfLifeDays: 3 }), "2026-11-05T00:00:00.000Z"));
+		assert.equal(applyImplicitRefresh(state("a", "attempted", { freshnessAnchorAt: "2026-11-01T00:00:00.000Z", halfLifeDays: 3 }), "2026-11-05T00:00:00.000Z"), null);
+		assert.equal(applyImplicitRefresh(state("a", "proficient", { freshnessAnchorAt: "2026-11-01T00:00:00.000Z", halfLifeDays: 7, openGaps: ["sign"] }), "2026-11-05T00:00:00.000Z"), null);
+		assert.equal(applyImplicitRefresh(state("a", "familiar", { freshnessAnchorAt: "2026-11-01T00:00:00.000Z", halfLifeDays: 3, regressedAt: "2026-11-01T00:00:00.000Z" }), "2026-11-05T00:00:00.000Z"), null);
 		assert.equal(applyImplicitRefresh(state("a", "mastered"), "2026-11-05T00:00:00.000Z"), null);
 		assert.equal(applyImplicitRefresh(state("a", "mastered", { freshnessAnchorAt: "2026-11-06T00:00:00.000Z", halfLifeDays: 14 }), "2026-11-05T00:00:00.000Z"), null);
 	});

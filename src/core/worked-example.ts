@@ -61,3 +61,50 @@ export function parseWorkedExample(raw: unknown): WorkedExampleData | null {
 		...(text(raw.takeaway) ? { takeaway: String(raw.takeaway) } : {}),
 	};
 }
+
+/** Tool-call ids of `worked_example` calls that failed server validation. */
+export function failedWorkedExampleCallIds(messages: ReadonlyArray<unknown>): Set<string> {
+	const failed = new Set<string>();
+	for (const message of messages) {
+		if (!isObject(message) || message.role !== "toolResult") continue;
+		if (message.toolName === WORKED_EXAMPLE_TOOL && message.isError === true && typeof message.toolCallId === "string") {
+			failed.add(message.toolCallId);
+		}
+	}
+	return failed;
+}
+
+/** Valid `worked_example` calls inside one assistant message, skipping any
+ *  whose call id appears in `failed`. */
+export function workedExamplesOfMessage(
+	message: unknown,
+	failed?: ReadonlySet<string>,
+): WorkedExampleData[] {
+	if (!isObject(message) || message.role !== "assistant" || !Array.isArray(message.content)) return [];
+	const out: WorkedExampleData[] = [];
+	for (const block of message.content) {
+		if (!isObject(block) || block.type !== "toolCall" || block.name !== WORKED_EXAMPLE_TOOL) continue;
+		if (typeof block.id === "string" && failed?.has(block.id)) continue;
+		const parsed = parseWorkedExample(block.arguments);
+		if (parsed) out.push(parsed);
+	}
+	return out;
+}
+
+const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
+
+/** Compact, deterministic plain-text rendering of a worked example for graph
+ *  extraction and Anki card writing. */
+export function formatWorkedExampleText(example: WorkedExampleData): string {
+	const head = [
+		example.title ? oneLine(example.title) : "",
+		example.source ? `(${oneLine(example.source)})` : "",
+	].filter(Boolean).join(" ");
+	const parts: string[] = [
+		head ? `[Worked example: ${head}]` : "[Worked example]",
+		`Problem: ${example.problem.trim()}`,
+		"Steps:\n" + example.steps.map((step, i) => `${i + 1}. ${oneLine(step.label)}: ${step.detail.trim()}`).join("\n"),
+	];
+	if (example.takeaway) parts.push(`Takeaway: ${example.takeaway.trim()}`);
+	return parts.join("\n");
+}

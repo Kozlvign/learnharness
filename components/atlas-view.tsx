@@ -52,6 +52,7 @@ import { MasteryStrip } from "@/components/mastery/mastery-strip";
 import { MicroPlanMasteryPanel, MicroPlanQuestionsPanel, planMasteryEntitiesOf } from "./atlas-mastery-tabs";
 import { SessionOpeningRitual } from "./session-opening-ritual";
 import { useServerEvent } from "./server-events";
+import { masteryChangeConcerns, useCoalescedRefresh } from "./use-coalesced-refresh";
 
 const CARD_W = 256;
 const CARD_H = 152;
@@ -177,7 +178,11 @@ export function AtlasPopupView({
 		return () => { cancelled = true; };
 	}, [chatId, pacingTick, masteryTick]);
 
-	useServerEvent("mastery-changed", () => setMasteryTick((t) => t + 1));
+	// Fork (docs/performance.md): one refetch per burst, and only for
+	// changes that may concern this session's plan.
+	useCoalescedRefresh(["mastery-changed"], () => setMasteryTick((t) => t + 1), {
+		accept: (type, payload) => type !== "mastery-changed" || masteryChangeConcerns(payload as { chatIds?: string[] }, chatId),
+	});
 	useServerEvent("study-time-changed", () => setPacingTick((t) => t + 1));
 
 	const pacingByPlanId = useMemo(

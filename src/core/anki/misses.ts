@@ -33,6 +33,7 @@ import {
 	type LhMarkerMessage,
 	type LhMessage,
 } from "../native-messages.ts";
+import { failedWorkedExampleCallIds, formatWorkedExampleText, workedExamplesOfMessage } from "../worked-example.ts";
 import { QUESTION_TOOLS } from "../pending.ts";
 import {
 	TEACH_INTENTS,
@@ -627,15 +628,23 @@ export function ankiTranscriptExcerpt(
 	if (maxChars <= 0) return "";
 	const messages = record.messages;
 	const failed = failedOutputCallIds(messages);
+	const failedExamples = failedWorkedExampleCallIds(messages);
 	const blocks: string[] = [];
 	for (let i = miss.messageIndex + 1; i < messages.length; i++) {
 		const message = messages[i]!;
-		const block =
-			roleOf(message) !== "toolResult"
-				? tutorProseOf(message, failed)
-				: (message as { isError?: unknown }).isError === true
-					? null
-					: answerLine((message as { details?: unknown }).details);
+		let block: string | null;
+		if (roleOf(message) !== "toolResult") {
+			const prose = tutorProseOf(message, failed);
+			const examples =
+				roleOf(message) === "assistant" && (message as { stopReason?: unknown }).stopReason !== "error"
+					? workedExamplesOfMessage(message, failedExamples).map(formatWorkedExampleText)
+					: [];
+			block = joinBlocks([prose, ...examples]) || null;
+		} else {
+			block = (message as { isError?: unknown }).isError === true
+				? null
+				: answerLine((message as { details?: unknown }).details);
+		}
 		if (block) blocks.push(block);
 	}
 	const text = blocks.join("\n\n");

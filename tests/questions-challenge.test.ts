@@ -66,6 +66,9 @@ function attempt(questionId: string, at: number, outcome: QuestionAttempt["outco
 }
 
 const state = (key: string, patch: Partial<MasteryEntityState>): MasteryEntityState => ({ ...emptyMasteryState(key), ...patch });
+/** A rung-3 multiple-choice question: it can prove transfer. */
+const applied = (id: string, patch: Partial<QuestionRecord> = {}) =>
+	question(id, { kind: "mcq", tf: undefined, rung: 3, options: [{ id: "a", text: "a", correct: true }, { id: "b", text: "b", correct: false }], ...patch });
 
 describe("run assembly", () => {
 	it("groups by topic, else the first link, else the question itself", () => {
@@ -112,8 +115,8 @@ describe("mastery challenge", () => {
 		question("fading-1", { topicId: "fading" }),
 		question("ready-1", { topicId: "ready" }),
 		question("too-soon-1", { topicId: "too-soon" }),
-		question("fragile-old", { topicId: "fragile", createdAt: iso(-200) }),
-		question("fragile-new", { topicId: "fragile", createdAt: iso(-10) }),
+		applied("fragile-old", { topicId: "fragile", createdAt: iso(-200) }),
+		applied("fragile-new", { topicId: "fragile", createdAt: iso(-10) }),
 		question("slipped-1", { topicId: "slipped" }),
 		question("fresh-1", { topicId: "mastered-fresh" }),
 	];
@@ -126,8 +129,12 @@ describe("mastery challenge", () => {
 		assert.equal(categories.get("fragile-old"), "fragile", "the oldest unseen question first");
 		assert.equal(categories.get("ready-1"), "ready");
 		assert.equal(categories.get("fading-1"), "aging");
-		// A topic with no question is reported.
-		assert.deepEqual(result.gaps, [{ entityKey: "topic:empty", reason: "no-questions", category: "fragile" }]);
+		// A topic with no question is reported, and one whose questions cannot
+		// meet its gate (true/false only for a topic ready to master).
+		assert.deepEqual(result.gaps, [
+			{ entityKey: "topic:empty", reason: "no-questions", category: "fragile" },
+			{ entityKey: "topic:ready", reason: "no-qualifying-rung", category: "ready", minRung: 4, preferredKind: "open" },
+		]);
 		// The size caps the battery, by priority.
 		const small = buildMasteryChallenge({ questions: bank, stats: new Map(), states, nowMs, dayKeyOf, size: 2 });
 		assert.deepEqual(small.picks.map((pick) => pick.category).sort(), ["fragile", "regressed"]);
@@ -271,8 +278,8 @@ describe("run report", () => {
 	});
 
 	it("mastery challenge skips questions answered right within the 14-day repeat window", () => {
-		const q1 = question("q_recent_ok", { topicId: "a" });
-		const q2 = question("q_recent_miss", { topicId: "b" });
+		const q1 = applied("q_recent_ok", { topicId: "a" });
+		const q2 = applied("q_recent_miss", { topicId: "b" });
 		const states = new Map<string, MasteryEntityState>([
 			["topic:a", { ...emptyMasteryState("topic:a"), stage: "familiar", lastGradedAt: iso(-48) }],
 			["topic:b", { ...emptyMasteryState("topic:b"), stage: "familiar", lastGradedAt: iso(-48) }],

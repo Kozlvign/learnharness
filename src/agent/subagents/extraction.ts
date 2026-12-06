@@ -26,8 +26,8 @@ import { getGraph, mergeFindings, type DerivedGraph, type EmissionStats, type Gr
 import type { GraphStore } from "../../core/ports.ts";
 import { emit } from "../../core/events.ts";
 import { settleGraphLayout } from "../../core/layout-settle.ts";
-import { batchRuns, coverageOf, messageViewLines } from "../../core/coverage.ts";
-import { failedOutputCallIds, type LhMessage } from "../../core/native-messages.ts";
+import { batchRuns, coverageOf, failedCoverageCallIds, messageViewLines } from "../../core/coverage.ts";
+import { type LhMessage } from "../../core/native-messages.ts";
 import { prepareAuditorReview } from "../tools/graph.ts";
 import { runSubmitAgent, healStringifiedArrays } from "./submit-agent.ts";
 
@@ -134,7 +134,7 @@ export function transcriptView(record: ChatRecord): string {
 function proseView(
 	messages: ReadonlyArray<LhMessage>,
 	title?: string,
-	failedOutputCalls: ReadonlySet<string> = failedOutputCallIds(messages),
+	failedOutputCalls: ReadonlySet<string> = failedCoverageCallIds(messages),
 ): string {
 	const lines = messages.flatMap((message) => messageViewLines(message, message.id, failedOutputCalls));
 	const head = title && title.length > 0 ? `# ${title}\n\n` : "";
@@ -1150,7 +1150,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			const record = gate ? (await gate, chatStore.getChat(chatId)) : found;
 			if (!record) throw new Error(`Chat not found: ${chatId}`);
 			const covered = coverageOf(record.messages, graphStore.readCoverage(), chatId);
-			const failedOutputCalls = failedOutputCallIds(record.messages);
+			const failedOutputCalls = failedCoverageCallIds(record.messages);
 			if (covered.uncovered.length === 0) {
 				console.info(`[extraction ${chatId}] nothing uncovered — no-op`);
 				return { nodes: 0, chains: 0 };
@@ -1240,6 +1240,14 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 									const nodeIds = [...new Set(graphStore.readNodes().map((node) => node.id).filter((id) => !knownIds.has(id)))];
 									if (nodeIds.length > 0) emit("graph-nodes-created", { chatId, nodeIds });
 								}
+								const linkedIds = [
+									...new Set(
+										auditResult.links
+											.map((link) => link.linkTo)
+											.filter((id): id is string => typeof id === "string" && knownIds.has(id)),
+									),
+								];
+								if (linkedIds.length > 0) emit("graph-nodes-linked", { chatId, nodeIds: linkedIds });
 								return batchStats;
 							});
 						}),

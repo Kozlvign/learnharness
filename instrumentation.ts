@@ -111,6 +111,13 @@ async function registerMastery(): Promise<void> {
 		if (process.env.NEXT_RUNTIME === "nodejs") {
 			const { registerMasteryTrigger } = await import("./src/server/mastery/trigger.ts");
 			registerMasteryTrigger();
+			// docs/performance.md: the replay cache file is written off the
+			// request path; a clean shutdown writes the latest one.
+			const { onGracefulShutdown } = await import("./src/agent/graceful-shutdown.ts");
+			onGracefulShutdown("lh:mastery", async () => {
+				const { flushMasterySnapshot } = await import("./src/server/mastery/store.ts");
+				await flushMasterySnapshot();
+			});
 		}
 	} catch (err) {
 		// A broken fork feature must never keep the server from starting.

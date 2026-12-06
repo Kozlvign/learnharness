@@ -64,7 +64,7 @@ import {
 	syncMastery,
 	upsertMasteryEntities,
 } from "../mastery/store.ts";
-import { announceQuestions, appendAttempts, mutateBank, readAttempts, readBank, readQuestionBankSettings } from "./store.ts";
+import { announceQuestions, appendAttempts, mutateBank, mutateRuns, readAttempts, readBank, readQuestionBankSettings, readQuestionStats } from "./store.ts";
 import { deduplicateCapturedQuestionsForChat } from "./capture.ts";
 
 export class QuestionBankError extends Error {
@@ -296,7 +296,7 @@ export function createNotebook(raw: unknown, deps: QuestionBankDeps): QuestionNo
 	if (r.questionIds === undefined && r.filter !== undefined) {
 		const filter = parseQuestionFilter(r.filter);
 		const sort = (QUESTION_SORTS as readonly string[]).includes(r.sort as string) ? (r.sort as QuestionSort) : "newest";
-		const stats = questionStatsOf(readAttempts());
+		const stats = readQuestionStats();
 		const context = filterContext(deps, stats, filter.smart === "ready" || filter.smart === "aging");
 		matched = sortQuestions(filterQuestions(readBank().questions, filter, context), sort, stats).map((question) => question.id);
 	}
@@ -396,7 +396,7 @@ export function queryQuestions(raw: unknown, deps: QuestionBankDeps): QuestionQu
 	const offset = typeof r.offset === "number" && Number.isInteger(r.offset) && r.offset >= 0 ? r.offset : 0;
 	const limit = typeof r.limit === "number" && Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= 200 ? r.limit : 50;
 	const bank = readBank();
-	const stats = questionStatsOf(readAttempts());
+	const stats = readQuestionStats();
 	const context = filterContext(deps, stats, filter.smart === "ready" || filter.smart === "aging");
 	const matched = sortQuestions(filterQuestions(bank.questions, filter, context), sort, stats);
 	const titleOf = titleResolver(deps);
@@ -432,7 +432,7 @@ export function bankOverview(deps: QuestionBankDeps): QuestionBankOverview {
 	safe(() => deduplicateCapturedQuestionsForChat(undefined, deps), { removed: 0, restoredCallIds: 0 });
 	const bank = readBank();
 	const attempts = readAttempts();
-	const stats = questionStatsOf(attempts);
+	const stats = readQuestionStats();
 	const live = bank.questions.filter((question) => !question.archived);
 	const direct = new Map<string, number>();
 	for (const question of live) if (question.topicId) direct.set(question.topicId, (direct.get(question.topicId) ?? 0) + 1);
@@ -560,7 +560,7 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 	const mode = (QUESTION_RUN_MODES as readonly string[]).includes(r.mode as string) ? (r.mode as QuestionRunMode) : null;
 	if (!mode) throw new QuestionBankError(`mode must be one of ${QUESTION_RUN_MODES.join(", ")}.`, 400);
 	const bank = readBank();
-	const stats = questionStatsOf(readAttempts());
+	const stats = readQuestionStats();
 	const id = newQuestionBankId("run");
 	const size = typeof r.size === "number" && Number.isInteger(r.size) && r.size >= 1 && r.size <= 200 ? r.size : undefined;
 	let questions: QuestionRecord[];
@@ -620,8 +620,8 @@ export function createRun(raw: unknown, deps: QuestionBankDeps): { run: Question
 		...(mode === "exam" ? { drafts: {} } : {}),
 		createdAt: nowIso(deps),
 	};
-	mutateBank((store) => {
-		store.runs.push(run);
+	mutateRuns((runs) => {
+		runs.push(run);
 	});
 	return { run, gaps };
 }
@@ -741,8 +741,8 @@ export function answerInRun(runId: string, raw: unknown, deps: QuestionBankDeps)
 	if (run.feedback === "end") {
 		if (run.timeLimitMs && deps.now() > Date.parse(run.createdAt) + run.timeLimitMs + 30_000) throw new QuestionBankError("Time is up for this exam.", 409);
 		if (input.value.answer.kind !== "dontKnow" && input.value.answer.kind !== question.kind) throw new QuestionBankError("The answer does not match the question's type.", 400);
-		mutateBank((store) => {
-			const target = store.runs.find((candidate) => candidate.id === runId)!;
+		mutateRuns((runs) => {
+			const target = runs.find((candidate) => candidate.id === runId)!;
 			target.drafts ??= {};
 			const { questionId: _questionId, ...rest } = input.value;
 			target.drafts[question.id] = { ...rest, at };
@@ -812,8 +812,8 @@ export function finishRun(runId: string, deps: QuestionBankDeps): QuestionRunVie
 			pairs.push({ question, attempt: attemptOf(run, runQuestions, question, draft, grade, draft.at) });
 		}
 		commitAttempts(pairs, deps);
-		mutateBank((store) => {
-			const target = store.runs.find((candidate) => candidate.id === runId)!;
+		mutateRuns((runs) => {
+			const target = runs.find((candidate) => candidate.id === runId)!;
 			target.finishedAt = nowIso(deps);
 			if (target.feedback === "end") target.drafts = pending;
 		});
@@ -841,8 +841,8 @@ export function gradeOpenAnswer(runId: string, raw: unknown, deps: QuestionBankD
 		.filter((q): q is QuestionRecord => Boolean(q));
 	const attempt = attemptOf(run, runQuestions, question, draft, result, draft.at);
 	commitAttempts([{ question, attempt }], deps);
-	mutateBank((store) => {
-		const target = store.runs.find((candidate) => candidate.id === runId)!;
+	mutateRuns((runs) => {
+		const target = runs.find((candidate) => candidate.id === runId)!;
 		if (target.drafts) delete target.drafts[questionId];
 	});
 	return { attempt, transitions: transitionsOf([attempt], deps) };
@@ -940,8 +940,8 @@ export function commitAiOpenGrade(
 
 	commitAttempts([{ question, attempt }], deps);
 	if (run.drafts?.[questionId]) {
-		mutateBank((store) => {
-			const target = store.runs.find((candidate) => candidate.id === runId);
+		mutateRuns((runs) => {
+			const target = runs.find((candidate) => candidate.id === runId);
 			if (target?.drafts) delete target.drafts[questionId];
 		});
 	}

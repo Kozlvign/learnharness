@@ -53,6 +53,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext } from "@/components/jobs-context";
 import { StatsBar } from "@/components/stats-bar";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { masteryChangeConcerns, useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
@@ -433,7 +434,7 @@ export function Chat({
 		fetchCapturedCallsApi(chatId).then(setCapturedCalls).catch(() => {});
 	}, [chatId]);
 	useEffect(() => { refreshCapturedCalls(); }, [refreshCapturedCalls]);
-	useServerEvent("questions-changed", refreshCapturedCalls);
+	useCoalescedRefresh(["questions-changed"], refreshCapturedCalls);
 
 	const commitRename = useCallback(
 		async (next: string) => {
@@ -1588,7 +1589,11 @@ export function Chat({
 
 	const [chatMasteryEntities, setChatMasteryEntities] = useState<MasteryEntityView[]>([]);
 	const [chatMasteryTick, setChatMasteryTick] = useState(0);
-	useServerEvent("mastery-changed", () => setChatMasteryTick((t) => t + 1));
+	// Fork (docs/performance.md): one refetch per burst, and only for
+	// changes that may concern this session's plan.
+	useCoalescedRefresh(["mastery-changed"], () => setChatMasteryTick((t) => t + 1), {
+		accept: (type, payload) => type !== "mastery-changed" || masteryChangeConcerns(payload as { chatIds?: string[] }, chatId),
+	});
 	useEffect(() => {
 		if (!chatId || kind === "practice") return;
 		let cancelled = false;

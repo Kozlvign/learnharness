@@ -218,6 +218,11 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 		}
 		settings.graphTools = graphTools.enabled === undefined ? {} : { enabled: graphTools.enabled };
 	}
+	// Fork (docs/rigor.md): the pedagogical supervisor switch. Absent = ON.
+	if (raw.pedagogicalSupervisor !== undefined) {
+		if (typeof raw.pedagogicalSupervisor !== "boolean") return { ok: false, error: "pedagogicalSupervisor must be a boolean" };
+		settings.pedagogicalSupervisor = raw.pedagogicalSupervisor;
+	}
 	if (raw.fileAccess !== undefined) {
 		const parsed = parseFileAccessSettings(raw.fileAccess);
 		if (!parsed.ok) return parsed;

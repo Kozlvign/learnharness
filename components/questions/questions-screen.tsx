@@ -20,14 +20,16 @@ import {
 } from "lucide-react";
 import {
 	SMART_NOTEBOOKS,
+	type BankQuestionKind,
 	type QuestionFilter,
+	type QuestionNeedSpec,
 	type QuestionJobView,
 	type QuestionRecord,
 	type QuestionSort,
 	type SmartNotebookId,
 } from "@/src/core";
 import { TopBar } from "@/components/top-bar";
-import { useServerEvent } from "@/components/server-events";
+import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -74,6 +76,13 @@ function readSavedView(): SavedView {
 	return { filter: {}, sort: "newest" };
 }
 
+/** The generator's presets for a gate's rung and kind: that kind, from
+ *  that rung to one above. */
+function generateSpecPreset(spec: QuestionNeedSpec | undefined): Pick<GenerateDialogInitial, "kinds" | "rungMin" | "rungMax"> {
+	if (!spec) return {};
+	return { kinds: [spec.preferredKind], rungMin: spec.minRung, rungMax: Math.min(6, spec.minRung + 1) };
+}
+
 function writeSavedView(view: SavedView) {
 	try {
 		sessionStorage.setItem(VIEW_KEY, JSON.stringify(view));
@@ -89,6 +98,8 @@ export function QuestionsScreen({
 	initialLink = null,
 	initialGenerateKey = null,
 	initialGenerateTitle = null,
+	initialGenerateRung = null,
+	initialGenerateKind = null,
 }: {
 	runId: string | null;
 	startAt: string | null;
@@ -96,6 +107,9 @@ export function QuestionsScreen({
 	initialLink?: string | null;
 	initialGenerateKey?: string | null;
 	initialGenerateTitle?: string | null;
+	/** The rung and kind the topic's gate needs (from the Mastery drawer). */
+	initialGenerateRung?: number | null;
+	initialGenerateKind?: BankQuestionKind | null;
 }) {
 	const router = useRouter();
 	const [overview, setOverview] = useState<QuestionBankOverview | null>(null);
@@ -133,12 +147,14 @@ export function QuestionsScreen({
 		if (!initialGenerateKey) return;
 		const title = initialGenerateTitle || initialGenerateKey;
 		const isTopic = initialGenerateKey.startsWith("topic:");
+		const spec = initialGenerateRung && initialGenerateKind ? { minRung: initialGenerateRung, preferredKind: initialGenerateKind } : undefined;
 		setGenerating({
 			mode: "prompt",
-			prompt: `Create diagnostic practice questions covering: ${title}.`,
+			prompt: spec ? `Create practice questions at rung ${spec.minRung} or above covering: ${title}.` : `Create diagnostic practice questions covering: ${title}.`,
 			...(isTopic ? { topicId: initialGenerateKey.slice("topic:".length) } : { links: [initialGenerateKey] }),
+			...generateSpecPreset(spec),
 		});
-	}, [initialGenerateKey, initialGenerateTitle]);
+	}, [initialGenerateKey, initialGenerateTitle, initialGenerateRung, initialGenerateKind]);
 	useEffect(() => {
 		if (restored) writeSavedView({ filter, sort });
 	}, [filter, sort, restored]);
@@ -159,8 +175,8 @@ export function QuestionsScreen({
 	useEffect(() => {
 		void loadOverview();
 	}, [loadOverview]);
-	useServerEvent("questions-changed", () => void loadOverview());
-	useServerEvent("mastery-changed", () => void loadOverview());
+	// Fork (docs/performance.md): one refetch per burst of notifications.
+	useCoalescedRefresh(["questions-changed", "mastery-changed"], () => loadOverview());
 
 	const startRun = useCallback(async (body: RunRequest) => {
 		setBusy(true);
@@ -228,12 +244,15 @@ export function QuestionsScreen({
 					startAt={startAt}
 					requireConfidence={overview?.settings.requireConfidence ?? false}
 					ankiEnabled={overview?.ankiEnabled ?? false}
-					onGenerateMissing={(titles, entityKeys) => {
+					onGenerateMissing={(titles, entityKeys, spec) => {
 						router.push("/questions");
 						setGenerating({
 							mode: "prompt",
-							prompt: `Create diagnostic practice questions covering these topics: ${titles.join(", ")}.`,
+							prompt: spec
+								? `Create practice questions at rung ${spec.minRung} or above covering these topics: ${titles.join(", ")}.`
+								: `Create diagnostic practice questions covering these topics: ${titles.join(", ")}.`,
 							links: entityKeys,
+							...generateSpecPreset(spec),
 						});
 					}}
 				/>

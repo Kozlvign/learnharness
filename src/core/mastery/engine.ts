@@ -24,6 +24,14 @@
  *    successes clear `overconfidentMissAt`.
  *  - Time never lowers a stage: adaptive FSRS-inspired freshness (freshness.ts)
  *    says when to recheck.
+ *  - Flashcards: 3 "Again" ratings within 14 days, or 2 in a row on one
+ *    cue, make the entity a leech; 2 independent successes elsewhere, or
+ *    2 spaced "Good"/"Easy" ratings, clear it.
+ *  - Linked entities (bridge.ts) share evidence asymmetrically: a strong
+ *    independent success credits each linked entity at half weight
+ *    (never toward mastered), and a conceptual or confident miss, or a
+ *    regression, raises an alert on them and shortens their half-life;
+ *    see `applyBridgedEvidence`. The ledger holds each event once.
  *
  * Browser-safe.
  */
@@ -44,7 +52,7 @@ import {
 	type MasteryTransition,
 	type MasteryTransitionReason,
 } from "./contract.ts";
-import { applyImplicitRefresh, IMPLICIT_REFRESH_MIN_RUNG } from "./dag.ts";
+import { applyImplicitRefresh, extendFreshnessBy, IMPLICIT_REFRESH_MIN_RUNG, implicitRefreshTargets } from "./dag.ts";
 import {
 	baseHalfLifeOf,
 	DAY_MS,
@@ -64,6 +72,8 @@ export interface MasteryEngineOptions {
 	prerequisitesOf?: (key: string) => readonly string[];
 	/** Multi-entity attenuation (1.0 for primary target, lower for secondary links). */
 	entityWeight?: number;
+	/** Entities linked to an entity (bridge.ts), for the propagation. */
+	equivalentsOf?: (key: string) => readonly string[];
 }
 
 export type MasteryAssistance = "none" | "light" | "heavy";
@@ -80,6 +90,21 @@ export const MASTERED_SPACED_ITEMS_TARGET = 2;
 export const REPEAT_QUESTION_WINDOW_DAYS = 14;
 const OVERCONFIDENT_RECOVERY_STREAK = 2;
 const HOUR_MS = 3_600_000;
+/** A linked entity's share of a strong success's evidence weight. */
+export const BRIDGE_PROPAGATION_WEIGHT = 0.5;
+/** The prefix of a linked success's item key: it counts as its own item. */
+export const BRIDGE_ITEM_PREFIX = "bridge:";
+/** A verbatim repeat refreshes by this share of the half-life. */
+const REPEAT_REFRESH_SHARE = 0.35;
+/** Flashcard lapses this recent count toward a leech… */
+export const LEECH_WINDOW_DAYS = 14;
+/** …this many make one… */
+export const LEECH_AGAIN_THRESHOLD = 3;
+/** …or this many in a row on one cue. */
+export const LEECH_CONSECUTIVE_AGAIN = 2;
+/** Independent successes elsewhere, or spaced good flashcard ratings, that
+ *  clear a leech. */
+export const LEECH_RECOVERY_TARGET = 2;
 
 export function emptyMasteryState(key: string): MasteryEntityState {
 	return {
@@ -115,6 +140,15 @@ export function emptyMasteryState(key: string): MasteryEntityState {
 		masteredHasStrong: false,
 		masteredHasDayStrong: false,
 		recentItemHits: {},
+		bridgedAlertAt: null,
+		bridgedAlertSource: null,
+		leechAt: null,
+		leechCount: 0,
+		flashcardLapses: [],
+		flashcardAgainStreaks: {},
+		leechRecoveryHits: 0,
+		leechRecoveryGoods: 0,
+		leechRecoveryGoodAt: null,
 		counts: {
 			events: 0,
 			correct: 0,
@@ -140,6 +174,8 @@ function cloneState(state: MasteryEntityState): MasteryEntityState {
 		masteredSpacedItems: [...state.masteredSpacedItems],
 		masteredSpacedDays: [...state.masteredSpacedDays],
 		recentItemHits: { ...state.recentItemHits },
+		flashcardLapses: [...(state.flashcardLapses ?? [])],
+		flashcardAgainStreaks: { ...(state.flashcardAgainStreaks ?? {}) },
 		counts: { ...state.counts },
 		missClasses: { ...state.missClasses },
 		recentGraded: [...state.recentGraded],
@@ -463,13 +499,7 @@ export function applyMasteryEvent(
 	const itemKey = itemKeyOf(event);
 
 	// Detect verbatim repeat of the same bank question within 14 days.
-	const prevHitIso = event.ref?.questionId ? s.recentItemHits[itemKey] : undefined;
-	const isRecentRepeat = Boolean(
-		prevHitIso &&
-			Number.isFinite(Date.parse(prevHitIso)) &&
-			Number.isFinite(Date.parse(event.at)) &&
-			Date.parse(event.at) - Date.parse(prevHitIso) < REPEAT_QUESTION_WINDOW_DAYS * DAY_MS,
-	);
+	const isRecentRepeat = isRecentRepeatOf(s, event, itemKey);
 
 	const demote = (levels: number, why: MasteryTransitionReason) => {
 		const target = stageAt(Math.max(stageRank("attempted"), stageRank(stage) - levels));
@@ -524,6 +554,7 @@ export function applyMasteryEvent(
 	}
 
 	if (event.source === "flashcards") {
+		trackLeech(s, event, dayKeyOf);
 		// Recall of a fact: a complementary signal. It refreshes, and can
 		// start an entity at familiar, but never proves application.
 		if (event.outcome === "correct") {
@@ -567,6 +598,17 @@ export function applyMasteryEvent(
 		}
 		if (calibrated && !isRecentRepeat && typeof event.rung === "number") {
 			s.highestRung = Math.max(s.highestRung ?? 0, event.rung);
+		}
+
+		// A calibrated success here answers a linked entity's alert.
+		if (calibrated && !isRecentRepeat) {
+			s.bridgedAlertAt = null;
+			s.bridgedAlertSource = null;
+		}
+		// Independent successes outside flashcards clear a leech.
+		if (s.leechAt && independent && !guess) {
+			s.leechRecoveryHits = (s.leechRecoveryHits ?? 0) + 1;
+			if (s.leechRecoveryHits >= LEECH_RECOVERY_TARGET) clearLeech(s);
 		}
 
 		// Recovery streak for clearing overconfidentMissAt after 2 calibrated hits.
@@ -626,7 +668,7 @@ export function applyMasteryEvent(
 		} else if (isRecentRepeat) {
 			// Verbatim repeat within 14d: gentle freshness nudge only, never promotes.
 			if (stageRank(stage) >= stageRank("familiar") && s.freshnessAnchorAt && s.halfLifeDays) {
-				const nudged = applyImplicitRefresh({ ...s, stage: "proficient" }, event.at);
+				const nudged = extendFreshnessBy(s, event.at, REPEAT_REFRESH_SHARE);
 				if (nudged) s.freshnessAnchorAt = nudged.freshnessAnchorAt;
 			}
 		} else if (stage === "not_started") {
@@ -841,6 +883,175 @@ export function applyMasteryEvent(
 	return { state: s, transition, retest, refreshesPrerequisites };
 }
 
+function clearLeech(s: MasteryEntityState): void {
+	s.leechAt = null;
+	s.leechCount = 0;
+	s.leechRecoveryHits = 0;
+	s.leechRecoveryGoods = 0;
+	s.leechRecoveryGoodAt = null;
+}
+
+/** A flashcard rating's part in the leech record: "Again" (incorrect)
+ *  counts a lapse, any other rating breaks its cue's run, and a spaced
+ *  "Good"/"Easy" (correct) counts toward clearing a leech. */
+function trackLeech(s: MasteryEntityState, event: MasteryEvent, dayKeyOf: (ms: number) => string): void {
+	const at = Date.parse(event.at);
+	const cue = event.ref?.cueId;
+	s.flashcardLapses = (s.flashcardLapses ?? []).filter((lapse) => at - Date.parse(lapse) < LEECH_WINDOW_DAYS * DAY_MS);
+	s.flashcardAgainStreaks ??= {};
+	if (event.outcome === "incorrect") {
+		s.flashcardLapses.push(event.at);
+		const streak = cue ? (s.flashcardAgainStreaks[cue] = (s.flashcardAgainStreaks[cue] ?? 0) + 1) : 0;
+		if (s.leechAt || s.flashcardLapses.length >= LEECH_AGAIN_THRESHOLD || streak >= LEECH_CONSECUTIVE_AGAIN) {
+			s.leechAt = event.at;
+			s.leechCount = s.flashcardLapses.length;
+			s.leechRecoveryHits = 0;
+			s.leechRecoveryGoods = 0;
+			s.leechRecoveryGoodAt = null;
+		}
+		return;
+	}
+	if (cue) delete s.flashcardAgainStreaks[cue];
+	if (event.outcome !== "correct" || !s.leechAt) return;
+	if (!s.leechRecoveryGoodAt) s.leechRecoveryGoods = 1;
+	else if (isSpaced(s.leechRecoveryGoodAt, event.at, dayKeyOf)) s.leechRecoveryGoods = (s.leechRecoveryGoods ?? 0) + 1;
+	s.leechRecoveryGoodAt = event.at;
+	if (s.leechRecoveryGoods >= LEECH_RECOVERY_TARGET) clearLeech(s);
+}
+
+/** Whether the event repeats a bank question this entity got right within
+ *  the repeat window (it refreshes, never counts again). */
+function isRecentRepeatOf(state: Pick<MasteryEntityState, "recentItemHits">, event: MasteryEvent, itemKey: string): boolean {
+	const prevHitIso = event.ref?.questionId ? state.recentItemHits[itemKey] : undefined;
+	return Boolean(
+		prevHitIso &&
+			Number.isFinite(Date.parse(prevHitIso)) &&
+			Number.isFinite(Date.parse(event.at)) &&
+			Date.parse(event.at) - Date.parse(prevHitIso) < REPEAT_QUESTION_WINDOW_DAYS * DAY_MS,
+	);
+}
+
+/** How an event on one entity reaches a linked one: `credit` for a strong
+ *  independent success, `alert` for a conceptual or confident miss or a
+ *  regression, `null` for anything else. */
+export function bridgedEffectOf(
+	event: MasteryEvent,
+	source: { before: MasteryEntityState; after: MasteryEntityState },
+): "credit" | "alert" | null {
+	if (stageRank(source.after.stage) < stageRank(source.before.stage)) return "alert";
+	const band = confidenceBandOfEvent(event);
+	if (event.outcome === "incorrect") {
+		if (event.missClass === "careless" || event.dontKnow) return null;
+		const conceptual = event.missClass === "cue" || event.missClass === "structural";
+		return conceptual || band === "certain" ? "alert" : null;
+	}
+	if (event.outcome !== "correct" || event.source === "flashcards") return null;
+	const independent = assistanceOf(event) === "none" && !event.givenAway && !event.dontKnow;
+	const calibrated = independent && band !== "guess" && band !== "unsure";
+	if (!calibrated || !isTransfer(event)) return null;
+	if (isRecentRepeatOf(source.before, event, itemKeyOf(event))) return null;
+	return "credit";
+}
+
+/**
+ * An event on `sourceKey` applied to a linked entity (bridge.ts), or null
+ * when it changes nothing. The linked entity's history (counts, recent
+ * answers, last event) is untouched: it did not answer anything.
+ *
+ *  - credit: half the evidence weight toward familiar and proficient, as
+ *    its own item (`bridge:<item>`), with transfer proof; a plan node's
+ *    challenge only from an R4+, open or practice success. It never counts
+ *    toward mastered, which needs the entity's own spaced successes. An
+ *    entity already familiar or above is refreshed.
+ *  - alert: `bridgedAlertAt`, and a half-life of at most 3 days, so it
+ *    comes back for a recheck soon. The stage is left alone, and an entity
+ *    not started yet is not touched.
+ */
+export function applyBridgedEvidence(
+	previous: MasteryEntityState,
+	event: MasteryEvent,
+	sourceKey: string,
+	effect: "credit" | "alert",
+	options: MasteryEngineOptions = {},
+): { state: MasteryEntityState; transition: MasteryTransition | null } | null {
+	if (effect === "alert") {
+		if (previous.stage === "not_started") return null;
+		const s = cloneState(previous);
+		s.bridgedAlertAt = event.at;
+		s.bridgedAlertSource = sourceKey;
+		if (stageRank(s.stage) >= stageRank("familiar") && s.halfLifeDays !== null) {
+			s.halfLifeDays = Math.min(s.halfLifeDays, HALF_LIFE_AFTER_MISS_DAYS);
+		}
+		return { state: s, transition: null };
+	}
+
+	const itemKey = `${BRIDGE_ITEM_PREFIX}${itemKeyOf(event)}`;
+	if (isRecentRepeatOf(previous, event, itemKey)) return null;
+	const { familiarWeight, independentWeight } = evidenceWeightOf(event, confidenceBandOfEvent(event), "none", BRIDGE_PROPAGATION_WEIGHT * (options.entityWeight ?? 1));
+	if (familiarWeight <= 0 && independentWeight <= 0) return null;
+	const s = cloneState(previous);
+	const from = s.stage;
+	s.familiarEvidence = round2(s.familiarEvidence + familiarWeight);
+	if (independentWeight > 0) {
+		s.proficientCredit = round2(s.proficientCredit + independentWeight);
+		if (!s.proficientDistinctItems.includes(itemKey)) s.proficientDistinctItems.push(itemKey);
+		s.hasTransferProof = true;
+		if (event.format !== "tf" && ((event.rung ?? 0) >= 4 || event.format === "open" || event.source === "practice")) {
+			s.challengePassed = true;
+		}
+	}
+	if (event.ref?.questionId) s.recentItemHits[itemKey] = event.at;
+
+	let stage: MasteryStage = from;
+	if ((stage === "not_started" || stage === "attempted") && s.familiarEvidence >= FAMILIAR_THRESHOLD) stage = "familiar";
+	if (
+		stage === "familiar" &&
+		s.proficientCredit >= PROFICIENT_CREDIT_TARGET &&
+		s.proficientDistinctItems.length >= PROFICIENT_DISTINCT_TARGET &&
+		s.hasTransferProof &&
+		(!isPlanEntity(s.key) || s.challengePassed) &&
+		!hasRecentNonCarelessMiss(s.recentGraded) &&
+		s.openGaps.length === 0
+	) {
+		stage = "proficient";
+	}
+
+	let transition: MasteryTransition | null = null;
+	if (stage !== from) {
+		s.stage = stage;
+		s.stageSince = event.at;
+		if (stage === "proficient") {
+			s.proficientAt = event.at;
+			s.masteredSpacedItems = [];
+			s.masteredSpacedDays = [];
+			s.masteredHasStrong = false;
+			s.masteredHasDayStrong = false;
+		}
+		if (stageRank(stage) > stageRank(s.peakStage)) s.peakStage = stage;
+		if (stageRank(stage) >= stageRank(s.peakStage)) s.regressedAt = null;
+		const base = baseHalfLifeOf(stage);
+		if (base !== null) {
+			s.halfLifeDays = Math.max(base, s.halfLifeDays ?? 0);
+			s.freshnessAnchorAt = later(s.freshnessAnchorAt, event.at);
+		}
+		transition = {
+			id: `${event.id}:${s.key}`,
+			at: event.at,
+			entityKey: s.key,
+			eventId: event.id,
+			source: event.source,
+			from,
+			to: stage,
+			direction: previous.regressedAt !== null && stageRank(stage) <= stageRank(previous.peakStage) ? "recovered" : "up",
+			reason: "bridged",
+			mixedContext: event.mixedContext,
+		};
+	} else if (stageRank(stage) >= stageRank("familiar") && s.freshnessAnchorAt) {
+		s.freshnessAnchorAt = later(s.freshnessAnchorAt, event.at);
+	}
+	return { state: s, transition };
+}
+
 /** The ledger's replay order: by time, then by when it was recorded. */
 export function compareMasteryEvents(a: MasteryEvent, b: MasteryEvent): number {
 	return a.at.localeCompare(b.at) || a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id);
@@ -851,6 +1062,8 @@ export interface MasteryReplay {
 	/** Oldest first. */
 	transitions: MasteryTransition[];
 	retests: MasteryRetest[];
+	/** The last event applied, in replay order (extendMasteryReplay). */
+	last?: MasteryEvent;
 }
 
 /** Extract the owning chatId from a plan entity key (`plan:<chatId>:<nodeId>`). */
@@ -876,28 +1089,86 @@ function canPromoteOnGapClosure(state: MasteryEntityState): boolean {
 
 /** Every event, in order, into every entity it is about. */
 export function replayMastery(events: readonly MasteryEvent[], options: MasteryEngineOptions = {}): MasteryReplay {
-	const states = new Map<string, MasteryEntityState>();
-	const transitions: MasteryTransition[] = [];
-	const retests: MasteryRetest[] = [];
+	const replay: MasteryReplay = { states: new Map(), transitions: [], retests: [] };
 	const engineOptions: MasteryEngineOptions = { ...options, dayKeyOf: options.dayKeyOf ?? defaultDayKeyOf() };
-	for (const event of [...events].sort(compareMasteryEvents)) {
+	for (const event of [...events].sort(compareMasteryEvents)) applyToReplay(replay, event, engineOptions, options);
+	return replay;
+}
+
+/**
+ * The replay extended by events that happened after everything it holds
+ * (docs/performance.md): the same result `replayMastery` gives for all the
+ * events together, in O(new events). Null when a new event sorts before
+ * the replay's last one (a backfilled answer, a regrade): replay in full.
+ * The base replay is never changed.
+ */
+export function extendMasteryReplay(base: MasteryReplay, events: readonly MasteryEvent[], options: MasteryEngineOptions = {}): MasteryReplay | null {
+	if (events.length === 0) return base;
+	const sorted = [...events].sort(compareMasteryEvents);
+	if (base.last && compareMasteryEvents(base.last, sorted[0]!) >= 0) return null;
+	const replay: MasteryReplay = {
+		states: new Map(base.states),
+		transitions: [...base.transitions],
+		retests: [...base.retests],
+		...(base.last ? { last: base.last } : {}),
+	};
+	const engineOptions: MasteryEngineOptions = { ...options, dayKeyOf: options.dayKeyOf ?? defaultDayKeyOf() };
+	for (const event of sorted) applyToReplay(replay, event, engineOptions, options);
+	return replay;
+}
+
+/** One event (in replay order) into the replay: its entities, their
+ *  prerequisites' implicit refresh, and the course-wide gap closure. */
+function applyToReplay(replay: MasteryReplay, event: MasteryEvent, engineOptions: MasteryEngineOptions, options: MasteryEngineOptions): void {
+	const { states, transitions, retests } = replay;
+	replay.last = event;
+	{
 		const totalEntities = event.entityKeys.length;
+		const sources: Array<{ key: string; before: MasteryEntityState; after: MasteryEntityState }> = [];
+		const refreshing: string[] = [];
 		for (const [index, key] of event.entityKeys.entries()) {
 			const entityWeight = entityWeightFor(index, totalEntities);
-			const applied = applyMasteryEvent(states.get(key) ?? emptyMasteryState(key), event, {
+			const before = states.get(key) ?? emptyMasteryState(key);
+			const applied = applyMasteryEvent(before, event, {
 				...engineOptions,
 				entityWeight,
 			});
 			states.set(key, applied.state);
+			sources.push({ key, before, after: applied.state });
 			if (applied.transition) transitions.push(applied.transition);
 			if (applied.retest) retests.push(applied.retest);
-			if (!applied.refreshesPrerequisites || !options.prerequisitesOf) continue;
-			for (const prerequisite of options.prerequisitesOf(key)) {
-				// Evidence about the prerequisite itself wins over the credit.
+			if (applied.refreshesPrerequisites) refreshing.push(key);
+		}
+
+		// FIRe: the prerequisites up to three levels up, each once, at its
+		// nearest distance. Evidence about a prerequisite itself wins over
+		// the credit.
+		if (refreshing.length > 0 && options.prerequisitesOf) {
+			const targets = implicitRefreshTargets(refreshing, options.prerequisitesOf);
+			for (const [prerequisite, depth] of targets) {
 				if (event.entityKeys.includes(prerequisite)) continue;
 				const current = states.get(prerequisite);
-				const refreshed = current ? applyImplicitRefresh(current, event.at) : null;
+				const refreshed = current ? applyImplicitRefresh(current, event.at, depth) : null;
 				if (refreshed) states.set(prerequisite, refreshed);
+			}
+		}
+
+		// Linked entities (bridge.ts): each one once per event, from the first
+		// of the event's entities that reaches it, never one the event names.
+		if (options.equivalentsOf) {
+			const reached = new Set(event.entityKeys);
+			for (const source of sources) {
+				const effect = bridgedEffectOf(event, source);
+				if (!effect) continue;
+				for (const linked of options.equivalentsOf(source.key)) {
+					if (reached.has(linked)) continue;
+					reached.add(linked);
+					const current = states.get(linked);
+					const applied = applyBridgedEvidence(current ?? emptyMasteryState(linked), event, source.key, effect, engineOptions);
+					if (!applied) continue;
+					states.set(linked, applied.state);
+					if (applied.transition) transitions.push(applied.transition);
+				}
 			}
 		}
 
@@ -953,5 +1224,4 @@ export function replayMastery(events: readonly MasteryEvent[], options: MasteryE
 			}
 		}
 	}
-	return { states, transitions, retests };
 }

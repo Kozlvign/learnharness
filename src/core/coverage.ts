@@ -23,27 +23,40 @@ import { createHash } from "node:crypto";
 
 import type { CoverageEntry } from "./contracts/graph.ts";
 import { failedOutputCallIds, userFacingTextOf, type LhMessage } from "./native-messages.ts";
+import { failedWorkedExampleCallIds, formatWorkedExampleText, workedExamplesOfMessage } from "./worked-example.ts";
 
 export type { CoverageEntry };
+
+/** Failed tool-call ids that must stay invisible to extraction coverage:
+ *  failed `send_to_user` outputs and rejected `worked_example` calls. */
+export function failedCoverageCallIds(messages: ReadonlyArray<LhMessage>): Set<string> {
+	const failed = new Set(failedOutputCallIds(messages));
+	for (const id of failedWorkedExampleCallIds(messages)) failed.add(id);
+	return failed;
+}
 
 /**
  * The extraction-relevant lines of ONE native message — the shared seam
  * between the extractor's prompt and messageFingerprint (coverage).
- * TEACHER PROSE ONLY (owner, 2026-09-28): an assistant message yields one
- * line per learner-facing prose block; everything else (user messages,
- * tool results, markers) yields NOTHING and is invisible to coverage.
+ * TEACHER PROSE + WORKED EXAMPLES: an assistant message yields one line per
+ * learner-facing prose block and per accepted `worked_example` card; everything
+ * else (user messages, tool results, markers) yields NOTHING. Messages without
+ * worked examples keep byte-identical lines and fingerprints.
  * `mid` is the message id — part of the hash input, so the same prose in two messages
  * is two slots (per-message coverage).
  */
 export function messageViewLines(
 	message: LhMessage,
 	mid: string,
-	failedOutputCalls: ReadonlySet<string> = failedOutputCallIds([message]),
+	failedOutputCalls: ReadonlySet<string> = failedCoverageCallIds([message]),
 ): string[] {
 	const lines: string[] = [];
 	if ((message as { role?: string }).role !== "assistant") return lines;
 	for (const text of userFacingTextOf((message as { content: unknown }).content, failedOutputCalls)) {
 		lines.push(`TEACHER [${mid}] ${text.trim()}`);
+	}
+	for (const example of workedExamplesOfMessage(message, failedOutputCalls)) {
+		lines.push(`TEACHER [${mid}] ${formatWorkedExampleText(example)}`);
 	}
 	return lines;
 }
@@ -56,10 +69,11 @@ export function messageViewLines(
  */
 export function teacherProseBlocks(messages: ReadonlyArray<LhMessage>): string[] {
 	const out: string[] = [];
-	const failedOutputCalls = failedOutputCallIds(messages);
+	const failedOutputCalls = failedCoverageCallIds(messages);
 	for (const message of messages) {
 		if ((message as { role?: string }).role !== "assistant") continue;
 		for (const text of userFacingTextOf((message as { content: unknown }).content, failedOutputCalls)) out.push(text.trim());
+		for (const example of workedExamplesOfMessage(message, failedOutputCalls)) out.push(formatWorkedExampleText(example));
 	}
 	return out;
 }
@@ -90,7 +104,7 @@ export interface CoverageSlot {
 /** Fingerprint a whole transcript, in order (used by the trigger, the run,
  *  and the coverage view — one derivation everywhere). */
 export function coverageSlots(messages: ReadonlyArray<LhMessage>): CoverageSlot[] {
-	const failedOutputCalls = failedOutputCallIds(messages);
+	const failedOutputCalls = failedCoverageCallIds(messages);
 	return messages.map((message) => ({
 		message,
 		fp: messageFingerprint(message, failedOutputCalls),
