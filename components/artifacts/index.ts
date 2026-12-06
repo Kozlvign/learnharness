@@ -13,6 +13,8 @@ import { AnkiCardChip } from "@/components/anki/anki-card-chip";
 import { CourseCreatedCard } from "@/components/course-cards";
 // Fork: worked examples (docs/worked-examples.md).
 import { WorkedExampleCard } from "@/components/artifacts/worked-example-card";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { ExplainerCard } from "@/components/explainers/explainer-card";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -64,4 +66,6 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	// Fork: worked examples (docs/worked-examples.md): renders its own
 	// working state too (see plugin-renderers.tsx), steps hidden at first.
 	worked_example: WorkedExampleCard,
+	// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+	explainer: ExplainerCard,
 };

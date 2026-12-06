@@ -92,6 +92,18 @@ export { notebookPrefsResponse, notebookResponse } from "./notebook/http.ts";
 // Fork: reading flow (docs/reading-flow.md).
 export { readingPrefsResponse } from "./reading-http.ts";
 export { readReadingPrefs } from "../agent/reading-prefs.ts";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+export {
+	explainersAnkiResponse,
+	explainersEventResponse,
+	explainersRecastResponse,
+	explainersStateResponse,
+} from "./explainers/http.ts";
+export {
+	ttsModelResponse,
+	ttsResponse,
+	ttsSynthesizeResponse,
+} from "./tts/http.ts";
 // Fork: study sheets (docs/study-sheets.md).
 export {
 	studySheetGenerateResponse,

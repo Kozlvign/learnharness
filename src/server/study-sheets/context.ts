@@ -128,6 +128,7 @@ function materialIndex(messages: readonly LhMessage[]): (item: SessionMaterial) 
 				return byMessage.get(item.messageId);
 			case "image":
 			case "worked-example":
+			case "explainer":
 				return byToolCall.get(item.toolCallId);
 			case "diagram": {
 				const messageId = textPartMessageId(item.textPartId) ?? item.textPartId.replace(/:\d+$/, "");
@@ -184,8 +185,8 @@ function clip(text: string, max: number): string {
  *  first (at most MATERIALS_MAX), then numbered in transcript order. */
 export function sessionMaterialChoices(record: ChatRecord, anchorId: string | undefined): StudySheetMaterialChoice[] {
 	const view = projectView(record.messages);
-	const items = sessionMaterials(view, { plan: false }).filter((item): item is Extract<SessionMaterial, { kind: "demo" | "figure" | "image" | "diagram" }> =>
-		item.kind === "demo" || item.kind === "figure" || item.kind === "image" || item.kind === "diagram");
+	const items = sessionMaterials(view, { plan: false }).filter((item): item is Extract<SessionMaterial, { kind: "demo" | "figure" | "image" | "diagram" | "explainer" }> =>
+		item.kind === "demo" || item.kind === "figure" || item.kind === "image" || item.kind === "diagram" || item.kind === "explainer");
 	if (items.length === 0) return [];
 	const indexOf = materialIndex(record.messages);
 	const anchor = anchorId ? record.messages.findIndex((m) => m.id === anchorId) : -1;
@@ -197,6 +198,7 @@ export function sessionMaterialChoices(record: ChatRecord, anchorId: string | un
 		let about: string | undefined;
 		if (item.kind === "demo" || item.kind === "figure") about = briefs.get(item.messageId);
 		else if (item.kind === "diagram") about = item.chart;
+		else if (item.kind === "explainer") about = `${item.explainer.kind}: ${item.explainer.core}`;
 		return {
 			localId: `M${n + 1}`,
 			chatId: record.id,

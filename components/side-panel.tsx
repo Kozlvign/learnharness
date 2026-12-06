@@ -10,6 +10,7 @@ import {
 	GlobeIcon,
 	ImageIcon,
 	ImageUpIcon,
+	LayersIcon,
 	ListOrderedIcon,
 	LocateFixedIcon,
 	ShapesIcon,
@@ -27,6 +28,8 @@ import { ImageCard } from "@/components/artifacts/image-card";
 import { PdfBriefCard, ResearchBriefCard } from "@/components/artifacts/job-card";
 // Fork: worked examples (docs/worked-examples.md).
 import { WorkedExampleView } from "@/components/artifacts/worked-example-card";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { ExplainerView } from "@/components/explainers/explainer-card";
 import { attachmentUrl, ImageViewer } from "@/components/attachments/composer-images";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
@@ -210,6 +213,7 @@ const KIND_ICONS: Record<SessionMaterial["kind"], LucideIcon> = {
 	"learner-image": ImageUpIcon,
 	diagram: WorkflowIcon,
 	"worked-example": ListOrderedIcon,
+	explainer: LayersIcon,
 	plan: WaypointsIcon,
 	reading: BookOpenTextIcon,
 };
@@ -257,6 +261,8 @@ function MaterialView({ item }: { item: SessionMaterial }) {
 		case "worked-example":
 			// The same card as the conversation's, sharing its progress.
 			return <WorkedExampleView example={item.example} toolCallId={item.toolCallId} />;
+		case "explainer":
+			return <ExplainerView data={item.explainer} cardKey={item.toolCallId} />;
 		case "reading":
 			return item.source === "pdf" ? <PdfBriefCard output={item.result} /> : <ResearchBriefCard output={item.result} />;
 		case "demo":

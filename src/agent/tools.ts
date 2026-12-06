@@ -31,6 +31,8 @@ import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { workedExampleTool } from "./tools/worked-example.ts";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { explainerTool } from "./tools/explainer.ts";
 import { healToolRecord } from "./tools/heal.ts";
 import { sessionTitleTools } from "./tools/session-title.ts";
 // Fork: silent verdict tool for free-response teach checks (docs/questions-and-mastery.md — M5).
@@ -539,6 +541,8 @@ export function createTeacherTools(
 			// Fork: worked examples (docs/worked-examples.md): teacher only,
 			// always on — a problem solved step by step, steps hidden at first.
 			worked_example: workedExampleTool,
+			// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+			explainer: explainerTool,
 			...planTools(ctx),
 			...atlasTools(ctx),
 			...jobTools({ chatId: ctx.chatId, jobStore: ctx.jobStore, spawn: ctx.spawn, searchAvailable: ctx.searchAvailable }),

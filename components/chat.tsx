@@ -166,9 +166,12 @@ import { uploadImageFile } from "@/components/attachments/use-composer-images";
 import { questionHints } from "@/src/core";
 import { useReadingPrefs } from "@/components/reading/reading-prefs";
 import { StuckNudgeBanner, useStuckNudge } from "@/components/reading/stuck-nudge";
-import { findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, workedExampleMaterialId, type SessionMaterial } from "@/components/session-materials";
+import { explainerMaterialId, findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, workedExampleMaterialId, type SessionMaterial } from "@/components/session-materials";
 // Fork: worked examples (docs/worked-examples.md).
 import { WorkedExampleRevealProvider } from "@/components/worked-example";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { ExplainerSessionProvider } from "@/components/explainers/api";
+import { MessageRecastActions, MessageRecastBody } from "@/components/explainers/recast-wrapper";
 // Fork: living glossary (docs/glossary.md).
 import { GlossarySurfaceContext, useGlossary, type GlossarySurfaceValue } from "@/components/glossary/glossary-context";
 import { SessionGlossaryTab } from "@/components/glossary/session-glossary-tab";
@@ -2229,131 +2232,149 @@ export function Chat({
 				) : (
 					<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 						<MessageContent className="w-full">
-							{m.parts.slice(partStart).map((part, offset) => {
-								const pi = partStart + offset;
-								if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
-								if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
-								const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
-								const teachBoundary = teachStep === pi;
-								if (
-									part.state === "output-error" &&
-									part.type.startsWith("tool-") &&
-									part.errorText !== "Operation aborted"
-								) {
-									return (
-										<SystemLine key={`retry-${pi}`} testId="tool-retry">
-											Retrying…
-										</SystemLine>
-									);
-								}
-								switch (part.type) {
-									case "text": {
-										const sourceId = textPartMessageId(part.id);
-										const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
+							<MessageRecastBody messageId={m.id || `m-${mi}`}>
+								{m.parts.slice(partStart).map((part, offset) => {
+									const pi = partStart + offset;
+									if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+									if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
+									const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
+									const teachBoundary = teachStep === pi;
+									if (
+										part.state === "output-error" &&
+										part.type.startsWith("tool-") &&
+										part.errorText !== "Operation aborted"
+									) {
 										return (
-											<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage"
-												data-text-part-key={textPartKey(m.id, part, pi)}>
-												<MessageResponse>{part.text}</MessageResponse>
-											</div>
+											<SystemLine key={`retry-${pi}`} testId="tool-retry">
+												Retrying…
+											</SystemLine>
 										);
 									}
-									case "reasoning":
-										return (
-											<Reasoning key={pi} isStreaming={status === "streaming" && isLastPart} className="mb-2">
-												<ReasoningTrigger />
-												<ReasoningContent>{part.text ?? ""}</ReasoningContent>
-											</Reasoning>
-										);
-									case "step-start":
-										return <Fragment key={`step-${pi}`}>
-											{renderSideEntry(sideEntries.get(m.id)?.get(pi))}
-											{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
-										</Fragment>;
-									case "data-plan-block":
-										return (
-											<PlanBlock
-												key={pi}
-												data={part.data as PlanBlockData}
-												onOpen={() => openPlanOverlay(atlas ? atlas.activePlanId : null)}
-											/>
-										);
-									case "data-atlas-block":
-										return (
-											<AtlasBlock
-												key={pi}
-												data={part.data as AtlasBlockData}
-												onOpen={(planId) => openPlanOverlay(planId ?? null)}
-											/>
-										);
-									case "tool-quiz":
-									case "tool-probe":
-									case "tool-ask_user_question":
-									case "tool-explain":
-									case "tool-recall": {
-										const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
-										if (malformed) return <MalformedQuestion key={pi} disabled={!!pending || compacting}
-											reason={pending ? "Answer or discard the remaining question first." : undefined}
-											onRetry={() => {
-												draftRef.current = null;
-												void send({ type: "retry-question", messageId: malformed.messageId, contentIndex: malformed.contentIndex, toolCallId: malformed.toolCallId });
-											}} />;
-										if (part.state === "output-available") {
-											const canCapture = (part.type === "tool-quiz" || part.type === "tool-explain") && Boolean(part.toolCallId);
-											const hasAnkiFooter = (part.type === "tool-probe" || part.type === "tool-recall") && Boolean(part.toolCallId);
-											const cardFooter = hasAnkiFooter && part.toolCallId
-												? <AnkiQuestionCard chatId={chatId} toolCallId={part.toolCallId} />
-												: canCapture && part.toolCallId
-													? (
-														<div className="mt-2 flex justify-end">
-															<SaveToBankButton
-																chatId={chatId}
-																callId={part.toolCallId}
-																savedQuestionId={capturedCalls[part.toolCallId]}
-																onSaved={(qId) => setCapturedCalls((prev) => ({ ...prev, [part.toolCallId!]: qId }))}
-															/>
-														</div>
-													)
-													: undefined;
+									switch (part.type) {
+										case "text": {
+											const sourceId = textPartMessageId(part.id);
+											const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 											return (
-												<AnsweredCard
-													key={pi}
-													answer={part.output as QuestionAnswerData}
-													input={part.input}
-													toolCallId={part.toolCallId}
-													footer={cardFooter}
-												/>
+												<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage"
+													data-text-part-key={textPartKey(m.id, part, pi)}>
+													<MessageResponse>{part.text}</MessageResponse>
+												</div>
 											);
 										}
-										return null;
-									}
-									default: {
-										if (part.type === "tool-show_image" && part.toolCallId) return (
-											<div key={pi} data-material-id={showImageMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
-										);
-										if (part.type === "tool-worked_example" && part.toolCallId) return (
-											<div key={pi} data-material-id={workedExampleMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
-										);
-										if (part.type === "tool-conclude" && part.toolCallId && (part.input as { outcome?: unknown } | undefined)?.outcome !== "dismissed") return (
-											<div key={pi}>
-												<ToolPartRenderer part={part} />
-												<div className="mt-1 flex justify-end px-1">
-													<SaveToBankButton
-														chatId={chatId}
-														callId={part.toolCallId}
-														savedQuestionId={capturedCalls[part.toolCallId]}
-														onSaved={(qId) => setCapturedCalls((prev) => ({ ...prev, [part.toolCallId!]: qId }))}
+										case "reasoning":
+											return (
+												<Reasoning key={pi} isStreaming={status === "streaming" && isLastPart} className="mb-2">
+													<ReasoningTrigger />
+													<ReasoningContent>{part.text ?? ""}</ReasoningContent>
+												</Reasoning>
+											);
+										case "step-start":
+											return <Fragment key={`step-${pi}`}>
+												{renderSideEntry(sideEntries.get(m.id)?.get(pi))}
+												{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
+											</Fragment>;
+										case "data-plan-block":
+											return (
+												<PlanBlock
+													key={pi}
+													data={part.data as PlanBlockData}
+													onOpen={() => openPlanOverlay(atlas ? atlas.activePlanId : null)}
+												/>
+											);
+										case "data-atlas-block":
+											return (
+												<AtlasBlock
+													key={pi}
+													data={part.data as AtlasBlockData}
+													onOpen={(planId) => openPlanOverlay(planId ?? null)}
+												/>
+											);
+										case "tool-quiz":
+										case "tool-probe":
+										case "tool-ask_user_question":
+										case "tool-explain":
+										case "tool-recall": {
+											const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
+											if (malformed) return <MalformedQuestion key={pi} disabled={!!pending || compacting}
+												reason={pending ? "Answer or discard the remaining question first." : undefined}
+												onRetry={() => {
+													draftRef.current = null;
+													void send({ type: "retry-question", messageId: malformed.messageId, contentIndex: malformed.contentIndex, toolCallId: malformed.toolCallId });
+												}} />;
+											if (part.state === "output-available") {
+												const canCapture = (part.type === "tool-quiz" || part.type === "tool-explain") && Boolean(part.toolCallId);
+												const hasAnkiFooter = (part.type === "tool-probe" || part.type === "tool-recall") && Boolean(part.toolCallId);
+												const cardFooter = hasAnkiFooter && part.toolCallId
+													? <AnkiQuestionCard chatId={chatId} toolCallId={part.toolCallId} />
+													: canCapture && part.toolCallId
+														? (
+															<div className="mt-2 flex justify-end">
+																<SaveToBankButton
+																	chatId={chatId}
+																	callId={part.toolCallId}
+																	savedQuestionId={capturedCalls[part.toolCallId]}
+																	onSaved={(qId) => setCapturedCalls((prev) => ({ ...prev, [part.toolCallId!]: qId }))}
+																/>
+															</div>
+														)
+														: undefined;
+												return (
+													<AnsweredCard
+														key={pi}
+														answer={part.output as QuestionAnswerData}
+														input={part.input}
+														toolCallId={part.toolCallId}
+														footer={cardFooter}
 													/>
+												);
+											}
+											return null;
+										}
+										default: {
+											if (part.type === "tool-show_image" && part.toolCallId) return (
+												<div key={pi} data-material-id={showImageMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
+											);
+											if (part.type === "tool-worked_example" && part.toolCallId) return (
+												<div key={pi} data-material-id={workedExampleMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
+											);
+											if (part.type === "tool-explainer" && part.toolCallId) return (
+												<div key={pi} data-material-id={explainerMaterialId(part.toolCallId)}><ToolPartRenderer part={part} /></div>
+											);
+											if (part.type === "tool-conclude" && part.toolCallId && (part.input as { outcome?: unknown } | undefined)?.outcome !== "dismissed") return (
+												<div key={pi}>
+													<ToolPartRenderer part={part} />
+													<div className="mt-1 flex justify-end px-1">
+														<SaveToBankButton
+															chatId={chatId}
+															callId={part.toolCallId}
+															savedQuestionId={capturedCalls[part.toolCallId]}
+															onSaved={(qId) => setCapturedCalls((prev) => ({ ...prev, [part.toolCallId!]: qId }))}
+														/>
+													</div>
 												</div>
-											</div>
-										);
-										if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
-										return null;
+											);
+											if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
+											return null;
+										}
 									}
-								}
-							})}
+								})}
+							</MessageRecastBody>
 						</MessageContent>
-						<MessageReadAloud id={m.id || `m-${mi}`} markdown={messageSpeechMarkdown(m.parts)}
-							hidden={mi === messages.length - 1 && (status === "streaming" || status === "submitted" || turnInFlight)} />
+						<div className="flex flex-wrap items-center gap-1">
+							<MessageReadAloud id={m.id || `m-${mi}`} markdown={messageSpeechMarkdown(m.parts)}
+								hidden={mi === messages.length - 1 && (status === "streaming" || status === "submitted" || turnInFlight)} />
+							<MessageRecastActions
+								messageId={m.id || `m-${mi}`}
+								sourceText={messageSpeechMarkdown(m.parts)}
+								hidden={mi === messages.length - 1 && (status === "streaming" || status === "submitted" || turnInFlight)}
+								onRequestDemo={() => void send({ type: "text", text: "Build an interactive demo or sandbox so I can experiment with this idea directly." })}
+								onSkipToCheck={() => {
+									const invite = document.querySelector<HTMLButtonElement>('[data-testid="question-invitation"]');
+									if (invite) invite.click();
+									else void send({ type: "text", text: "Skip straight to a quick check on this step." });
+								}}
+							/>
+						</div>
 						{m.role === "assistant" && renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
 					</Message>
 				)}
@@ -2392,6 +2413,8 @@ export function Chat({
 		{/* Fork (docs/worked-examples.md): a worked example's progress, shared
 		    by its card in the transcript and its copy in the side panel. */}
 		<WorkedExampleRevealProvider>
+		{/* Fork (docs/multimodal-explainers.md): in-place recasts, shared card state, and voice loop. */}
+		<ExplainerSessionProvider chatId={chatId}>
 		{/* Fork (docs/glossary.md): inline terms and popovers on tutor surfaces. */}
 		<GlossarySurfaceContext.Provider value={glossarySurface}>
 		{/* The session surface: the transcript column (header + scroller) and
@@ -2893,6 +2916,7 @@ export function Chat({
 			</div>
 		</div>
 		</GlossarySurfaceContext.Provider>
+		</ExplainerSessionProvider>
 		</WorkedExampleRevealProvider>
 		</SidePanelContext.Provider>
 		</CitationActionsContext.Provider>

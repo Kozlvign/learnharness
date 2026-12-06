@@ -31,6 +31,8 @@ import { atlasContextNote } from "../core/atlas-context.ts";
 import { RENAME_SESSION_TOOL, sessionTitleContextNote } from "../core/session-title.ts";
 // Fork: worked examples (docs/worked-examples.md).
 import { WORKED_EXAMPLE_TOOL } from "../core/worked-example.ts";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { EXPLAINER_TOOL } from "../core/explainer/contract.ts";
 // Fork: reading flow (docs/reading-flow.md).
 import { teachingPaceContextNote } from "./reading-prefs.ts";
 import { quizInputObject, quizInputProblems, quizOptionExplanationProblems } from "../core/question-core.ts";
@@ -75,7 +77,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", ATLAS_INIT_TOOL, ATLAS_MUTATE_TOOL, "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
-	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL,
+	ANKI_CARD_TOOL, CREATE_COURSE_TOOL, RENAME_SESSION_TOOL, WORKED_EXAMPLE_TOOL, EXPLAINER_TOOL,
 	// Fork: living glossary (docs/glossary.md).
 	GLOSSARY_TOOL,
 	// Fork: silent explain verdict recorder (docs/questions-and-mastery.md — M5).

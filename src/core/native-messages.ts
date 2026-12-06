@@ -98,6 +98,8 @@ export interface LhMarkerMessage {
 		// Fork (docs/glossary.md): the learner's glossary lookups, a quiet
 		// signal for the tutor (never shown in the transcript).
 		| "glossary-lookup"
+		// Fork (docs/multimodal-explainers.md): quiet engagement/recast/demo-discovery signal.
+		| "explainer-signal"
 		// Fork (docs/atlas.md): frozen Atlas snapshot inline in the transcript
 		// (UI-only, like plan-block) and learner-initiated plan focus transitions.
 		| "atlas-block"
@@ -155,9 +157,9 @@ export function asAgentMessages(messages: readonly LhMessage[]): AgentMessage[] 
 export function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): boolean {
 	if ((m as { role?: string } | undefined)?.role !== "custom") return false;
 	const type = (m as LhMarkerMessage).customType;
-	// Fork (docs/glossary.md): a glossary lookup signal rides the same seam
-	// and is just as tail-transparent.
-	return type === "side-question" || type === "side-question-told" || type === "glossary-lookup";
+	// Fork (docs/glossary.md & docs/multimodal-explainers.md): quiet tutor signals
+	// ride the same seam and are just as tail-transparent.
+	return type === "side-question" || type === "side-question-told" || type === "glossary-lookup" || type === "explainer-signal";
 }
 
 /** Fork (docs/rigor.md): the new-class marker rides the learner's own
@@ -1182,8 +1184,8 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
 		if (["practice-thinking", "plugin-problem-submission", "practice-next", "atlas-focus"].includes(message.customType)) return "learner";
 		return ["graph-context", "plan-block", "atlas-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge",
-			// Fork (docs/glossary.md).
-			"glossary-lookup"].includes(message.customType) ? "neutral" : "unrecognizable";
+			// Fork (docs/glossary.md & docs/multimodal-explainers.md).
+			"glossary-lookup", "explainer-signal"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);

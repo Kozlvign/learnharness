@@ -262,7 +262,7 @@ describe("mounted", () => {
 		assert.ok(!isReadingAloud());
 	});
 
-	it("the pace chip switches this session; equal to the default, it clears the override", async () => {
+	it("the pace chip opens the unified delivery-mode popover and toggles Question first; equal to default clears override", async () => {
 		const puts: unknown[] = [];
 		const fetchBefore = globalThis.fetch;
 		globalThis.fetch = (async (_url: string, init?: RequestInit) => {
@@ -273,9 +273,13 @@ describe("mounted", () => {
 			await mount(<TeachingPaceChip chatId="chat_1" />);
 			const chip = () => page.querySelector('[data-testid="teaching-pace-chip"]') as HTMLElement;
 			assert.equal(chip().getAttribute("data-pace"), "concise");
+			assert.equal(chip().getAttribute("data-delivery-mode"), "auto");
 			await act(async () => chip().click());
+			const qfToggle = () => page.querySelector('[data-testid="pace-question-first-toggle"]') as HTMLElement;
+			assert.ok(qfToggle(), "popover exposes the Question first toggle");
+			await act(async () => qfToggle().click());
 			assert.equal(chip().getAttribute("data-pace"), "question-first");
-			await act(async () => chip().click());
+			await act(async () => qfToggle().click());
 			assert.equal(chip().getAttribute("data-pace"), "concise");
 			assert.deepEqual(puts, [{ session: { chatId: "chat_1", pace: "question-first" } }, { session: { chatId: "chat_1", pace: null } }]);
 		} finally {

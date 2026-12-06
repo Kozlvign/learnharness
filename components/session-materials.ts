@@ -5,6 +5,7 @@
  */
 export {
 	diagramMaterialId,
+	explainerMaterialId,
 	findMaterial,
 	learnerImageAnchorIds,
 	learnerImageMaterialId,

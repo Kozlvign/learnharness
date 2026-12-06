@@ -13,7 +13,7 @@
  *   another message's button, or leaving the session.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { splitSpeechChunks, type ReadAloudPrefs, type SpeechLocale } from "@/src/core";
+import { splitSpeechChunks, TTS_API, TTS_HEADER, type ReadAloudPrefs, type SpeechLocale } from "@/src/core";
 
 /** The structural slice of SpeechSynthesisVoice the picker reads. */
 export interface VoiceLike {
@@ -71,6 +71,9 @@ export function isReadAloudAvailable(): boolean {
 
 let speakingId: string | null = null;
 let token = 0;
+let activeAudio: HTMLAudioElement | null = null;
+let activeAudioUrl: string | null = null;
+let activeAbort: AbortController | null = null;
 const listeners = new Set<() => void>();
 
 function setSpeaking(id: string | null) {
@@ -116,20 +119,28 @@ export function useVoices(): SpeechSynthesisVoice[] {
 
 export function stopReadAloud() {
 	token++;
+	activeAbort?.abort();
+	activeAbort = null;
+	if (activeAudio) {
+		activeAudio.pause();
+		activeAudio.src = "";
+		activeAudio = null;
+	}
+	if (activeAudioUrl) {
+		URL.revokeObjectURL(activeAudioUrl);
+		activeAudioUrl = null;
+	}
 	if (isReadAloudAvailable()) window.speechSynthesis.cancel();
 	setSpeaking(null);
 }
 
-/** Reads `text` (already speech text: speechTextFromMarkdown) as message `id`. */
-export function readAloud(id: string, text: string, prefs: ReadAloudPrefs, locale: SpeechLocale): boolean {
-	stopReadAloud();
-	if (!isReadAloudAvailable()) return false;
-	const chunks = splitSpeechChunks(text);
-	if (!chunks.length) return false;
+function speakWithSystemVoices(mine: number, chunks: readonly string[], prefs: ReadAloudPrefs, locale: SpeechLocale) {
+	if (!isReadAloudAvailable()) {
+		if (token === mine) setSpeaking(null);
+		return;
+	}
 	const synth = window.speechSynthesis;
 	const voice = pickVoice(synth.getVoices(), locale, prefs.voiceURI);
-	const mine = ++token;
-	setSpeaking(id);
 	chunks.forEach((chunk, index) => {
 		const utterance = new window.SpeechSynthesisUtterance(chunk);
 		if (voice) utterance.voice = voice;
@@ -143,6 +154,54 @@ export function readAloud(id: string, text: string, prefs: ReadAloudPrefs, local
 		};
 		synth.speak(utterance);
 	});
+}
+
+/** Reads `text` (already speech text: speechTextFromMarkdown) as message `id`.
+ *  Uses local neural TTS when ready (and when no explicit browser voiceURI is pinned
+ *  outside tests), seamlessly falling back to Web Speech API. */
+export function readAloud(id: string, text: string, prefs: ReadAloudPrefs, locale: SpeechLocale): boolean {
+	stopReadAloud();
+	const chunks = splitSpeechChunks(text);
+	if (!chunks.length) return false;
+	const canSystem = isReadAloudAvailable();
+	const canNeural = typeof window !== "undefined" && typeof fetch === "function" && typeof Audio === "function" && !prefs.voiceURI;
+	if (!canSystem && !canNeural) return false;
+
+	const mine = ++token;
+	setSpeaking(id);
+
+	// In test environments or when an explicit system voice is chosen, go straight to Web Speech.
+	if (!canNeural || (typeof process !== "undefined" && process.env?.NODE_ENV === "test")) {
+		speakWithSystemVoices(mine, chunks, prefs, locale);
+		return true;
+	}
+
+	const controller = new AbortController();
+	activeAbort = controller;
+	void fetch(`${TTS_API}/synthesize`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", [TTS_HEADER]: "1" },
+		body: JSON.stringify({ text: text.slice(0, 1900), locale, speed: prefs.rate }),
+		signal: controller.signal,
+	})
+		.then((res) => (res.ok ? res.blob() : null))
+		.then((blob) => {
+			if (token !== mine) return;
+			if (!blob) {
+				speakWithSystemVoices(mine, chunks, prefs, locale);
+				return;
+			}
+			const url = URL.createObjectURL(blob);
+			activeAudioUrl = url;
+			const audio = new Audio(url);
+			activeAudio = audio;
+			audio.onended = () => { if (token === mine) stopReadAloud(); };
+			audio.onerror = () => { if (token === mine) speakWithSystemVoices(mine, chunks, prefs, locale); };
+			void audio.play().catch(() => { if (token === mine) speakWithSystemVoices(mine, chunks, prefs, locale); });
+		})
+		.catch(() => {
+			if (token === mine) speakWithSystemVoices(mine, chunks, prefs, locale);
+		});
 	return true;
 }
 

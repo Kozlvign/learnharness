@@ -22,6 +22,8 @@ import { cn } from "@/lib/utils";
 import { materialFallbackLabel } from "@/components/session-materials";
 // Fork: worked examples (docs/worked-examples.md): the session's reveal.
 import { useWorkedExampleReveal, WorkedExampleContent, WorkedExampleProgress, WorkedExampleToggle } from "@/components/worked-example";
+// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
+import { ExplainerView } from "@/components/explainers/explainer-card";
 import { saveStudySheetNote } from "./api";
 import type { SheetChainView } from "./study-sheet-state";
 
@@ -123,6 +125,8 @@ function MaterialView({ material }: { material: StudySheetMaterial }) {
 			return <ChatActionsContext.Provider value={sessionActions}><ImageCard part={{ type: "tool-show_image", state: "output-available", toolCallId: item.toolCallId, output: item.details }} /></ChatActionsContext.Provider>;
 		case "diagram":
 			return <MessageResponse>{`\`\`\`mermaid\n${item.chart}\n\`\`\``}</MessageResponse>;
+		case "explainer":
+			return <ExplainerView data={item.explainer} cardKey={`sheet:${item.toolCallId}`} />;
 		default:
 			return null;
 	}
