@@ -18,7 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/hint";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
-import { useServerEvent, useServerResync } from "@/components/server-events";
+import { useServerResync } from "@/components/server-events";
+import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import { SidePanelContext } from "@/components/side-panel-context";
 import { clampSidePanelWidth } from "@/components/side-panel-state";
 import { fetchStudySheet, generateStudySheet } from "./api";
@@ -57,15 +58,26 @@ function useStudySheetView(nodeId: string | null) {
 		if (nodeId) read(nodeId);
 	}, [nodeId, read]);
 
-	const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
-	useServerEvent("study-sheets-changed", (payload) => {
-		const id = current.current;
-		if (!id || (payload.nodeId && payload.nodeId !== id)) return;
-		if (debounce.current) clearTimeout(debounce.current);
-		debounce.current = setTimeout(() => read(id), 150);
-	});
+	const PANEL_EVENTS = useMemo(() => ["study-sheets-changed", "mastery-changed", "questions-changed"] as const, []);
+	useCoalescedRefresh(
+		PANEL_EVENTS,
+		() => {
+			const id = current.current;
+			if (id) read(id);
+		},
+		{
+			accept: (type, payload) => {
+				const id = current.current;
+				if (!id) return false;
+				if (type === "study-sheets-changed") {
+					const nodeTarget = (payload as { nodeId?: string }).nodeId;
+					return !nodeTarget || nodeTarget === id;
+				}
+				return true;
+			},
+		},
+	);
 	useServerResync(() => { if (current.current) read(current.current); });
-	useEffect(() => () => { if (debounce.current) clearTimeout(debounce.current); }, []);
 
 	const generate = useCallback((options: { force?: boolean; instruction?: string } = {}) => {
 		const id = current.current;

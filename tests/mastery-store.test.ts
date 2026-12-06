@@ -369,7 +369,7 @@ describe("mastery store: recorded evidence and the replay", () => {
 		assert.deepEqual(store.readMasteryEvents().map((event) => event.dedupeKey), ["questions:q1:attempt1", "questions:q2:attempt1"]);
 	});
 
-	it("caches the replay until the ledger changes, and saves it", () => {
+	it("caches the replay until the ledger changes, and saves it", async () => {
 		const fake = fakeSources();
 		store.recordMasteryEvents([draft("correct")]);
 		const first = store.masterySnapshot(fake.sources);
@@ -378,6 +378,8 @@ describe("mastery store: recorded evidence and the replay", () => {
 		const second = store.masterySnapshot(fake.sources);
 		assert.notEqual(second, first);
 		assert.equal(second.events.length, 2);
+		// snapshot.json is written off the request path; flush it now.
+		await store.flushMasterySnapshot();
 		const saved = JSON.parse(fs.readFileSync(path.join(DATA, "mastery", "snapshot.json"), "utf8")) as { eventCount: number };
 		assert.equal(saved.eventCount, 2);
 	});

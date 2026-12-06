@@ -186,6 +186,16 @@ Flags are review leads, not verdicts on teaching quality. C7 needs transcript re
 
 Chats from before the tags still get everything that does not depend on them. Classes are inferred from 3-hour gaps, and the rest reads *sem dado*.
 
+## The supervisor
+
+The audit rules also run live during teaching sessions (`Settings → Agent → Pedagogical supervisor`, on by default):
+
+- **Hybrid gates (at most one automatic retry per rule per turn):**
+  - **C3:** after a `session-resume` break, the first two checks must carry `intent: "review"`, aimed at targets chosen deterministically from the mastery ledger (regressed, open gaps, confident misses, ready-to-master, due, leeches, then recently taught).
+  - **E7:** a node taught with `step`/`climb` checks is not left for another node before its exit challenge (`intent: "challenge"`, rung 4–6), except on `exploratory` or `fast` plans.
+  - Both gates turn off automatically when the learner explicitly asks to skip the review or move on (or switches plans via the Atlas).
+- **Silent adaptive steering (cache-safe `<pedagogical_supervisor>` tail note):** emitted only when the current class drifts — E1 accuracy outside the ~70–80% band (or 3+ consecutive confident wins at the same low rung), E3 missing climb after a confident success, or P1/P2/P3/V1 delivery misses on the previous teaching turn.
+
 ## Files
 
 | File | Role |
@@ -194,11 +204,12 @@ Chats from before the tags still get everything that does not depend on them. Cl
 | `src/agent/prompts/shared/18-verbal-anchoring.md`, `src/agent/subagents/visual-maker.ts`, `demo-builder.ts`, `pdf-reader.ts`, `src/core/contracts/jobs.ts` | Verbal anchoring doctrine (`V1–V4`) and visual/PDF subagent notes contract |
 | `src/core/question-core.ts` | Tags, purposes and their checks |
 | `src/agent/tools.ts` | Mixed mechanic, tag checks at the teach tools' boundary |
-| `components/settings/agent-section.tsx` | The three-way Quizzing control |
+| `components/settings/agent-section.tsx` | The three-way Quizzing control and Pedagogical supervisor toggle |
 | `src/core/native-messages.ts`, `src/core/input-events.ts`, `src/core/view.ts`, `components/chat.tsx` | The new-class marker |
 | `src/core/course.ts`, `src/agent/tools/create-course.ts`, `src/server/courses.ts`, `components/course-cards.tsx` | New courses |
 | `src/core/anki/*`, `src/agent/tools/anki-card.ts`, `src/server/anki/tutor.ts`, `components/anki/*` | Concept cards |
 | `src/agent/prompts/teacher/19-delivery.md`, `src/core/reading-prefs.ts`, `src/agent/reading-prefs.ts` | Delivery doctrine (`P1–P4`) and the session's pace note ([reading flow](reading-flow.md)) |
 | `src/core/teaching-audit.ts`, `scripts/audit-session.ts` | The audit |
+| `src/core/pedagogical-supervisor.ts`, `src/agent/pedagogical-guard.ts`, `src/server/pedagogical-supervisor.ts` | The live pedagogical supervisor |
 | `components/question-hints.tsx`, `components/question-dock.tsx`, `components/answered-card.tsx` | Progressive hints on screen |
-| `tests/rigor.test.ts`, `tests/reading-flow.test.ts`, `tests/progressive-hints.test.tsx` | Tests for all of the above |
+| `tests/rigor.test.ts`, `tests/reading-flow.test.ts`, `tests/progressive-hints.test.tsx`, `tests/pedagogical-supervisor.test.ts` | Tests for all of the above |

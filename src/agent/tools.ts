@@ -23,7 +23,7 @@ import { planTools, type PlanToolContext } from "./tools/plan.ts";
 import { atlasTools } from "./tools/atlas.ts";
 import { activeAtlasPlan, atlasNodeIndex } from "../core/atlas.ts";
 import { probeDoneTool, type ProbeDoneContext } from "./tools/probe.ts";
-import { proberGraphTools } from "./tools/graph.ts";
+import { proberGraphTools, type GraphToolContext } from "./tools/graph.ts";
 import { readTool } from "./tools/read.ts";
 import { lsTool } from "./tools/ls.ts";
 import { findTool } from "./tools/find.ts";
@@ -331,6 +331,9 @@ export interface ProberToolContext extends ProbeDoneContext {
 	 *  master switch AND the agent.graphTools toggle (settings-resolution).
 	 *  Absent = the gate is closed, no map tools (tests drive this seam). */
 	graphStore?: GraphStore;
+	/** Fork (docs/questions-and-mastery.md): each proposition's mastery for
+	 *  the map tools' tags (tools/graph.ts). */
+	graphMastery?: GraphToolContext["mastery"];
 }
 
 /** The prober's tool set: probe quiz (no nodeId) + ask + the learner-fs
@@ -397,7 +400,7 @@ export function createProberTools(
 				// The map reader (wave 7): present only when the settings gate
 				// opened.
 				...(ctx.graphStore
-					? proberGraphTools({ chatStore: ctx.chatStore, graphStore: ctx.graphStore })
+					? proberGraphTools({ chatStore: ctx.chatStore, graphStore: ctx.graphStore, ...(ctx.graphMastery ? { mastery: ctx.graphMastery } : {}) })
 					: {}),
 				...done,
 			},

@@ -86,6 +86,16 @@ Choose **Practice selected / Practice all** in the selection row; practice is no
 
 Settings control desired retention (initially 90%), learning steps (1m 10m), relearning steps (10m), local study-day start (04:00), source chunk budget (approximately 4,000 tokens of source text, excluding instructions and additional context), and generation model/thinking overrides. The model section has its own Follow Strong slot toggle: on follows both model and thinking and hides the override rows; off pins the current Strong model/thinking when available, or opens an unsaved model-selection draft if no Strong model is available. The Model setting uses the native sans label and standard “Follow Strong slot” description underneath it, with the toggle on the right. When off, only the model and thinking pickers appear side by side below, aligned right, without extra labels or a separate default-thinking/reset button. This uses the existing settings API without custom fonts, private widget styling, or extra API fields. Turning the toggle back on clears both overrides; no extra setting or schedule change is introduced. FSRS-6 uses published parameters and deterministic intervals (no fuzz or optimizer). Learning repetitions use the same cue; normal review weights cue selection by its latest self-rating. The schedule is proposition-level, intentionally not identical to card-level Anki scheduling.
 
+### Credit from the rest of the app
+
+The app's mastery ledger reads the reviews of graph-backed cards as evidence (see the app's `docs/questions-and-mastery.md`, "Flashcards"). In return, a success shown elsewhere — a lesson check, a practice problem, a bank question — on a graph proposition, on a concept linked to it, or on something built on it calls `apply-implicit-credit` with `{ eventId, at, credits: [{ propositionId, weight }] }`: weight 1 for the proposition itself, less for prerequisites. The operation only extends a schedule; it never adds a review record:
+
+- Only a graph-backed card in review (state 2) whose proposition is still in the graph. New, learning and relearning cards, handwritten and file cards are left alone.
+- Not a card reviewed on the success's study day or after the success, nor one rated Again twice or more in the 14 days before it.
+- The stability grows by `stability × 0.35 × weight × maturity`, where maturity is the days since the last review over the stability, between 0.15 and 1 (days counted up to twice the stability). It never takes a stability past 180 days. The due date, `dueDay` and `scheduled_days` move by the same number of days, rounded.
+- In one study day a card takes the credit of its strongest success, not the sum (`implicitCredit` remembers the day's base).
+- Each `eventId` applies once; the last 2,000 that changed something are kept in `implicitReceipts`. An event that changed nothing is not recorded.
+
 Questions/answers use the host's real Markdown rendering, including code, tables, math and Mermaid. Edit cards without resetting progress. Deleting a cue physically removes it from plugin card storage; generation sees only current active cards, never a deleted-card backlog. If its graph proposition disappears, its collection is archived and excluded from review; the same ID returning makes it active again. Source deletion does not reorganize surviving cards.
 
 ## Generation prompts

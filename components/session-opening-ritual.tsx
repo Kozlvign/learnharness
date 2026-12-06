@@ -32,7 +32,7 @@ import {
 	saveQuestionSettingsApi,
 	startExecutionDrillApi,
 } from "@/components/questions/api";
-import { useServerEvent } from "@/components/server-events";
+import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import { cn } from "@/lib/utils";
 
 export interface SessionOpeningRitualProps {
@@ -74,9 +74,8 @@ export function SessionOpeningRitual({
 		}
 	}, [dismissKey, variant]);
 
-	useServerEvent("anki-changed", () => setTick((t) => t + 1));
-	useServerEvent("questions-changed", () => setTick((t) => t + 1));
-	useServerEvent("mastery-changed", () => setTick((t) => t + 1));
+	// Fork (docs/performance.md): one reload per burst of notifications.
+	useCoalescedRefresh(["anki-changed", "questions-changed", "mastery-changed"], () => setTick((t) => t + 1));
 
 	const linksKey = useMemo(() => [...courseLinks].sort().join("|"), [courseLinks]);
 

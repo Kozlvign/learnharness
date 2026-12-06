@@ -103,7 +103,10 @@ export interface LhMarkerMessage {
 		// Fork (docs/atlas.md): frozen Atlas snapshot inline in the transcript
 		// (UI-only, like plan-block) and learner-initiated plan focus transitions.
 		| "atlas-block"
-		| "atlas-focus";
+		| "atlas-focus"
+		// Fork (docs/performance.md): the turn's live tutor state, inserted
+		// by the agent's conversion only (core/tutor-state.ts) — never saved.
+		| "tutor-state";
 	/** The model-facing text ("" for plan blocks — UI-only). */
 	content: string;
 	display: boolean;
@@ -1185,7 +1188,9 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 		if (["practice-thinking", "plugin-problem-submission", "practice-next", "atlas-focus"].includes(message.customType)) return "learner";
 		return ["graph-context", "plan-block", "atlas-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "session-resume", "course-seed", "question-nudge",
 			// Fork (docs/glossary.md & docs/multimodal-explainers.md).
-			"glossary-lookup", "explainer-signal"].includes(message.customType) ? "neutral" : "unrecognizable";
+			"glossary-lookup", "explainer-signal",
+			// Fork (docs/performance.md): model-facing state, never an input.
+			"tutor-state"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);

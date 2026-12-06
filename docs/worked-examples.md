@@ -41,6 +41,6 @@ Upstream files touched (small, marked "Fork"):
 - `components/plugin-renderers.tsx`: the live input card is skipped for `worked_example`, which would show the solution while it streams.
 - `src/agent/tools.ts`, `src/agent/teacher-agent.ts`, `src/core/pending.ts` (the activity label), `src/core/index.ts`, `src/core/session-markdown.ts` and `src/core/side-chat.ts`.
 
-The texts are in the pt-BR catalog (`docs/language.md`). `tests/worked-examples.test.tsx` covers the tool, the card, the shared progress, the Materials list, the side panel, the export and the side questions; `tests/study-sheets-*.test.ts(x)` cover the sheets' side.
+The texts are in the pt-BR catalog (`docs/language.md`). `tests/worked-examples.test.tsx` covers the tool, the card, the shared progress, the Materials list, the side panel, the export and the side questions; `tests/study-sheets-*.test.ts(x)` and `tests/study-sheets-live.test.ts` cover the sheets, extraction and Anki integration.
 
-Not in this version: the knowledge-graph extraction and the Anki card writer still read only the tutor's prose, so they do not see the examples' content.
+Knowledge-graph extraction (`src/core/coverage.ts`) and the reserve Anki writer (`src/core/anki/misses.ts`) both include accepted `worked_example` cards (problem, steps and takeaway), while messages without worked examples preserve byte-identical coverage fingerprints.

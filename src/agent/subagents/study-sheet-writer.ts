@@ -63,11 +63,15 @@ export interface StudySheetWriterContext {
 	/** The session the idea came from; null for imported notes (or a session
 	 *  that is gone). */
 	session: { title: string; excerpt: string } | null;
+	/** Later sessions where this proposition reappeared (multi-session context). */
+	additionalSessions?: Array<{ title: string; excerpt: string }>;
 	/** The imported notes file the idea came from, when it did. */
 	notesFile?: string;
 	materials: StudySheetMaterialChoice[];
 	/** The session's worked examples, the nearest to the passage first. */
 	workedExamples?: StudySheetSessionExample[];
+	/** Concrete mistakes/breaks the learner actually encountered on this idea. */
+	personalPitfalls?: string[];
 	/** The learner's request on "Regenerate". */
 	instruction?: string;
 }
@@ -87,7 +91,7 @@ THE SECTIONS. Write what helps this idea and leave out what does not. An omitted
 - explanation (always): the idea in detail. Start with the intuition in plain words, then the precise statement: the terms, the conditions, when it holds and when it does not. Short paragraphs; lists or a small table when they make it clearer. No heading at the top (the panel titles the section). A \`\`\`mermaid diagram only when a structure or a sequence is clearer drawn.
 - workedExample: one concrete problem solved step by step, when the idea is something the learner applies, computes or recognizes. problem: the statement of the problem. steps: each step has label (what is done, a few words) and detail (the work itself and WHY this step, so each step can be understood on its own). takeaway: the one thing to remember from it. Prefer the session's own example, completed and explained: when SESSION WORKED EXAMPLES has one about this idea, start from it (its problem, its steps, its notation). source: where the example comes from in the learner's material (book, section, example, page), copied from the session's worked example you start from; omit it for an example of your own.
 - variation: a second, shorter case where something changes (a negative number, an edge case, another form of the same idea), only when it teaches something the first example does not.
-- pitfalls: the common mistakes and non-examples for this idea, each in one or two sentences: the wrong belief and why it fails.
+- pitfalls: the common mistakes and non-examples for this idea, each in one or two sentences: the wrong belief and why it fails. When LEARNER'S ACTUAL PITFALLS are supplied, make sure the pitfalls section directly addresses those traps (phrased generally and cleanly, without quoting raw test logs).
 - materialRefs: the session materials (SESSION MATERIALS, by id) that show this idea, with a short note on what to look at. Only ids from that list; leave it empty when none fits this idea.
 
 THE GRAPH. DERIVED FROM lists the ideas this one follows from (each group's premises are used together); LEADS TO lists what follows from it. Use them to explain why the idea is true and what it is for; the panel shows the links itself, so do not list them.
@@ -219,7 +223,7 @@ export function studySheetContentOf(draft: StudySheetDraft, materials: readonly 
 
 /** Data cannot open or close the prompt's own fences. */
 function fenced(value: string): string {
-	return value.replace(/<\/?(?:session|idea|request|examples)\b/gi, (match) => match.replace("<", "&lt;"));
+	return value.replace(/<\/?(?:session|later_sessions|idea|request|examples|pitfalls)\b/gi, (match) => match.replace("<", "&lt;"));
 }
 
 const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
@@ -267,10 +271,26 @@ export function studySheetWriterPrompt(context: StudySheetWriterContext): string
 	} else {
 		lines.push("THE SOURCE: not available. Write from the idea and the graph, and set outsideSessionNote to true.");
 	}
+	const laterSessions = context.additionalSessions ?? [];
+	if (laterSessions.length > 0) {
+		lines.push("", "LATER APPEARANCES (later sessions where this idea returned under a new lens or chapter):");
+		lines.push(
+			"<later_sessions>",
+			laterSessions
+				.map((s) => `Session: ${fenced(oneLine(s.title))}\n${fenced(s.excerpt) || "(empty)"}`)
+				.join("\n\n---\n\n"),
+			"</later_sessions>",
+		);
+	}
 	const examples = context.workedExamples ?? [];
 	if (examples.length > 0) {
 		lines.push("", "SESSION WORKED EXAMPLES (the tutor's own worked examples in the session, the nearest to the passage first):");
 		lines.push("<examples>", examples.map((item, index) => fenced(sessionExampleText(item, index + 1))).join("\n\n"), "</examples>");
+	}
+	const personalPitfalls = context.personalPitfalls ?? [];
+	if (personalPitfalls.length > 0) {
+		lines.push("", "LEARNER'S ACTUAL PITFALLS (real mistakes or breaks recorded for this idea — weave their underlying traps into pitfalls without exposing raw logs):");
+		lines.push("<pitfalls>", personalPitfalls.map((p) => `- ${fenced(oneLine(p))}`).join("\n"), "</pitfalls>");
 	}
 	lines.push("", "SESSION MATERIALS (ids you may use in materialRefs):");
 	lines.push(context.materials.length > 0

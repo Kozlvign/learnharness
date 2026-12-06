@@ -4,11 +4,16 @@
  * edges for plan nodes, reasoning chains for graph propositions.
  *
  * Two uses, both pure:
- *  - implicit refresh: an independent success on an advanced entity
- *    extends the freshness of its direct prerequisites that are already
- *    proficient or mastered (it never changes a stage or hides a miss);
+ *  - implicit refresh (FIRe): an independent success on an advanced
+ *    entity extends the freshness of its prerequisites up to three levels
+ *    up, less at each level, when they are already familiar or above and
+ *    have no open gap and no regression (it never changes a stage or
+ *    hides a miss);
  *  - root-cause radar: repeated or conceptual misses on an entity point at
  *    its weak, stale, unverified or slow (labored fundamental) prerequisites.
+ *    The search crosses the links between universes (bridge.ts) at no
+ *    distance: a missed bank topic reaches the lesson node and propositions
+ *    it is linked to, and their prerequisites, in any course.
  *
  * Browser-safe. Cycles in the input (chains can loop) are tolerated.
  */
@@ -23,6 +28,7 @@ import {
 	type MasteryEntityState,
 	type MasteryStage,
 } from "./contract.ts";
+import type { MasteryBridgeIndex } from "./bridge.ts";
 import { computeFluency } from "./fluency.ts";
 import { computeFreshness, DAY_MS, stabilityOf, type FreshnessCalibration } from "./freshness.ts";
 
@@ -37,11 +43,17 @@ export interface MasteryDag {
 	prerequisites: ReadonlyMap<string, readonly string[]>;
 	/** Direct dependents of each entity. */
 	dependents: ReadonlyMap<string, readonly string[]>;
+	/** Linked entities in other universes (bridge.ts): the same idea. */
+	equivalents?: ReadonlyMap<string, readonly string[]>;
 }
 
 export const EMPTY_MASTERY_DAG: MasteryDag = { prerequisites: new Map(), dependents: new Map() };
 
-export function buildMasteryDag(edges: Iterable<MasteryDagEdge>): MasteryDag {
+/** How many links a search crosses in a row: a topic reaches a lesson node
+ *  and, through it, the node's propositions; never further. */
+export const BRIDGE_HOPS_MAX = 2;
+
+export function buildMasteryDag(edges: Iterable<MasteryDagEdge>, bridges?: Pick<MasteryBridgeIndex, "equivalents">): MasteryDag {
 	const prerequisites = new Map<string, string[]>();
 	const dependents = new Map<string, string[]>();
 	const seen = new Set<string>();
@@ -53,7 +65,31 @@ export function buildMasteryDag(edges: Iterable<MasteryDagEdge>): MasteryDag {
 		(prerequisites.get(edge.to) ?? prerequisites.set(edge.to, []).get(edge.to)!).push(edge.from);
 		(dependents.get(edge.from) ?? dependents.set(edge.from, []).get(edge.from)!).push(edge.to);
 	}
-	return { prerequisites, dependents };
+	if (!bridges || bridges.equivalents.size === 0) return { prerequisites, dependents };
+	const equivalents = new Map<string, string[]>();
+	for (const [key, list] of bridges.equivalents) equivalents.set(key, list.map((equivalent) => equivalent.key));
+	return { prerequisites, dependents, equivalents };
+}
+
+/** The entities linked to `key` within `BRIDGE_HOPS_MAX` links, not
+ *  counting `key` or anything in `seen` (which it extends). */
+function linkedOf(dag: MasteryDag, key: string, seen: Set<string>): string[] {
+	if (!dag.equivalents) return [];
+	const out: string[] = [];
+	let frontier = [key];
+	for (let hop = 0; hop < BRIDGE_HOPS_MAX && frontier.length > 0; hop++) {
+		const next: string[] = [];
+		for (const current of frontier) {
+			for (const linked of dag.equivalents.get(current) ?? []) {
+				if (seen.has(linked)) continue;
+				seen.add(linked);
+				out.push(linked);
+				next.push(linked);
+			}
+		}
+		frontier = next;
+	}
+	return out;
 }
 
 function treeEdges(chatId: string, tree: PlanTree | undefined): MasteryDagEdge[] {
@@ -117,11 +153,14 @@ export function graphDagEdges(chains: ReadonlyArray<Pick<GraphChain, "premises" 
 	return edges;
 }
 
-/** Ancestors breadth-first, nearest first, up to `maxDepth` steps. */
-export function ancestorsOf(dag: MasteryDag, key: string, maxDepth = 3): Array<{ key: string; distance: number }> {
-	const out: Array<{ key: string; distance: number }> = [];
+/** Ancestors breadth-first, nearest first, up to `maxDepth` steps. A link
+ *  (bridge.ts) costs no step: the entity's own linked entities are not
+ *  ancestors, but their prerequisites are, and an ancestor's linked
+ *  entities are ancestors at its distance (`bridged`). */
+export function ancestorsOf(dag: MasteryDag, key: string, maxDepth = 3): Array<{ key: string; distance: number; bridged?: true }> {
+	const out: Array<{ key: string; distance: number; bridged?: true }> = [];
 	const seen = new Set<string>([key]);
-	let frontier = [key];
+	let frontier = [key, ...linkedOf(dag, key, seen)];
 	for (let distance = 1; distance <= maxDepth && frontier.length > 0; distance++) {
 		const next: string[] = [];
 		for (const current of frontier) {
@@ -130,6 +169,10 @@ export function ancestorsOf(dag: MasteryDag, key: string, maxDepth = 3): Array<{
 				seen.add(parent);
 				out.push({ key: parent, distance });
 				next.push(parent);
+				for (const linked of linkedOf(dag, parent, seen)) {
+					out.push({ key: linked, distance, bridged: true });
+					next.push(linked);
+				}
 			}
 		}
 		frontier = next;
@@ -163,26 +206,65 @@ export function outDegreeOf(dag: MasteryDag, key: string): { direct: number; tra
 // ─── implicit refresh ───────────────────────────────────────────────────────
 
 /** A dependent's success extends a prerequisite's freshness by this share
- *  of its stability. */
-export const IMPLICIT_REFRESH_SHARE = 0.35;
+ *  of its stability, by distance: a direct prerequisite, then two and
+ *  three levels up (FIRe). */
+export const IMPLICIT_REFRESH_SHARES = [0.4, 0.2, 0.1] as const;
+/** The direct prerequisite's share. */
+export const IMPLICIT_REFRESH_SHARE = IMPLICIT_REFRESH_SHARES[0];
+/** How many levels up a success refreshes. */
+export const IMPLICIT_REFRESH_MAX_DEPTH = IMPLICIT_REFRESH_SHARES.length;
 /** The rung from which an independent success counts as advanced work. */
 export const IMPLICIT_REFRESH_MIN_RUNG = 4;
 
 /**
- * The prerequisite's state after a dependent's independent success at
- * `atIso`, or null when nothing changes: only proficient or mastered
- * entities are refreshed, and the anchor never moves past the success.
+ * The anchor moved toward `atIso` by `share` of the half-life, never past
+ * it; null when nothing changes (no anchor, or not after it). No other
+ * check: see `applyImplicitRefresh`.
  */
-export function applyImplicitRefresh(state: MasteryEntityState, atIso: string): MasteryEntityState | null {
-	if (stageRank(state.stage) < stageRank("proficient")) return null;
+export function extendFreshnessBy(state: MasteryEntityState, atIso: string, share: number): MasteryEntityState | null {
 	const stability = stabilityOf(state);
 	if (!state.freshnessAnchorAt || stability === null) return null;
 	const anchor = Date.parse(state.freshnessAnchorAt);
 	const at = Date.parse(atIso);
 	if (!Number.isFinite(anchor) || !Number.isFinite(at) || at <= anchor) return null;
-	const extended = Math.min(at, anchor + IMPLICIT_REFRESH_SHARE * stability * DAY_MS);
+	const extended = Math.min(at, anchor + share * stability * DAY_MS);
 	if (extended <= anchor) return null;
 	return { ...state, freshnessAnchorAt: new Date(extended).toISOString(), implicitRefreshAt: atIso };
+}
+
+/**
+ * The prerequisite's state after a dependent's independent success at
+ * `atIso`, `depth` levels below it, or null when nothing changes: only
+ * entities familiar or above, with no open gap and no regression, are
+ * refreshed (credit never hides a real gap), and the anchor never moves
+ * past the success.
+ */
+export function applyImplicitRefresh(state: MasteryEntityState, atIso: string, depth = 1): MasteryEntityState | null {
+	if (stageRank(state.stage) < stageRank("familiar")) return null;
+	if (state.openGaps.length > 0 || state.regressedAt !== null) return null;
+	const share = IMPLICIT_REFRESH_SHARES[depth - 1];
+	if (share === undefined) return null;
+	return extendFreshnessBy(state, atIso, share);
+}
+
+/** The ancestors a success on `keys` refreshes, each at its nearest
+ *  distance (at most `IMPLICIT_REFRESH_MAX_DEPTH`), never one of `keys`. */
+export function implicitRefreshTargets(keys: readonly string[], prerequisitesOf: (key: string) => readonly string[]): Map<string, number> {
+	const out = new Map<string, number>();
+	const own = new Set(keys);
+	let frontier = [...keys];
+	for (let depth = 1; depth <= IMPLICIT_REFRESH_MAX_DEPTH && frontier.length > 0; depth++) {
+		const next: string[] = [];
+		for (const key of frontier) {
+			for (const parent of prerequisitesOf(key)) {
+				if (own.has(parent) || out.has(parent)) continue;
+				out.set(parent, depth);
+				next.push(parent);
+			}
+		}
+		frontier = next;
+	}
+	return out;
 }
 
 // ─── root-cause radar ───────────────────────────────────────────────────────
@@ -241,6 +323,8 @@ export function findRootCauseSuspects(
 		for (const ancestor of ancestorsOf(dag, state.key, options.maxDepth ?? 3)) {
 			const pre = states.get(ancestor.key);
 			const stage: MasteryStage = pre?.stage ?? "not_started";
+			// A linked entity never studied adds nothing its link does not say.
+			if (ancestor.bridged && stage === "not_started") continue;
 			const reasons: RootCauseReason[] = [];
 			if (stage === "not_started") reasons.push("unverified");
 			if (stage === "attempted") reasons.push("fragile");

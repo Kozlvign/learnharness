@@ -71,6 +71,8 @@ Upstream files touched (small, marked "Fork"):
 - `src/server/graph.ts`, `src/server/chats.ts` and `src/server/source-deletion.ts`: the sheets of deleted nodes, and their usage in the costs.
 - `src/server/subagent-engines.ts`: `tierEngine` exported, for the model override.
 
-The texts are in the pt-BR catalog (`docs/language.md`). `tests/study-sheets-core.test.ts`, `tests/study-sheets-server.test.ts` and `tests/study-sheets-ui.test.tsx` cover the records, the panel's state, the costs, the writer (on a faux model), the store, the context, the queue, the trigger, the API and the panel.
+The texts are in the pt-BR catalog (`docs/language.md`). `tests/study-sheets-core.test.ts`, `tests/study-sheets-server.test.ts`, `tests/study-sheets-ui.test.tsx` and `tests/study-sheets-live.test.ts` cover the records, the panel's state, the costs, the writer (on a faux model), the store, the context, the queue, the trigger, the API, the panel, live personal pitfalls, and re-encounter refreshes.
 
-Not in this version: new figures drawn for a sheet (the visual maker), updating a sheet when the idea comes up again in a later session, and recall questions or Anki cards from the sheet.
+### Live personal pitfalls & updates
+
+Every study sheet also renders a zero-token **Your real pitfalls & evolution** section derived live from the unified Mastery Ledger (following canonical bridges), Question Bank attempts (`firstBreak` and missed distractors), flashcard lapses, and later sessions where the proposition reappeared. When a ready sheet gains new sessions, worked examples, or personal pitfalls since it was last written, an **Update available** banner offers a 1-click **Refresh sheet** rewrite (which feeds the writer both later-session excerpts and your actual pitfalls). **Settings → Agent → Models → Auto-refresh study sheets** (`autoRefreshOnReencounter`, off by default) optionally rewrites ready sheets automatically in the background when a proposition is linked to a new session.

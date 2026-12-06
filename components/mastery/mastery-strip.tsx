@@ -108,6 +108,8 @@ function tooltipFor(entity: MasteryEntityView): string {
 	}
 	if (entity.regressedAt && stageRank(entity.stage) < stageRank(entity.peakStage)) parts.push("Slipped back");
 	if (entity.overconfidentMissAt) parts.push("Sure and wrong");
+	if (entity.bridgedAlertAt) parts.push("Missed in a linked concept");
+	if (entity.leechAt) parts.push(`Flashcard leech ×${entity.leechCount ?? 0}`);
 	if (entity.openGaps.length > 0) parts.push(`${entity.openGaps.length} open gap(s)`);
 	if (entity.lastGradedAt) parts.push(`Last: ${formatShortDate(entity.lastGradedAt)}`);
 	return parts.join(" · ");

@@ -403,7 +403,23 @@ export interface DerivedGraph {
  * arg_ id / premises / createdAt are the chain's identity.
  * `store events, derive state` — this is the only reader that matters.
  */
-export function getGraph(graphStore: Pick<GraphStore, "readNodes" | "readChains">): DerivedGraph {
+export function getGraph(graphStore: Pick<GraphStore, "readNodes" | "readChains" | "revision">): DerivedGraph {
+	// The derived graph is cached per store by its ledgers' revision
+	// (docs/performance.md): rebuilt only after a write. Callers get fresh
+	// arrays over shared, read-only node and chain objects.
+	const revision = typeof graphStore.revision === "function" ? graphStore.revision() : null;
+	if (revision !== null) {
+		const cached = derivedGraphCache.get(graphStore);
+		if (cached && cached.revision === revision) return { nodes: [...cached.graph.nodes], chains: [...cached.graph.chains] };
+	}
+	const graph = deriveGraph(graphStore);
+	if (revision !== null) derivedGraphCache.set(graphStore, { revision, graph });
+	return revision !== null ? { nodes: [...graph.nodes], chains: [...graph.chains] } : graph;
+}
+
+const derivedGraphCache = new WeakMap<object, { revision: string; graph: DerivedGraph }>();
+
+function deriveGraph(graphStore: Pick<GraphStore, "readNodes" | "readChains">): DerivedGraph {
 	// Merge node lines by id (first line defines; later lines add phrasings).
 	const byId = new Map<string, GraphNode>();
 	for (const line of graphStore.readNodes()) {

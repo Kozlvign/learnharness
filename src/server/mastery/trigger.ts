@@ -3,11 +3,13 @@
  * docs/questions-and-mastery.md), started with the server (root
  * instrumentation.ts).
  *
- * After a settled turn, a silent record write or a change to the session
- * list, it schedules one sync a moment later (several changes in a row
- * share it). The sync folds only the session files that changed, records
- * their new evidence and announces `mastery-changed`. The ledger module is
- * loaded on the first sync, so the server start never waits for it.
+ * After a settled turn, a silent record write, a change to the session
+ * list or a change in the Flashcards plugin (a review), it schedules one
+ * sync a moment later (several changes in a row share it). The sync folds
+ * only the session files that changed (and the flashcards file, when it
+ * changed), records their new evidence and announces `mastery-changed`.
+ * The ledger module is loaded on the first sync, so the server start never
+ * waits for it.
  *
  * Keep the imports light: the event bus and the settings read.
  */
@@ -26,7 +28,12 @@ export interface MasteryTriggerDeps {
 /** Listen for changes to the sessions; returns the unsubscribe function. */
 export function startMasteryTrigger(deps: MasteryTriggerDeps): () => void {
 	return deps.subscribe((event) => {
-		if (event.type !== "turn-settled" && event.type !== "record-changed" && event.type !== "chats-changed") return;
+		const relevant =
+			event.type === "turn-settled" ||
+			event.type === "record-changed" ||
+			event.type === "chats-changed" ||
+			(event.type === "plugin-message" && event.pluginId === "flashcards" && event.topic === "changed");
+		if (!relevant) return;
 		try {
 			if (!deps.enabled()) return;
 			deps.schedule();

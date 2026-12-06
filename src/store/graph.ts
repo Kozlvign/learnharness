@@ -48,13 +48,53 @@ import type {
 	SessionCheckpoint,
 } from "../core/contracts.ts";
 import type { GraphStore } from "../core/ports.ts";
+import { fileSignature, freezeForTests } from "./read-cache.ts";
+
+// ─── the read cache (docs/performance.md) ───────────────────────────────────
+// Each ledger's records, keyed by its path and checked against its
+// signature on every read: a ledger is re-read only after something wrote
+// it. An append through this adapter extends the cached records instead of
+// forcing a re-read. The records are shared by every reader (read-only;
+// frozen under tests); the arrays handed out are fresh.
+
+interface LedgerCache { signature: string; records: unknown[] }
+
+const GRAPH_CACHE = Symbol.for("lh.graph.ledgers");
+const graphCacheState = globalThis as typeof globalThis & { [GRAPH_CACHE]?: Map<string, LedgerCache> };
+
+function ledgerCache(): Map<string, LedgerCache> {
+	return (graphCacheState[GRAPH_CACHE] ??= new Map());
+}
+
+/** Forget every cached ledger, as a fresh process would (tests). */
+export function clearGraphStoreCacheForTests(): void {
+	delete graphCacheState[GRAPH_CACHE];
+}
+
+/** The ledgers the derived graph is built from: changes whenever either is
+ *  written (core/graph.ts caches getGraph by it). */
+export function graphLedgersRevision(): string {
+	return `${fileSignature(LEDGER_FILES.nodes) ?? "absent"}|${fileSignature(LEDGER_FILES.chains) ?? "absent"}`;
+}
 
 // ─── JSONL primitives ────────────────────────────────────────────────────────
 
 function appendLine<T>(file: string, record: T): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	ensureGraphFormat(); // the lazy format stamp (graph-format.ts)
-	fs.appendFileSync(file, `${JSON.stringify(record)}\n`, "utf-8");
+	const cached = ledgerCache().get(file);
+	const before = fileSignature(file) ?? "absent";
+	const line = JSON.stringify(record);
+	fs.appendFileSync(file, `${line}\n`, "utf-8");
+	// Extend the cached records only when nothing else wrote the ledger since
+	// it was read; otherwise the next read re-reads the whole ledger.
+	const after = fileSignature(file);
+	if (cached && after !== null && cached.signature === before) {
+		cached.records.push(freezeForTests(JSON.parse(line) as unknown));
+		cached.signature = after;
+	} else {
+		ledgerCache().delete(file);
+	}
 }
 
 function readRawLines(file: string): unknown[] {
@@ -84,10 +124,20 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 const isString = (v: unknown): v is string => typeof v === "string";
 
-/** Strict shape guards — anything not matching a W4 ledger shape is skipped. */
+/** Strict shape guards — anything not matching a W4 ledger shape is skipped.
+ *  Cached by the ledger's signature (see the read cache above). Every
+ *  parsed line is cached and the guard runs on every read, so appends keep
+ *  exactly the order a full re-read would give. */
 function readValid<T>(file: string, isValid: (v: unknown) => v is T): T[] {
 	assertGraphFormat(); // honest refusal on a newer-stamped data dir
-	return readRawLines(file).filter(isValid);
+	const signature = fileSignature(file) ?? "absent";
+	const cached = ledgerCache().get(file);
+	if (cached && cached.signature === signature) return cached.records.filter(isValid);
+	const records = readRawLines(file).map((record) => freezeForTests(record));
+	// Re-check after the read: an append racing it is picked up next time.
+	if ((fileSignature(file) ?? "absent") === signature) ledgerCache().set(file, { signature, records });
+	else ledgerCache().delete(file);
+	return records.filter(isValid);
 }
 
 /** Provenance points are (chatId, messageId) pairs — message-granular. */
@@ -138,6 +188,10 @@ export const graphStore: GraphStore = {
 	 *  derivation (core/graph.ts getGraph) merges lines by id. */
 	readNodes(): GraphNode[] {
 		return readValid(LEDGER_FILES.nodes, isGraphNode);
+	},
+	/** The nodes + chains ledgers' revision (core/graph.ts caches by it). */
+	revision(): string {
+		return graphLedgersRevision();
 	},
 
 	/** Append one chain ASSERTION; readers merge lines by (premises,
@@ -227,7 +281,9 @@ export const graphStore: GraphStore = {
 			// JSONL: one record per line, trailing newline — the reader
 			// must see exactly what appendLine would have written.
 			const body = records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
+			ledgerCache().delete(file);
 			writeFileAtomicSync(file, body);
+			ledgerCache().delete(file);
 			removeLeftoverTemps(file); // crash leftovers would still hold the purged records
 		}
 	},

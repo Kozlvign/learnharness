@@ -21,6 +21,8 @@ import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { makeQuestionNudge, questionNudgeApplies } from "./question-nudge.ts";
 import { makeVerdictGuard, verdictGuardApplies } from "./verdict-guard.ts";
+import { makePedagogicalGuard, pedagogicalSupervisorNote } from "./pedagogical-guard.ts";
+import type { PedagogicalSupervisorReport } from "../core/pedagogical-supervisor.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { ANKI_CARD_TOOL } from "../core/anki/contract.ts";
 import { GLOSSARY_TOOL } from "../core/glossary/contract.ts";
@@ -40,6 +42,7 @@ import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pen
 import type { PluginToolContext } from "../core/plugins.ts";
 import type { ChatStore } from "../core/ports.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
+import { withTutorState } from "../core/tutor-state.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -183,8 +186,21 @@ export interface AgentBuildOptions {
 	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
 	chatId?: string;
 	// Fork (docs/questions-and-mastery.md — M5): compaction-proof `<learner_mastery>`
-	// digest injected into the Teacher and Practice system prompt tails.
+	// digest for the Teacher and Practice agents. It rides the turn's tutor
+	// state (docs/performance.md), never the system prompt.
 	masteryNote?: string;
+	/** Fork (docs/performance.md): the turn's live tutor state — the notes
+	 *  that change from turn to turn (`<course_atlas>`, `<learner_mastery>`,
+	 *  the supervisor's directive). Model-facing only: inserted once after
+	 *  the turn's starting transcript on every request of the run, never
+	 *  saved and never in the system prompt, so the cached prefix holds.
+	 *  The factories fill it; an explicit value wins. */
+	tutorState?: string;
+	/** Fork (docs/rigor.md, "The supervisor"): the supervisor's read of the
+	 *  current class. The teacher (builtin registry only) adds its
+	 *  `<pedagogical_supervisor>` note to the tutor state and guards its
+	 *  teach questions with it (pedagogical-guard.ts). Absent = off. */
+	pedagogicalSupervisor?: PedagogicalSupervisorReport;
 }
 
 /**
@@ -276,6 +292,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// the normal no-observer path (tests, env-off).
 	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, kind) : undefined;
 	const seenInputs = new Set((opts.messages ?? []).map((m) => (m as { id?: string }).id).filter(Boolean));
+	const tutorState = opts.tutorState?.trim() ? withTutorState(opts.messages ?? [], opts.tutorState) : undefined;
 	const agentTools = contributions ? [...builtinTools, ...contributions.tools, ...(questionLedger?.tools ?? []), ...problemTools] : builtinTools;
 	// Fork (question-nudge.ts): a turn that introduces a question with a
 	// colon and stops without the card continues once to ask for it.
@@ -283,6 +300,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		? makeQuestionNudge(kind) : undefined;
 	const verdictGuard = kind === "teacher" && verdictGuardApplies(kind, opts.tools !== undefined, agentTools.map((tool) => tool.name))
 		? makeVerdictGuard(opts.messages ?? []) : undefined;
+	const pedagogicalGuard = kind === "teacher" && opts.tools === undefined && opts.pedagogicalSupervisor
+		? makePedagogicalGuard(opts.pedagogicalSupervisor) : undefined;
 	const agent = new Agent({
 		identity: APP_IDENTITY,
 		sessionId: opts.chatId,
@@ -297,12 +316,14 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// Both policies share the SDK hook: preserve delivered-prose tracking
 		// and exact plugin occurrence binding rather than overwriting either.
-		...(questionLedger || narrationHooks || verdictGuard ? {
+		...(questionLedger || narrationHooks || verdictGuard || pedagogicalGuard ? {
 			beforeToolCall: async (context: import("@earendil-works/pi-agent-core").BeforeToolCallContext) => {
 				const guarded = await narrationHooks?.beforeToolCall?.(context);
 				if (guarded?.block) return guarded;
 				const verdictBlocked = await verdictGuard?.beforeToolCall?.(context);
 				if (verdictBlocked?.block) return verdictBlocked;
+				const pedagogyBlocked = await pedagogicalGuard?.beforeToolCall(context);
+				if (pedagogyBlocked?.block) return pedagogyBlocked;
 				questionLedger?.validatedCall(context);
 				return undefined;
 			},
@@ -339,7 +360,10 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// UI-only markers (plan-block) drop, the app's id fields strip, and
 		// an abort's dangling question call gets its INTERRUPTED result. It
 		// must never throw (pi's convertToLlm contract).
-		convertToLlm: toLlmMessages,
+		// Fork (docs/performance.md): the turn's tutor state joins at one
+		// fixed point (after the starting transcript) on every request of
+		// the run, so each request extends the last one's prefix.
+		convertToLlm: tutorState ? (messages: AgentMessage[]) => toLlmMessages(tutorState(messages)) : toLlmMessages,
 		// The nudge goes last: the instruction the next response answers.
 		...(opts.contextUpdates || questionNudge || verdictGuard ? { prepareNextTurnWithContext: ({ context }: { context: { messages: AgentMessage[] } }) => {
 			const messages = [
@@ -396,7 +420,10 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
  * handler keys teacher construction on.
  */
 export function createProberAgent(ctx: ProberToolContext, opts: AgentBuildOptions = {}) {
-	return baseAgentOptions("prober", opts, Object.values(createProberTools(ctx, opts.toolToggles)), undefined, undefined, sessionNoteOf(ctx));
+	// Fork (docs/performance.md): the global mastery digest is the turn's
+	// tutor state, never part of the system prompt.
+	const withState = opts.tutorState !== undefined ? opts : { ...opts, tutorState: opts.masteryNote };
+	return baseAgentOptions("prober", withState, Object.values(createProberTools(ctx, opts.toolToggles)), undefined, undefined, sessionNoteOf(ctx));
 }
 
 /** Fork (docs/session-titles.md): the title note for a registry that carries
@@ -422,32 +449,41 @@ export function createTeacherAgent(
 	opts: AgentBuildOptions = {},
 ) {
 	const tools = opts.tools ?? (ctx ? createTeacherTools(ctx, opts.toolToggles) : bareQuestionTools());
+	const withState = opts.tutorState !== undefined || opts.tools !== undefined
+		? opts
+		: { ...opts, tutorState: teacherTutorState(ctx, opts.masteryNote, opts.pedagogicalSupervisor ? pedagogicalSupervisorNote(opts.pedagogicalSupervisor) : undefined) };
 	// Fork: Anki cards (docs/anki.md).
-	return baseAgentOptions("teacher", opts, withExtraTools(tools, opts), ctx
+	return baseAgentOptions("teacher", withState, withExtraTools(tools, opts), ctx
 		? (nodeId) => {
 			const record = ctx.chatStore.getChat(ctx.chatId);
 			if (record?.tree?.nodes.some((node) => node.id === nodeId)) return true;
 			return record?.atlas ? atlasNodeIndex(record.atlas).has(nodeId) : false;
 		}
-		: undefined, undefined, opts.tools === undefined ? teacherSessionNote(ctx, opts.masteryNote) : undefined);
+		: undefined, undefined, opts.tools === undefined ? teacherSessionNote(ctx) : undefined);
 }
 
-/** Fork (docs/reading-flow.md, docs/atlas.md, docs/questions-and-mastery.md):
- *  the teacher's tail notes — `<teaching_pace>`, compaction-proof `<course_atlas>`
- *  and `<learner_mastery>` (when present), then the title note (last). */
-function teacherSessionNote(ctx: TeacherToolContext | undefined, masteryNote?: string): string | undefined {
+/** Fork (docs/reading-flow.md, docs/session-titles.md): the teacher's
+ *  system prompt tail — `<teaching_pace>`, then the title note (last). Both
+ *  change only when the learner changes them, so the prompt stays stable
+ *  turn after turn (docs/performance.md). */
+function teacherSessionNote(ctx: TeacherToolContext | undefined): string | undefined {
 	const title = sessionNoteOf(ctx);
-	if (!ctx?.chatId || typeof ctx.chatStore?.getChat !== "function") {
-		return [masteryNote, title].filter(Boolean).join("\n\n---\n\n") || undefined;
-	}
-	const record = ctx.chatStore.getChat(ctx.chatId);
+	if (!ctx?.chatId || typeof ctx.chatStore?.getChat !== "function") return title;
+	return [teachingPaceContextNote(ctx.chatId), ...(title ? [title] : [])].join("\n\n---\n\n");
+}
+
+/** Fork (docs/atlas.md, docs/questions-and-mastery.md, docs/performance.md,
+ *  docs/rigor.md): the teacher's live tutor state — the compaction-proof
+ *  `<course_atlas>` and `<learner_mastery>` notes, then the supervisor's
+ *  `<pedagogical_supervisor>` directive, which change from turn to turn. */
+export function teacherTutorState(
+	ctx: Pick<TeacherToolContext, "chatId" | "chatStore"> | undefined,
+	masteryNote?: string,
+	supervisorNote?: string,
+): string | undefined {
+	const record = ctx?.chatId && typeof ctx.chatStore?.getChat === "function" ? ctx.chatStore.getChat(ctx.chatId) : null;
 	const atlasNote = record ? atlasContextNote(record) : undefined;
-	return [
-		teachingPaceContextNote(ctx.chatId),
-		...(atlasNote ? [atlasNote] : []),
-		...(masteryNote ? [masteryNote] : []),
-		...(title ? [title] : []),
-	].join("\n\n---\n\n");
+	return [atlasNote, masteryNote, supervisorNote].filter(Boolean).join("\n\n") || undefined;
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared
@@ -496,8 +532,10 @@ export function createPracticeAgent(ctx: PracticeToolContext, opts: AgentBuildOp
 	if (opts.tools !== undefined) return baseAgentOptions("practice", opts, withExtraTools(opts.tools, opts));
 	const gate = createPracticeGate(ctx);
 	const titleNote = sessionNoteOf(ctx);
-	const practiceTail = [opts.masteryNote, titleNote].filter(Boolean).join("\n\n---\n\n") || undefined;
-	return baseAgentOptions("practice", opts, withExtraTools(practiceTools(ctx, gate), opts), undefined, { gate, graphNodes: ctx.graphNodes }, practiceTail);
+	// Fork (docs/performance.md): the mastery digest rides the tutor state;
+	// the system prompt keeps only the title note.
+	const withState = opts.tutorState !== undefined ? opts : { ...opts, tutorState: opts.masteryNote };
+	return baseAgentOptions("practice", withState, withExtraTools(practiceTools(ctx, gate), opts), undefined, { gate, graphNodes: ctx.graphNodes }, titleNote);
 }
 
 // Fork: Anki cards (docs/anki.md).

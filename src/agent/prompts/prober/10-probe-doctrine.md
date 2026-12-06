@@ -10,6 +10,8 @@ Use `ask_user_question` to clarify the goal and the available quizzing tool to m
 
 `list_sessions` and `list_propositions` show what the learner has covered in earlier sessions. A strand already known to be solid needs no re-probing. If the tools aren't there, work from the evidence available in the session.
 
+When the propositions carry the learner's record (tags such as `[mastered · fresh 2d]`), or a `<learner_mastery>` note is in the conversation, use it to aim the probe. A prerequisite recorded as mastered and fresh is solid: build on it rather than probing it again. Aim the bracket at the prerequisites the record flags: due for a recheck, only attempted, slipped, a confident miss, an open gap, missed elsewhere, or a leech. That is where the lesson is most likely to break. The record is evidence, not a verdict: a flagged idea may have recovered since, so test it rather than assume it is weak.
+
 "I want to understand LLMs" can mean ten different things. Make the goal concrete enough to guide the lesson; ask a short clarifying question when the request leaves the direction open. If they don't know the terrain, record that the goal starts with orientation; don't teach the terrain during the probe.
 
 ## Choose questions that reveal how the learner thinks

@@ -64,7 +64,8 @@ import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
 // Fork: compaction-proof `<learner_mastery>` context digest (docs/questions-and-mastery.md — M5).
-import { readMasteryContextNote } from "./mastery/store.ts";
+import { readMasteryContextNote, readPropositionMastery } from "./mastery/store.ts";
+import { superviseTeachingTurn } from "./pedagogical-supervisor.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -749,8 +750,14 @@ export async function handleChatInput(
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
 		// Fork (docs/questions-and-mastery.md — M5): compaction-proof mastery digest
-		// for Teacher and Practice turns (never injected during probing).
-		masteryNote: record.kind === "practice" || teaching ? readMasteryContextNote(record) : undefined,
+		// for Teacher and Practice turns, with the entities linked to the
+		// session's; the prober gets the global digest of what to re-probe.
+		masteryNote: record.kind === "practice" || teaching ? readMasteryContextNote(record) : readMasteryContextNote(record, undefined, "probe"),
+		// Fork (docs/rigor.md, "The supervisor"): the teacher's read of the
+		// current class — its gates (C3, E7) and the turn's directive.
+		...(teaching && record.kind !== "practice" && effective.agent.pedagogicalSupervisor
+			? { pedagogicalSupervisor: superviseTeachingTurn(record, agentMessages) }
+			: {}),
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -779,7 +786,7 @@ export async function handleChatInput(
 							spawn: (job, input) => void jobRunner.runJob(job.id, input),
 							searchAvailable,
 						},
-						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
+						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore, mastery: () => readPropositionMastery() } } : {}),
 					},
 					// Fork: Anki cards (docs/anki.md).
 					// Fork: living glossary (docs/glossary.md).
@@ -814,7 +821,7 @@ export async function handleChatInput(
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
 						// graph master switch AND the agent.graphTools toggle.
-						...(graphToolsEnabled(effective) ? { graphStore: stores.graphStore } : {}),
+						...(graphToolsEnabled(effective) ? { graphStore: stores.graphStore, graphMastery: () => readPropositionMastery() } : {}),
 					},
 					agentOpts,
 				);

@@ -13,6 +13,8 @@
  */
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CallUsage } from "../contracts/chat.ts";
+import type { MissClass } from "../evidence.ts";
+import type { FreshnessState, MasterySource, MasteryStage } from "../mastery/contract.ts";
 import type { SessionMaterial } from "../session-materials.ts";
 import { parseWorkedExample, type WorkedExampleData, type WorkedExampleStep } from "../worked-example.ts";
 
@@ -66,6 +68,12 @@ export interface StudySheetRecord {
 	model: string;
 	sourceChatId?: string;
 	sourceMessageId?: string;
+	/** Distinct live provenance session count when this sheet was written. */
+	provenanceCountAtGeneration?: number;
+	/** Worked example count available when this sheet was written. */
+	workedExamplesCountAtGeneration?: number;
+	/** Personal pitfall count available when this sheet was written. */
+	pitfallsCountAtGeneration?: number;
 	/** The learner's request on "Regenerate", if any. */
 	instruction?: string;
 	error?: string;
@@ -85,6 +93,10 @@ export interface StudySheetNote {
 export interface StudySheetSettings {
 	model?: { provider: string; id: string };
 	thinkingLevel?: ThinkingLevel;
+	/** Opt-in: automatically re-write ready study sheets in the background
+	 *  when a proposition is linked to a new session. Default: false (manual
+	 *  1-click refresh via the "Update available" badge). */
+	autoRefreshOnReencounter?: boolean;
 }
 
 /** One line of `<data>/study-sheets/usage.jsonl`: one generation, success
@@ -124,6 +136,43 @@ export interface StudySheetMaterial {
 	item: SessionMaterial;
 }
 
+/** One real mistake/pitfall captured for this proposition (zero LLM calls). */
+export interface StudySheetPersonalPitfall {
+	at: string;
+	source: MasterySource;
+	missClass?: MissClass;
+	overconfident?: boolean;
+	firstBreak?: string;
+	label?: string;
+}
+
+/** Another session where this proposition reappeared after its birth session. */
+export interface StudySheetReappearance {
+	chatId: string;
+	title: string;
+	href?: string;
+}
+
+/** Deterministic, zero-token personal evolution and trap summary for one node. */
+export interface StudySheetPersonalInsights {
+	stage: MasteryStage;
+	freshness: FreshnessState | null;
+	openGaps: string[];
+	leechCount: number;
+	missClasses: Partial<Record<MissClass, number>>;
+	overconfidentMisses: number;
+	personalPitfalls: StudySheetPersonalPitfall[];
+	reappearances: StudySheetReappearance[];
+}
+
+/** Non-null when newer sessions, worked examples, or personal pitfalls arrived
+ *  since the current ready sheet was generated. */
+export interface StudySheetUpdateAvailable {
+	newSessions: number;
+	newExamples: number;
+	newPitfalls: number;
+}
+
 /** GET /api/study-sheets/<id>. */
 export interface StudySheetView {
 	nodeId: string;
@@ -131,6 +180,8 @@ export interface StudySheetView {
 	sheet: StudySheetRecord | null;
 	note: StudySheetNote | null;
 	materials: StudySheetMaterial[];
+	personalInsights?: StudySheetPersonalInsights;
+	updateAvailable?: StudySheetUpdateAvailable | null;
 }
 
 /** Longest instruction "Regenerate" accepts. */
@@ -160,6 +211,7 @@ export function parseStudySheetSettings(raw: unknown): StudySheetSettings {
 	const model = raw.model;
 	if (isObject(model) && text(model.provider) && text(model.id)) out.model = { provider: String(model.provider).trim(), id: String(model.id).trim() };
 	if (typeof raw.thinkingLevel === "string" && (THINKING_LEVELS as readonly string[]).includes(raw.thinkingLevel)) out.thinkingLevel = raw.thinkingLevel as ThinkingLevel;
+	if (raw.autoRefreshOnReencounter === true) out.autoRefreshOnReencounter = true;
 	return out;
 }
 
@@ -195,6 +247,11 @@ export function parseStudySheetRecord(raw: unknown, nodeId: string): StudySheetR
 	if (!status) return null;
 	const content = parseStudySheetContent(raw.content);
 	if (status === "ready" && !content) return null;
+	const nonNegInt = (v: unknown): number | undefined =>
+		typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
+	const provenanceCountAtGeneration = nonNegInt(raw.provenanceCountAtGeneration);
+	const workedExamplesCountAtGeneration = nonNegInt(raw.workedExamplesCountAtGeneration);
+	const pitfallsCountAtGeneration = nonNegInt(raw.pitfallsCountAtGeneration);
 	return {
 		version: STUDY_SHEET_VERSION,
 		nodeId,
@@ -203,6 +260,9 @@ export function parseStudySheetRecord(raw: unknown, nodeId: string): StudySheetR
 		model: typeof raw.model === "string" ? raw.model : "",
 		...(text(raw.sourceChatId) ? { sourceChatId: String(raw.sourceChatId) } : {}),
 		...(text(raw.sourceMessageId) ? { sourceMessageId: String(raw.sourceMessageId) } : {}),
+		...(provenanceCountAtGeneration !== undefined ? { provenanceCountAtGeneration } : {}),
+		...(workedExamplesCountAtGeneration !== undefined ? { workedExamplesCountAtGeneration } : {}),
+		...(pitfallsCountAtGeneration !== undefined ? { pitfallsCountAtGeneration } : {}),
 		...(text(raw.instruction) ? { instruction: String(raw.instruction) } : {}),
 		...(text(raw.error) ? { error: String(raw.error) } : {}),
 		...(content ? { content } : {}),

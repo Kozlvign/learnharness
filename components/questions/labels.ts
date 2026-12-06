@@ -120,6 +120,8 @@ export const STAGE_LABEL: Record<MasteryStage, string> = {
 
 export const CATEGORY_LABEL: Record<ChallengeCategory, string> = {
 	regressed: "Slipped back",
+	leech: "Flashcard leech",
+	"linked-miss": "Missed in a linked concept",
 	fragile: "Fragile",
 	ready: "Ready to master",
 	aging: "Fading",

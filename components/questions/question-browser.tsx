@@ -31,7 +31,7 @@ import {
 	type QuestionSort,
 } from "@/src/core";
 import { QuestionSnippet } from "@/components/question-preview";
-import { useServerEvent } from "@/components/server-events";
+import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -120,11 +120,9 @@ export function QuestionBrowser(props: QuestionBrowserProps) {
 	}, [fetchPage]);
 
 	// Answers, edits and other windows: re-read what is showing.
-	useServerEvent("questions-changed", () => {
-		void fetchPage(0, Math.min(200, Math.max(PAGE, loaded.current)));
-	});
-	useServerEvent("mastery-changed", () => {
-		if (filter.smart === "ready" || filter.smart === "aging") void fetchPage(0, Math.min(200, Math.max(PAGE, loaded.current)));
+	// Fork (docs/performance.md): one re-read per burst of notifications.
+	useCoalescedRefresh(["questions-changed", "mastery-changed"], () => fetchPage(0, Math.min(200, Math.max(PAGE, loaded.current))), {
+		accept: (type) => type !== "mastery-changed" || filter.smart === "ready" || filter.smart === "aging",
 	});
 
 	const topics = useMemo(() => new Map((overview?.topics ?? []).map((topic) => [topic.id, topic.name])), [overview]);

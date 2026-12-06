@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon, CircleHelpIcon, MinusIcon, XIcon } from "lucide-react";
-import { type MissClass, type QuestionOutcome, type QuestionRecord } from "@/src/core";
+import type { MissClass, QuestionOutcome, QuestionRecord } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { QuestionSnippet } from "@/components/question-preview";
 import { Button } from "@/components/ui/button";

@@ -7,6 +7,7 @@ import {
 	type BankQuestionKind,
 	type FluencyState,
 	type FreshnessState,
+	type MasteryBridgeOrigin,
 	type MasteryDirection,
 	type MasteryEntityKind,
 	type MasteryEntityView,
@@ -77,6 +78,14 @@ export const REASON_LABEL: Record<MasteryTransitionReason, string> = {
 	"heavy-help-retest": "Heavy help on retest",
 	"gap-opened": "Gap opened",
 	flashcard: "Flashcard recall",
+	bridged: "Linked concept",
+};
+
+/** Why two entities are linked (bridge.ts). */
+export const LINK_ORIGIN_LABEL: Record<MasteryBridgeOrigin, string> = {
+	provenance: "Came up while this lesson node was taught",
+	"question-link": "Linked by the question bank's questions",
+	title: "Same name as the lesson node",
 };
 
 export const ROOT_CAUSE_REASON_LABEL: Record<RootCauseReason, string> = {

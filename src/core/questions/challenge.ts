@@ -7,10 +7,11 @@
  *    reaching mastered).
  *  - An exam samples the filtered questions with a seeded shuffle.
  *  - A mastery challenge picks one question per topic, in this order:
- *    topics that regressed, fragile ones (attempted or familiar), proficient
- *    ones ready to become mastered (spaced since they became proficient),
- *    then mastered or proficient ones whose freshness is aging or due
- *    (lowest retrievability R(t) first).
+ *    topics that regressed, flashcard leeches, topics missed in a linked
+ *    concept, fragile ones (attempted or familiar), proficient ones ready to
+ *    become mastered (spaced since they became proficient), then mastered
+ *    or proficient ones whose freshness is aging or due (lowest
+ *    retrievability R(t) first).
  *  - The question is chosen for the topic's pending gate (gate-aware):
  *    `deriveGateSpec` reads the engine's next gate and says which format and
  *    rung a correct answer must have to move it; every eligible question
@@ -193,6 +194,10 @@ function challengeCandidates(
 		const freshness = computeFreshness(state, nowMs, calibration);
 		if (state.regressedAt && stageRank(state.stage) < stageRank(state.peakStage)) {
 			out.push({ key: state.key, category: "regressed", order: -Date.parse(state.regressedAt) });
+		} else if (state.leechAt) {
+			out.push({ key: state.key, category: "leech", order: -Date.parse(state.leechAt) });
+		} else if (state.bridgedAlertAt) {
+			out.push({ key: state.key, category: "linked-miss", order: -Date.parse(state.bridgedAlertAt) });
 		} else if ((state.stage === "attempted" || state.stage === "familiar") && state.lastGradedAt) {
 			out.push({ key: state.key, category: "fragile", order: -Date.parse(state.lastGradedAt) });
 		} else if (state.stage === "proficient" && state.openGaps.length === 0 && state.proficientAt && isMasterySpaced(state.proficientAt, nowIso, dayKeyOf)) {
@@ -202,7 +207,7 @@ function challengeCandidates(
 			out.push({ key: state.key, category: "aging", order: freshness.retrievability });
 		}
 	}
-	const rank: Record<ChallengeCategory, number> = { regressed: 0, fragile: 1, ready: 2, aging: 3, prerequisite: 4 };
+	const rank: Record<ChallengeCategory, number> = { regressed: 0, leech: 1, "linked-miss": 2, fragile: 3, ready: 4, aging: 5, prerequisite: 6 };
 	return out.sort((a, b) => rank[a.category] - rank[b.category] || a.order - b.order || a.key.localeCompare(b.key));
 }
 

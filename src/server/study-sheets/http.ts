@@ -25,8 +25,17 @@ import {
 	type StudySheetView,
 } from "../../core/study-sheets/contract.ts";
 import type { ChatRecord } from "../../core/contracts/chat.ts";
+import type { GraphNode } from "../../core/contracts/graph.ts";
 import { stores } from "../stores.ts";
+import { masterySnapshot } from "../mastery/store.ts";
+import { readAttempts, readBank } from "../questions/store.ts";
 import { subscriptionRequestOrigin } from "../web-subscription-http.ts";
+import {
+	buildStudySheetPersonalInsights,
+	computeStudySheetUpdateAvailable,
+	countWorkedExamplesForNode,
+	liveProvenanceChats,
+} from "./insights.ts";
 import { missingStudySheetIds, studySheetQueue, studySheetsOverview, studySheetStatus, type StudySheetQueue } from "./queue.ts";
 import { readStudySheet, readStudySheetNote, readStudySheetSettings, saveStudySheetNote, saveStudySheetSettings } from "./store.ts";
 
@@ -74,12 +83,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export interface StudySheetsHttpDeps {
 	queue: () => StudySheetQueue;
 	nodeExists: (nodeId: string) => boolean;
+	getNode?: (nodeId: string) => GraphNode | null;
 	getChat: (chatId: string) => ChatRecord | null;
 }
 
 const DEFAULT_DEPS: StudySheetsHttpDeps = {
 	queue: studySheetQueue,
 	nodeExists: (nodeId) => getGraph(stores.graphStore).nodes.some((node) => node.id === nodeId),
+	getNode: (nodeId) => getGraph(stores.graphStore).nodes.find((node) => node.id === nodeId) ?? null,
 	getChat: (chatId) => stores.chatStore.getChat(chatId),
 };
 
@@ -103,12 +114,33 @@ export function createStudySheetsHttp(overrides: Partial<StudySheetsHttpDeps> = 
 	const deps: StudySheetsHttpDeps = { ...DEFAULT_DEPS, ...overrides };
 
 	function view(nodeId: string): StudySheetView {
+		const sheet = readStudySheet(nodeId);
+		let personalInsights: StudySheetView["personalInsights"];
+		let updateAvailable: StudySheetView["updateAvailable"];
+		try {
+			const node = deps.getNode ? deps.getNode(nodeId) : null;
+			if (node) {
+				personalInsights = buildStudySheetPersonalInsights(node, sheet, {
+					ledger: masterySnapshot(),
+					attempts: readAttempts(),
+					questions: readBank().questions,
+					getChat: deps.getChat,
+				});
+				const provCount = liveProvenanceChats(node, deps.getChat).length;
+				const exCount = countWorkedExamplesForNode(node, deps.getChat);
+				updateAvailable = computeStudySheetUpdateAvailable(sheet, node, personalInsights, provCount, exCount);
+			}
+		} catch {
+			// Best-effort live insights: never break sheet reads.
+		}
 		return {
 			nodeId,
 			status: studySheetStatus(nodeId, deps.queue()),
-			sheet: readStudySheet(nodeId),
+			sheet,
 			note: readStudySheetNote(nodeId),
 			materials: resolveStudySheetMaterials(nodeId, deps.getChat),
+			...(personalInsights ? { personalInsights } : {}),
+			...(updateAvailable !== undefined ? { updateAvailable } : {}),
 		};
 	}
 
@@ -167,6 +199,9 @@ export function createStudySheetsHttp(overrides: Partial<StudySheetsHttpDeps> = 
 			if (body instanceof Response) return body;
 			if (!isObject(body)) return error("Expected a JSON object.", 400);
 			if (body.model !== undefined && body.model !== null && !isObject(body.model)) return error("model must be { provider, id } or null.", 400);
+			if (body.autoRefreshOnReencounter !== undefined && typeof body.autoRefreshOnReencounter !== "boolean") {
+				return error("autoRefreshOnReencounter must be true or false.", 400);
+			}
 			const settings = parseStudySheetSettings(body);
 			return json({ settings: saveStudySheetSettings(settings) });
 		},

@@ -412,6 +412,10 @@ export interface AgentSettings {
 	 *  tool-toggles map. Absent = enabled (the toggle discipline); the
 	 *  effective gate composes graph.enabled AND this switch. */
 	graphTools?: { enabled?: boolean };
+	/** Fork (docs/rigor.md, "The supervisor"): the teacher's pedagogical
+	 *  supervisor — the review gate of a new class (C3), the exit challenge
+	 *  of a node (E7) and the `<pedagogical_supervisor>` note. Absent = ON. */
+	pedagogicalSupervisor?: boolean;
 	/** System-prompt override SWITCHES keyed by segment path (absent key =
 	 *  off). Switch-on requires the override file to exist (enforced by the
 	 *  route); the switch is explicit so users keep a file on disk but run
@@ -829,6 +833,8 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 		if (enabled === undefined) out.graphTools = {};
 		else if (typeof enabled === "boolean") out.graphTools = { enabled };
 	}
+	// The pedagogical supervisor: a bad value drops, and the default ON resumes.
+	if (typeof raw.pedagogicalSupervisor === "boolean") out.pedagogicalSupervisor = raw.pedagogicalSupervisor;
 	// Never drop a malformed access policy into the unrestricted default.
 	// The strict store reader separately reports its configuration error;
 	// this safe view also preserves the boundary during unrelated UI writes.

@@ -25,9 +25,13 @@ import { callUsage } from "../../agent/subagents/extraction.ts";
 import { writeStudySheet } from "../../agent/subagents/study-sheet-writer.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed } from "../../agent/subscription-connections.ts";
 import { providerKeyPresent } from "../keys.ts";
+import { getGraph } from "../../core/graph.ts";
 import { stores } from "../stores.ts";
+import { masterySnapshot } from "../mastery/store.ts";
+import { readAttempts, readBank } from "../questions/store.ts";
 import { sessionSubagentEngine, tierEngine } from "../subagent-engines.ts";
 import { buildStudySheetContext } from "./context.ts";
+import { buildStudySheetPersonalInsights, countWorkedExamplesForNode, formatPersonalPitfallForWriter } from "./insights.ts";
 import type { StudySheetJob } from "./queue.ts";
 import { appendStudySheetUsage, readStudySheet, readStudySheetSettings, writeStudySheet as saveStudySheet } from "./store.ts";
 
@@ -98,12 +102,31 @@ function saveFailure(job: StudySheetJob, base: Omit<StudySheetRecord, "status" |
 }
 
 export async function generateStudySheet(job: StudySheetJob, signal: AbortSignal): Promise<void> {
+	let personalPitfalls: string[] = [];
+	let totalExamples = 0;
+	try {
+		const graph = getGraph(stores.graphStore);
+		const node = graph.nodes.find((n) => n.id === job.nodeId);
+		if (node) {
+			const insights = buildStudySheetPersonalInsights(node, readStudySheet(job.nodeId), {
+				ledger: masterySnapshot(),
+				attempts: readAttempts(),
+				questions: readBank().questions,
+				getChat: (chatId) => stores.chatStore.getChat(chatId),
+			});
+			personalPitfalls = insights.personalPitfalls.map(formatPersonalPitfallForWriter);
+			totalExamples = countWorkedExamplesForNode(node, (chatId) => stores.chatStore.getChat(chatId));
+		}
+	} catch {
+		// Best-effort personal insights: never block sheet generation.
+	}
+
 	const built = buildStudySheetContext(job.nodeId, {
 		readNodes: () => stores.graphStore.readNodes(),
 		readChains: () => stores.graphStore.readChains(),
 		readSources: () => stores.graphStore.readSources(),
 		getChat: (chatId) => stores.chatStore.getChat(chatId),
-	}, job.instruction);
+	}, job.instruction, personalPitfalls);
 	if (!built) return; // the node is gone
 	const base = {
 		version: STUDY_SHEET_VERSION,
@@ -112,6 +135,9 @@ export async function generateStudySheet(job: StudySheetJob, signal: AbortSignal
 		model: "",
 		...(built.sourceChatId ? { sourceChatId: built.sourceChatId } : {}),
 		...(built.sourceMessageId ? { sourceMessageId: built.sourceMessageId } : {}),
+		provenanceCountAtGeneration: built.provenanceCount,
+		workedExamplesCountAtGeneration: Math.max(totalExamples, built.workedExamplesCount),
+		pitfallsCountAtGeneration: built.pitfallsCount,
 		...(job.instruction ? { instruction: job.instruction } : {}),
 	} as const;
 

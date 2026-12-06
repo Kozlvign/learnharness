@@ -277,7 +277,10 @@ export interface QuestionGap {
 	gateSpec?: QuestionGateSpec;
 }
 
-export const CHALLENGE_CATEGORIES = ["regressed", "fragile", "ready", "aging", "prerequisite"] as const;
+/** Why a challenge picked a topic, in priority order: slipped back, a
+ *  flashcard leech, missed in a linked concept, fragile, ready to master,
+ *  fading; `prerequisite` for the root-cause battery. */
+export const CHALLENGE_CATEGORIES = ["regressed", "leech", "linked-miss", "fragile", "ready", "aging", "prerequisite"] as const;
 export type ChallengeCategory = (typeof CHALLENGE_CATEGORIES)[number];
 
 export interface QuestionRun {

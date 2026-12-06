@@ -1213,3 +1213,111 @@ test('settings validate atomically and model resolution fails explicitly without
   assert.equal(h.workers.starts, 0);
   assert.deepEqual(h.state().propositions, []);
 });
+
+// ─── implicit credit (the app's mastery ledger) ─────────────────────────────
+const DAY = 86400000;
+const { studyDay } = require('../src/scheduler.cjs');
+// Move every schedule and review `days` into the past, as if studied then.
+function age(h, days, edit = () => {}) {
+  const file = path.join(h.directory, 'flashcards.json'), state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const p of Object.values(state.propositions)) {
+    if (p.schedule.last_review != null) p.schedule.last_review -= days * DAY;
+    p.schedule.due -= days * DAY;
+    if (p.schedule.dueDay) p.schedule.dueDay = studyDay(p.schedule.due, state.settings.dayStart);
+  }
+  for (const r of state.reviews) r.at -= days * DAY;
+  edit(state);
+  fs.writeFileSync(file, JSON.stringify(state));
+  h.activate();
+}
+const reviewed = async (h, ...ids) => {
+  await h.generate(...ids.map(id => cards(id, `Question ${id}`)));
+  for (const id of ids) await h.grade({ propositionIds: [id] }, 4);
+};
+const scheduleOf = (h, id) => h.disk().propositions[id].schedule;
+
+test('implicit credit extends a reviewed card once per event, by its stability and maturity', async t => {
+  const h = harness(t, graph('p1'));
+  await reviewed(h, 'p1');
+  age(h, 10);
+  const before = scheduleOf(h, 'p1'), version = h.disk().propositions.p1.version;
+  assert.equal(before.state, 2);
+  const out = await h.call('apply-implicit-credit', { eventId: 'chat:1:check:a', at: Date.now(), credits: [{ propositionId: 'p1', weight: 1 }] });
+  const after = scheduleOf(h, 'p1');
+  const bonus = before.stability * 0.35; // matured: 10 days since a review of a ~8-day stability
+  assert.equal(out.applied.length, 1);
+  assert.ok(Math.abs(after.stability - (before.stability + bonus)) < 1e-6);
+  assert.equal(after.scheduled_days, before.scheduled_days + Math.round(bonus));
+  assert.equal(Math.round((after.due - before.due) / DAY), Math.round(bonus));
+  assert.equal(after.dueDay, studyDay(after.due, 4));
+  assert.equal(after.last_review, before.last_review, 'an implicit credit is not a review');
+  assert.equal(h.disk().reviews.length, 1);
+  assert.equal(h.disk().propositions.p1.version, version + 1);
+  assert.deepEqual(h.disk().implicitReceipts, ['chat:1:check:a']);
+  const again = await h.call('apply-implicit-credit', { eventId: 'chat:1:check:a', at: Date.now(), credits: [{ propositionId: 'p1', weight: 1 }] });
+  assert.equal(again.duplicate, true);
+  assert.deepEqual(scheduleOf(h, 'p1'), after);
+});
+
+test('implicit credit takes the strongest success of a study day, not the sum, and scales young cards down', async t => {
+  const h = harness(t, graph('p1', 'p2'));
+  await reviewed(h, 'p1', 'p2');
+  age(h, 10);
+  const start = scheduleOf(h, 'p1').stability;
+  const now = Date.now();
+  await h.call('apply-implicit-credit', { eventId: 'e1', at: now, credits: [{ propositionId: 'p1', weight: 0.4 }] });
+  assert.ok(Math.abs(scheduleOf(h, 'p1').stability - start * (1 + 0.35 * 0.4)) < 1e-6);
+  await h.call('apply-implicit-credit', { eventId: 'e2', at: now + 1000, credits: [{ propositionId: 'p1', weight: 1 }] });
+  assert.ok(Math.abs(scheduleOf(h, 'p1').stability - start * 1.35) < 1e-6, 'the day keeps the strongest credit');
+  const weaker = await h.call('apply-implicit-credit', { eventId: 'e3', at: now + 2000, credits: [{ propositionId: 'p1', weight: 0.2 }] });
+  assert.deepEqual(weaker.applied, []);
+  assert.deepEqual(h.disk().implicitReceipts, ['e1', 'e2'], 'nothing applied, no receipt');
+  // A card reviewed one day ago is young: a small share of the credit.
+  age(h, 0, state => { state.propositions.p2.schedule.last_review = Date.now() - DAY - 1000; });
+  const young = scheduleOf(h, 'p2');
+  await h.call('apply-implicit-credit', { eventId: 'e4', at: Date.now(), credits: [{ propositionId: 'p2', weight: 1 }] });
+  const maturity = Math.max(0.15, (DAY + 1000) / DAY / young.stability);
+  assert.ok(Math.abs(scheduleOf(h, 'p2').stability - young.stability * (1 + 0.35 * maturity)) < 1e-4);
+});
+
+test('implicit credit leaves new, learning, same-day, later-reviewed, leech and archived cards alone', async t => {
+  const h = harness(t, graph('fresh', 'today', 'leech', 'gone', 'later', 'learning'));
+  await h.generate(cards('fresh', 'Fresh question'));
+  await reviewed(h, 'today', 'leech', 'gone', 'later');
+  await h.generate(cards('learning', 'Learning question'));
+  await h.grade({ propositionIds: ['learning'] }, 3);
+  assert.notEqual(scheduleOf(h, 'learning').state, 2);
+  const credit = (eventId, propositionId, at = Date.now()) => h.call('apply-implicit-credit', { eventId, at, credits: [{ propositionId, weight: 1 }] });
+  // Reviewed on the success's study day.
+  assert.deepEqual((await credit('a', 'today')).applied, []);
+  age(h, 10, state => {
+    // Two Again in the last 14 days: a leech.
+    const sample = state.reviews.find(r => r.propositionId === 'leech');
+    for (const days of [3, 5]) state.reviews.push({ ...sample, id: randomUUID(), requestId: randomUUID(), rating: 1, at: Date.now() - days * DAY });
+  });
+  h.graph = graph('fresh', 'today', 'leech', 'later', 'learning');
+  for (const [eventId, id] of [['b', 'fresh'], ['c', 'leech'], ['d', 'gone'], ['e', 'learning'], ['f', 'missing']]) {
+    assert.deepEqual((await credit(eventId, id)).applied, [], id);
+  }
+  // A success older than the card's last review.
+  assert.deepEqual((await credit('g', 'later', Date.now() - 11 * DAY)).applied, []);
+  assert.equal(h.disk().implicitReceipts, undefined);
+  assert.equal((await credit('h', 'today')).applied.length, 1, 'ten days later the same card takes it');
+});
+
+test('implicit credit caps stability at 180 days and validates its input', async t => {
+  const h = harness(t, graph('p1'));
+  await reviewed(h, 'p1');
+  age(h, 200, state => { state.propositions.p1.schedule.stability = 170; });
+  await h.call('apply-implicit-credit', { eventId: 'cap', at: Date.now(), credits: [{ propositionId: 'p1', weight: 1 }] });
+  assert.equal(scheduleOf(h, 'p1').stability, 180);
+  assert.deepEqual((await h.call('apply-implicit-credit', { eventId: 'cap2', at: Date.now() + 5, credits: [{ propositionId: 'p1', weight: 1 }] })).applied, []);
+  const before = h.disk();
+  for (const input of [{}, { eventId: ' ', at: Date.now(), credits: [] }, { eventId: 'x', at: 'now', credits: [] },
+    { eventId: 'x', at: Date.now() + 10 * DAY, credits: [] }, { eventId: 'x', at: Date.now(), credits: {} },
+    { eventId: 'x', at: Date.now(), credits: [{ propositionId: 'p1', weight: 0 }] }, { eventId: 'x', at: Date.now(), credits: [{ propositionId: 'p1', weight: 1.5 }] },
+    { eventId: 'x', at: Date.now(), credits: [{ weight: 1 }] }]) {
+    await assert.rejects(h.call('apply-implicit-credit', input));
+  }
+  assert.deepEqual(h.disk(), before);
+});
