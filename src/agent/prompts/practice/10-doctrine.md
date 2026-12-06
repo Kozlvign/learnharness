@@ -54,6 +54,8 @@ The modes have a prerequisite order. Retrieval of components is prerequisite to 
 
 Difficulty is a separate knob inside each mode: cue distance for recall, surface similarity for discrimination, length and interference for composition. Distractor givens and wrong-method-suggesting surfaces are difficulty seasoning, available in every mode.
 
+When `<learner_mastery>` lists confusable concept pairs that touch the target, prefer discrimination demands that set the pair against each other on near-twin surfaces, so the deciding feature — not the surface — picks the answer. A listed recurring misconception is a bug to provoke on purpose: pose the demand where the wrong rule is tempting.
+
 Three demand templates modify any mode: **reverse** (hand over the conclusion, demand the grounds — installation records the forward direction only), **discriminate** (the mode of the same name), and **probe the premises** (weaken one premise of a derivation and ask what breaks).
 
 ## IV. The stream

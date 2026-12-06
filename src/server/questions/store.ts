@@ -35,6 +35,7 @@ import {
 	type QuestionTopic,
 } from "../../core/questions/contract.ts";
 import { questionStatsOf, type QuestionStats } from "../../core/questions/filter.ts";
+import type { MasteryVaccination } from "../../core/mastery/bugs.ts";
 import {
 	QUESTION_SIDE_MESSAGES_MAX,
 	type QuestionJob,
@@ -145,6 +146,14 @@ function parseRun(raw: unknown): QuestionRun | null {
 
 function emptyBank(): QuestionBankFile {
 	return { version: QUESTIONS_STORE_VERSION, questions: [], topics: [], notebooks: [], runs: [] };
+}
+
+/** The discrimination vaccines finished (mastery/bugs.ts): the runs with a
+ *  pair, at their end. */
+export function readMasteryVaccinations(): MasteryVaccination[] {
+	return readBank()
+		.runs.filter((run) => run.vaccinePairId && run.finishedAt)
+		.map((run) => ({ pairId: run.vaccinePairId!, at: run.finishedAt! }));
 }
 
 /** The bank as stored (a cached copy: never mutate it, use `mutateBank` or

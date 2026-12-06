@@ -30,7 +30,7 @@ import { findTool } from "./tools/find.ts";
 import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
 // Fork: worked examples (docs/worked-examples.md).
-import { workedExampleTool } from "./tools/worked-example.ts";
+import { createWorkedExampleTool, workedExampleTool, type WorkedExampleScaffoldReader } from "./tools/worked-example.ts";
 // Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 import { explainerTool } from "./tools/explainer.ts";
 import { healToolRecord } from "./tools/heal.ts";
@@ -477,6 +477,10 @@ export interface TeacherToolContext extends PlanToolContext {
 	spawn: (job: JobRecord, input: ResearchInput | DemoInput | VisualInput | PdfInput) => void;
 	/** Retained search-status seam; research dispatch is available keylessly. */
 	searchAvailable?: () => boolean;
+	/** Fork (docs/worked-examples.md, "Fading and subgoals"): the scaffold the
+	 *  learner's mastery prescribes for a node, kept in the worked_example
+	 *  record for the audit. Absent in tests. */
+	workedExampleScaffoldOf?: WorkedExampleScaffoldReader;
 }
 
 /**
@@ -543,7 +547,7 @@ export function createTeacherTools(
 			show_image: createShowImageTool(ctx),
 			// Fork: worked examples (docs/worked-examples.md): teacher only,
 			// always on — a problem solved step by step, steps hidden at first.
-			worked_example: workedExampleTool,
+			worked_example: ctx.workedExampleScaffoldOf ? createWorkedExampleTool({ scaffoldOf: ctx.workedExampleScaffoldOf }) : workedExampleTool,
 			// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 			explainer: explainerTool,
 			...planTools(ctx),

@@ -14,6 +14,8 @@
 
 import { computeFreshness, isMasterySpaced, type FreshnessCalibration } from "../mastery/freshness.ts";
 import type { MasteryEntityState } from "../mastery/contract.ts";
+import type { MasteryDag } from "../mastery/dag.ts";
+import { retrievabilityTargetsOf } from "../mastery/fire.ts";
 import {
 	QUESTION_DIFFICULTIES,
 	QUESTION_KINDS,
@@ -123,6 +125,8 @@ export interface QuestionFilterContext {
 		dayKeyOf: (ms: number) => string;
 		/** The learner's calibrated FSRS curve (aging reads R(t)). */
 		calibration?: FreshnessCalibration | null;
+		/** The prerequisite DAG: each entity's own R target (fire.ts). */
+		dag?: MasteryDag | null;
 	};
 }
 
@@ -232,7 +236,7 @@ export function inSmartNotebook(question: QuestionRecord, id: SmartNotebookId, c
 						isMasterySpaced(state.proficientAt!, new Date(mastery.nowMs).toISOString(), mastery.dayKeyOf)
 					);
 				}
-				const freshness = computeFreshness(state, mastery.nowMs, mastery.calibration);
+				const freshness = computeFreshness(state, mastery.nowMs, mastery.calibration, retrievabilityTargetsOf(mastery.dag, key));
 				return freshness !== null && freshness.state !== "fresh";
 			});
 		}

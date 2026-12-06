@@ -48,8 +48,8 @@ describe("mastery DAG: edges", () => {
 	it("a single-plan session gives its tree's edges", () => {
 		const edges = planDagEdges("chat_1", { tree: tree(["a", "b", "c"], [["a", "b"], ["b", "c"], ["x", "c"]]) });
 		assert.deepEqual(edges, [
-			{ from: "plan:chat_1:a", to: "plan:chat_1:b" },
-			{ from: "plan:chat_1:b", to: "plan:chat_1:c" },
+			{ from: "plan:chat_1:a", to: "plan:chat_1:b", kind: "plan-tree" },
+			{ from: "plan:chat_1:b", to: "plan:chat_1:c", kind: "plan-tree" },
 		]);
 	});
 
@@ -86,8 +86,8 @@ describe("mastery DAG: edges", () => {
 
 	it("each chain's premises are prerequisites of its conclusion", () => {
 		assert.deepEqual(graphDagEdges([{ premises: ["n_a", "n_b"], conclusion: "n_c" }, { premises: ["n_c"], conclusion: "n_c" }]), [
-			{ from: "graph:n_a", to: "graph:n_c" },
-			{ from: "graph:n_b", to: "graph:n_c" },
+			{ from: "graph:n_a", to: "graph:n_c", kind: "graph-chain" },
+			{ from: "graph:n_b", to: "graph:n_c", kind: "graph-chain" },
 		]);
 	});
 

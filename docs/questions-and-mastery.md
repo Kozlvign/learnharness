@@ -65,13 +65,11 @@ R(t) = (1 + F·t / S)^(−c), with F = 0.9^(−1/c) − 1, so R(S) = 90% for any
 
 `S` is the topic's **stability** in days. The three states are bands of R:
 
-<<<<<<< HEAD
-**Implicit refresh.** An independent, calibrated success (not a guess, not a verbatim repeat), at rung 4+ or on a topic already proficient, also refreshes the topic's prerequisites up to three levels up. Their last-success mark moves forward by 40% of their half-life one level up, 20% two levels up and 10% three levels up, never past the success itself. Only prerequisites familiar or above, with no open gap and no active regression, are refreshed: the credit never hides a real gap. Their stage does not change. The same success also extends the [flashcards](#flashcards) of the propositions it covers.
-=======
 - `fresh` while R ≥ 90% (up to `t = S`);
 - `aging` while R ≥ 78% (up to `t ≈ 2.74·S` with the default curve);
 - `due` below 78%. `dueAt` is when R reaches 78%.
->>>>>>> origin/main
+
+These are the default bands. A topic inside the prerequisite DAG is kept at bands set by how much builds on it ([dynamic R target](#implicit-repetition-and-centrality)).
 
 The stability starts at 3 days for familiar, 7 for proficient and 14 for mastered (reaching a stage never lowers it). It then follows FSRS-4.5 with its published weights, together with a difficulty `D` from 1 to 10 (5 to start):
 
@@ -83,9 +81,49 @@ The stability starts at 3 days for familiar, 7 for proficient and 14 for mastere
 
 **Calibration.** Once you have 12 spaced retests, the curve the views read is fitted to them: the decay `c` (0.2–0.9) and a stability scale `α` (0.5–2, read as α·S) that minimize the log-loss of whether each retest held, pulled toward the defaults so a few retests cannot bend it far. When the fit is no better than the default curve, the default stands. It is refitted after every 5 new retests. The replay itself always uses the default curve; only the views, the challenge order and the radar read the calibrated one.
 
-**Implicit refresh.** An independent success that is not a guess, at rung 4+ or on a topic already proficient, also refreshes the topic's direct prerequisites that are proficient or mastered. Their last-success mark moves forward by 35% of their stability, never past the success itself. Their stage does not change.
+**Implicit refresh.** An independent, calibrated success (not a guess, not a verbatim repeat), at rung 4+ or on a topic already proficient, also credits the prerequisites it rests on, up to four levels up, by weighted paths ([FIRe](#implicit-repetition-and-centrality)). Their stage does not change. The same success also extends the [flashcards](#flashcards) of the propositions it covers.
 
 **Retests.** A graded answer on a proficient or mastered topic, spaced from its last success, is a retest. It "held" when it was correct without heavy help. Each records the stability and difficulty before it. Retention reports group retests by how long it had been (up to 3, 7, 30 days, and longer) and by how far along their own curve they came (`t / S` up to 0.5, 1, 2, 4, and beyond), and carry the calibration.
+
+## Implicit repetition and centrality
+
+`src/core/mastery/fire.ts`. Pure and deterministic; it reads the prerequisite DAG and never moves a stage.
+
+**FIRe (fractional implicit repetition).** An advanced success (above) credits the prerequisites it rests on, up to four levels up:
+
+- Each DAG edge has an encompassing weight by where it comes from: a plan tree's edge 0.55, a graph chain's premise 0.50, an Atlas `requires` edge 0.35 (0.50 for an edge stored before kinds existed).
+- A path's weight is the product of its edges'. Paths under 5% are dropped.
+- The paths that reach one prerequisite combine as a noisy-OR, 1 − Π(1 − w), capped at 65%: implicit credit never stands in for direct evidence.
+- The credit moves the prerequisite's freshness anchor forward by that share of its stability, never past the success.
+- On a proficient or mastered prerequisite credited after real spacing, the stability also grows by at most 20% × weight × maturity (time since its anchor over its stability, held between 0.15 and 1).
+- Only prerequisites familiar or above, with no open gap and no active regression, are credited: the credit never hides a real gap.
+
+**Knockout.** The other hand: a structural miss, a regression from proficient or mastered, or a newly opened gap on a prerequisite raises an alert on what builds on it, two levels down (`prereqAlertAt`, with its source and distance). The alerted entity's stability is capped at 5 days one level down and 10 two levels down, so it comes back for a check soon. No stage moves. An independent calibrated success on the entity, or the prerequisite's own recovery (back at its peak with no open gap), clears the alert. Alerted topics come right after linked-concept misses in a mastery challenge.
+
+**Centrality and the dynamic R target.** How much builds on a topic sets the retrievability it is kept at:
+
+| Tier | Rule | Fresh from | Due below |
+|---|---|---|---|
+| Fundamental | 2+ direct or 3+ transitive dependents | 94% | 86% |
+| Intermediate | at least one dependent | 90% | 78% |
+| Leaf | prerequisites, no dependent | 85% | 72% |
+| Outside the DAG | no edge | 90% | 78% |
+
+Freshness, the mastery challenge's order, the radar's `due` and the views all read the topic's own bands.
+
+## Exam deadlines
+
+`src/core/mastery/deadline.ts`, the **Exam deadlines** card on the Mastery map.
+
+A deadline is a day, a scope (a course with its Atlas, or a bank root topic) and a target retrievability (90% by default, 75–97%). The exam is at 09:00 local time on its day. Up to 20 deadlines are kept in the mastery settings.
+
+For each topic in scope with a memory state (familiar or above):
+
+- **R at the exam** if nothing is reviewed before;
+- **R at the exam if reviewed now:** one successful FSRS `good` step, then the curve read from now;
+- the **marginal gain** is the difference, weighted by centrality (fundamental 1.35, intermediate 1.0, leaf 0.8).
+
+The card shows each exam's countdown, the mean expected R on the day over the tracked topics, how many reach it below target and the reviews worth the most. Topics that already reach the exam above target are left alone; topics below familiar are counted as not yet learned. **Review for exam** starts a mastery challenge kept to the deadline's scope (`deadlineId`), titled `Exam review: <title>`. While any deadline is ahead, every mastery challenge puts the topics that reach an exam below target first among the aging ones, by gain on the day.
 
 ## Fluency (automaticity)
 
@@ -145,7 +183,7 @@ The Flashcards plugin and the ledger feed each other (`src/server/mastery/flashc
 | Cards | Weight |
 |---|---|
 | The success's propositions, and the propositions [linked](#linked-concepts) to its entities | 1 |
-| Their prerequisites one, two and three levels up | 0.40, 0.20, 0.10 |
+| Their prerequisites up to four levels up | Their [FIRe](#implicit-repetition-and-centrality) weight (at most 0.65) |
 
 The plugin decides what a card takes:
 
@@ -156,6 +194,48 @@ The plugin decides what a card takes:
 - Each success applies once, even after the ledger is rebuilt: the plugin keeps the last 2,000 (`implicitReceipts`). The first backfill sends nothing, so old work never moves today's cards.
 
 A disabled or missing Flashcards plugin is not an error: the cards keep their schedule.
+
+## Triage sprints
+
+`src/core/questions/triage.ts`. Perceptual drills that train recognizing a problem's structure fast, without solving it.
+
+A **triage item** is a multiple-choice question with `triage` metadata, tagged `triage` and `triage:<subtype>`:
+
+| Subtype | It asks | Target time |
+|---|---|---|
+| `first_move` | Which principle or first step this problem calls for | 12 s |
+| `surface_trap` | Which of two near-twin stems needs which method | 15 s |
+| `dead_end` | Which tempting approach goes nowhere, and why | 12 s |
+
+A question may also carry its own target (3–60 s) and the structural axis it tests (principle, constraint, first step, viability, isomorphism); generated items set them. The editor marks a multiple-choice question as a triage item of a subtype.
+
+A **sprint** (**Triage sprint** on the bank, for the topic or linked idea filtered, else the whole bank) takes 15 items by default (up to 40): never-answered ones first, then the ones answered longest ago, balanced across subtypes and concepts, and two in a row differ in concept and subtype whenever the pool allows. With fewer than 6 items in scope it writes them instead (a Commit & Check job of rung 2–3 multiple-choice triage items). The runner names the item's subtype and shows a calm bar that fills up to its target time (never a countdown); the report adds accuracy, the median time, the share right within the target, the speed change from the first half to the second, and each subtype's numbers.
+
+**In the ledger** a triage hit is light evidence:
+
+- it counts toward familiar only (0.45 of a normal item, less when unsure or helped), never toward proficient or mastered, and never as proof of production;
+- on a topic familiar or above it nudges freshness by 25% of the stability, never FSRS growth;
+- its time feeds a separate **perceptual fluency** axis (against the item's target), not the production fluency above;
+- it does not clear alerts, leeches or a regression, does not refresh prerequisites, earns no linked-concept credit and is not a retest.
+
+## Confident misses
+
+`src/core/mastery/bugs.ts`, `src/server/questions/reconsolidation.ts`. A miss answered with certainty (confidence band `certain`, not "I don't know") is the most correctable kind once the wrong rule is out in the open. No model runs without a click.
+
+**Autopsy.** Under a sure-and-wrong answer in the bank, a short card asks for the rule you assumed, the bug's name (your known bugs as chips) and, optionally, the idea you confused it with (topics, plan nodes, propositions). It never blocks: Enter and → still move on, and **Not now** hides it. Saving re-records the answer's evidence with the autopsy (same dedupe key; the grade is unchanged). In teaching, the tutor asks which rule was used and records the same fields with `record_check_verdict`; without a bug slug, the check's gap slug stands in. The teaching audit counts confident misses and autopsies (L6, [rigor.md](rigor.md)).
+
+**Reconsolidation.** A confident miss opens a two-window task on its first topic:
+
+1. **Window 1:** from 15 minutes after the miss (best within 6 hours).
+2. **Window 2:** from 24 hours after window 1 passes (best within 72 hours).
+
+A window passes on a correct answer to an unseen twin: no help, not given away, not "I don't know", stated as unsure or certain (not a guess), not a triage item, not a flashcard. A new confident miss on the topic restarts the task; the items already used stay excluded. Each task is `scheduled`, `ready` or `overdue`. A banner over the bank (and on the Mastery map) lists the due ones: **Start reconsolidation** builds a check with one unseen twin per task (never answered in the last 24 hours, preferring never-answered items, then the bug's tag, then a link to the confused idea), with confidence required. A task with no twin in the bank offers **Generate twin**: a job of 2 structural twins of the missed question, of its format and rung, tagged `reconsolidation-twin`.
+
+**Personal Bug Library.** The autopsies grouped by bug: how often it happened, how many were confident, the topics it touched and the last rules assumed. A bug is resolved when every topic it touched has a resolved reconsolidation after its last occurrence there and no open task; a new occurrence reactivates it.
+
+**Confusable pairs.** Each "confused with" is an A↔B edge (`A|B`, sorted). From 2 confusions a pair is due a **discrimination vaccine**: with 2+ items of each idea in the bank, an alternating run of up to 8, as a mixed context; otherwise two jobs of 3 contrastive multiple-choice items, one per idea, tagged `discrimination-vaccine`. A finished vaccine run marks the pair vaccinated until it is confused again.
+
+The `<learner_mastery>` digest lists the recurring bugs and the confusable pairs relevant to the session, so the tutor names the bug and contrasts the pair before it bites again.
 
 ## Sources of evidence
 
@@ -202,16 +282,10 @@ Everything lives under `<data>/mastery/`:
 | File | Content |
 |---|---|
 | `events.jsonl` | Append-only evidence, one event per line. A later line with the same dedupe key replaces an earlier one (regrades). A torn line is skipped. |
-<<<<<<< HEAD
 | `entities.json` | Entity snapshots (titles survive deletion), each teaching session's plan edges, and the [linked concepts](#linked-concepts). |
 | `sync.json` | Each session file's last folded signature, the flashcards file's, the reset cutoff, backfill and sync dates. |
-| `snapshot.json` | The last replay (a cache, rebuilt freely, written off the request path; [performance.md](performance.md)). |
-=======
-| `entities.json` | Entity snapshots (titles survive deletion) and each teaching session's plan edges. |
-| `sync.json` | Each session file's last folded signature, the reset cutoff, backfill and sync dates. |
-| `snapshot.json` | The last replay and the FSRS calibration (a cache, rebuilt freely). |
->>>>>>> origin/main
-| `settings.json` | On/off. |
+| `snapshot.json` | The last replay and the FSRS calibration (a cache, rebuilt freely, written off the request path; [performance.md](performance.md)). |
+| `settings.json` | On/off and the [exam deadlines](#exam-deadlines). |
 
 ## API
 
@@ -219,11 +293,11 @@ Reads follow the same-origin rule. Writes also need the header `x-learnharness-m
 
 | Route | Purpose |
 |---|---|
-| `GET /api/mastery/overview[?kind=&chatId=]` | Every entity with its stage and freshness, counts per kind and freshness, the root-cause radar. |
+| `GET /api/mastery/overview[?kind=&chatId=]` | Every entity with its stage and freshness, counts per kind and freshness, the root-cause radar, the exam deadlines' projections (`deadlines`) and the [Personal Bug Library](#confident-misses) (`bugLibrary`). |
 | `GET /api/mastery/entity/<key>[?limit=]` | One entity: its events and transitions (newest first), prerequisites, dependents, root cause. |
 | `GET /api/mastery/timeline[?days=&direction=&overconfident=1&kind=&chatId=&limit=&weeks=]` | Transitions, weekly stage distribution, calibration, miss profile, retention. |
 | `POST /api/mastery/backfill` | `{ force?, rebuild? }`: fold now (refused with 409 while off). |
-| `GET`/`PATCH /api/mastery/settings` | `{ enabled }`. |
+| `GET`/`PATCH /api/mastery/settings` | `{ enabled?, deadlines? }`. `deadlines` replaces the list (`[]` clears it); each is `{ id, scopeKind: "chat" \| "topic", scopeId, title, targetDate: "YYYY-MM-DD", targetR? }`. |
 | `DELETE /api/mastery/reset` | Clear the ledger; record only new work. |
 
 Every change is announced on the server event bus as `mastery-changed`.
@@ -285,7 +359,7 @@ The panel on the left lists all questions, the smart notebooks, your notebooks, 
 
 ### Runs
 
-Each practice session is a **run**, with one of four modes:
+Each practice session is a **run**, with one of five modes:
 
 | Mode | Questions | Feedback |
 |---|---|---|
@@ -293,15 +367,17 @@ Each practice session is a **run**, with one of four modes:
 | Exam | A seeded random sample, topics interleaved | At the end |
 | Mastery challenge | One question per topic, by priority (below) | After each answer |
 | Prerequisite check (`root_cause`) | Two questions per prerequisite the radar suspects behind a topic's misses, nearest first | After each answer |
+| Triage sprint (`triage`) | [Triage items](#triage-sprints), concepts and subtypes interleaved | After each answer |
 
 A **mastery challenge** takes 8 topics by default, in this order:
 
 1. topics that regressed;
 2. [flashcard leeches](#flashcards);
 3. topics missed in a [linked concept](#linked-concepts);
-4. fragile ones (attempted or familiar);
-5. proficient ones ready to become mastered;
-6. mastered or proficient ones that are aging or due.
+4. topics whose prerequisite was [knocked out](#implicit-repetition-and-centrality);
+5. fragile ones (attempted or familiar);
+6. proficient ones ready to become mastered;
+7. mastered or proficient ones that are aging or due by their own R target (lowest R first; under an [exam deadline](#exam-deadlines), the ones reaching the exam below target first).
 
 **Gate-aware selection.** For each topic it picks the question whose correct, independent, confident answer can move the topic through its next gate (`computeNextGate`). The gate becomes a spec (`deriveGateSpec`, `src/core/questions/challenge.ts`):
 
@@ -341,7 +417,7 @@ After answering you see:
 - the commentary;
 - how your mastery changed.
 
-You can name or change the type of miss, write a note and flag the question.
+You can name or change the type of miss, write a note and flag the question. After a confident miss, an optional [autopsy](#confident-misses) card asks for the rule you assumed.
 
 In an exam, answers are saved as drafts you can change until you finish. The timer is calm and can be hidden; when time runs out the exam finishes on its own (the server accepts answers for 30 more seconds). Open-ended answers are graded by you after the exam, from the report.
 
@@ -397,10 +473,14 @@ Reads follow the same-origin rule. Writes also need the header `x-learnharness-q
 | `POST /api/questions/runs/<id>/answer` | `{ questionId, answer, confidence?, hintsRevealed, glossaryReveals, elapsedMs, selfGrade? }`. |
 | `POST /api/questions/runs/<id>/finish` | Finish; an exam is graded now. |
 | `POST /api/questions/runs/<id>/grade` | `{ questionId, selfGrade }`: an open-ended exam answer. |
-| `PATCH /api/questions/attempts/<id>` | `{ selfGrade }` or `{ missClass }`. |
+| `PATCH /api/questions/attempts/<id>` | `{ selfGrade }`, `{ missClass }` or, on a miss, `{ autopsy: { assumedRule?, bugSlug?, confusedWithKey? } \| null }` ([confident misses](#confident-misses)). |
 | `GET`/`PATCH /api/questions/settings` | `{ requireConfidence }`. |
-| `GET /api/questions/links?q=` | Plan nodes and propositions to link. |
+| `GET /api/questions/links?q=[&topics=1]` | Plan nodes and propositions to link (and bank topics, with `topics=1`). |
 | `POST /api/questions/gate-generate` | `{ entityKey, title?, gateSpec?, count? }`: a Commit & Check job of 3 items (up to 10) able to close the topic's next gate; without `gateSpec` it is derived from the ledger. Returns `{ job }`. |
+| `POST /api/questions/triage-sprint` | `{ entityKeys?, topicIds?, chatId?, subtypes?, size?, forceGenerate?, title? }`: a [triage sprint](#triage-sprints). With 6+ triage items in scope it starts at once (`201 { kind: "run" }`); otherwise it writes `size` (15) triage items about the scope (`202 { kind: "job" }`). |
+| `POST /api/questions/reconsolidation-run` | `{ taskIds? }`: a check with an unseen twin per due [reconsolidation](#confident-misses) task, confidence required. `201 { run, missingTwins }`, or `200 { run: null, missingTwins }` when no due task has a twin. |
+| `POST /api/questions/reconsolidation-twin` | `{ taskId }`: a job of 2 structural twins of the missed question. `202 { job }`. |
+| `POST /api/questions/discrimination-vaccine` | `{ pairId }` or `{ entityA, entityB }`, `forceGenerate?`: with 2+ items of each idea it starts an alternating run (`201 { kind: "run" }`); otherwise two contrastive jobs of 3 (`202 { kind: "job", job, jobs }`). |
 | `POST /api/questions/fluency-drill` | `{ entityKey, title?, forceGenerate? }`: a 5-item fluency drill. With 3+ quick questions about the topic in the bank (rung ≤ 2, or tagged `fluency-drill`) it starts at once (`201 { kind: "run" }`); otherwise it generates 5 atomic rung 1–2 multiple-choice items (`202 { kind: "job" }`). |
 
 Every change is announced on the server event bus as `questions-changed`.
@@ -462,6 +542,8 @@ The **Mastery** door in the sidebar opens `/mastery` (sibling to `/questions`), 
    - **Mastery challenge banner:** summarizes today's actionable topics (slipped, fragile, ready to master after 12h+ spacing, fading) with a 1-click **Start mastery challenge** button that launches a mixed run in `/questions`.
    - **Root-cause radar:** highlights topics failing recently alongside their suspected DAG prerequisites (`unverified`, `fragile`, `familiar-only`, `due`, `open-gap`) with a 1-click **Check prerequisites** button (`mode: "root_cause"`).
    - **Khan-inspired Mastery Strips:** compact stage blocks (`not_started` → `attempted` → `familiar` → `proficient` → `mastered` with crown), orthogonal freshness dots (`aging`/`due`), a thin retention bar colored by R(t), and regression/overconfidence markers, grouped by **Courses / Atlas → Plans**, **Bank topics**, or **Knowledge Graph propositions**, with instant search, quick filters (including **Slow fundamentals**), and a **Strips / Labels** toggle. Tooltips and labels show R(t), the stability and the fluency.
+   - **Exam deadlines:** each exam's countdown, the mean expected R on the day, the reviews worth the most and **Review for exam**, with an inline editor ([Exam deadlines](#exam-deadlines)).
+   - **Reconsolidation and vaccine banners:** the reconsolidation checks due with **Start reconsolidation**, and the confusable pairs due a **Vaccine** ([Confident misses](#confident-misses)).
    - **Topics that need better questions:** the gaps of the last challenge or prerequisite check, with what each gate needs and **Generate gate items**.
    - **Entity detail drawer (`?entity=<key>`):** clicking any block opens its full stage/freshness/gap summary, a **Retrievability** meter (`86% · S = 14d · D = 4.6`, the recheck date and whether the curve is calibrated), a **Fluency** card (ratio, median time, dependents in the DAG), navigable DAG prerequisites & dependents, suspected root causes, direct links to **Practice in bank** (`/questions?topic=` or `?link=`), **Fluency drill (5)** (labored, or a fundamental not yet automatic), **Generate for next gate** (in the progress card), **Generate questions** (`/questions?generate=`), **Check prerequisites**, **Open course**, and full chronological transitions and evidence events (with each answer's time).
 2. **Evolution (`?tab=evolution`):**
@@ -470,6 +552,7 @@ The **Mastery** door in the sidebar opens `/mastery` (sibling to `/questions`), 
    - Weekly stacked SVG progression chart across the 5 stages.
    - **Confidence calibration** (Guess / Unsure / Certain bands + Teaching slider bins) comparing stated certainty against actual accuracy.
    - **Why mistakes happen** breakdown by `missClass`, `"I don't know"`, and `Sure and wrong`.
+   - **Personal Bug Library:** recurring bugs (count, confident misses, the rules assumed, resolved or active) and confusable pairs with **Vaccine**.
    - **Spaced retention & study effort:** retest hold rates across elapsed buckets (`≤3d`, `4–7d`, `8–30d`, `>30d`) paired with monthly study time from `/api/study-time/stats`, and the **R(t) curve**: the default curve, the fitted one once calibrated, and the hold rate of retests by `t / S`, with the calibration status (`Calibrated on N re-tests` or `Collecting re-tests: n/12`).
 
 ### Ledger controls
@@ -478,7 +561,7 @@ The top-bar settings strip toggles automatic mastery recording, triggers manual 
 ## Deep ecosystem integration (M5)
 
 ### Silent verdict for free-response `explain` checks
-- `src/agent/tools/check-verdict.ts` provides the silent `record_check_verdict` tool (`{ toolCallId, verdict: "correct" | "partial" | "incorrect", missClass?, note? }`) in the teacher registry.
+- `src/agent/tools/check-verdict.ts` provides the silent `record_check_verdict` tool (`{ toolCallId, verdict: "correct" | "partial" | "incorrect", missClass?, note?, bugSlug?, assumedRule?, confusedWithKey? }`) in the teacher registry. The last three are the miss's [autopsy](#confident-misses), on misses only.
 - It renders nothing in the chat transcript (`components/plugin-renderers.tsx`) and is omitted from session markdown exports (`src/core/session-markdown.ts`).
 - `src/core/atlas.ts` (`collectTeachSignalsLh` and `collectTeachSignalsView`) reads the real verdict when present while preserving full backward compatibility with older chats that have no verdict call.
 - `src/core/mastery/backfill.ts` (`teachMasteryEvents`) folds the verdict and optional `missClass` directly into the mastery ledger.

@@ -6,18 +6,25 @@
  * rung, says whether the entity is automatic, developing or labored. It
  * never changes a stage or an evidence weight.
  *
+ * Triage items (questions/triage.ts) feed a separate perceptual axis: how
+ * fast the structure is recognized, against the triage target (12 s, 15 s
+ * for a surface trap), so quick recognition never reads as fluent solving.
+ *
  * Pure; browser-safe.
  */
 
 import {
 	FLUENCY_RECENT_MAX,
+	PERCEPTUAL_FLUENCY_RECENT_MAX,
 	type MasteryEntityState,
 	type MasteryEvent,
 	type MasteryFluency,
 	type MasteryFluencySample,
+	type MasteryPerceptualFluency,
 	type FluencyState,
 } from "./contract.ts";
 import { outDegreeOf, type MasteryDag } from "./dag.ts";
+import { TRIAGE_TARGET_MS_DEFAULT, TRIAGE_TARGET_MS_SURFACE_TRAP, triageDefaultTargetMs } from "../questions/triage.ts";
 
 /** The time an independent answer is expected to take, by format, in ms. */
 export const FLUENCY_EXPECTED_MS_BY_FORMAT: Readonly<Record<"tf" | "mcq" | "open", number>> = {
@@ -105,4 +112,54 @@ export function computeFluency(state: Pick<MasteryEntityState, "key" | "recentFl
 
 export function isFundamentalDegree(degree: { direct: number; transitive: number }): boolean {
 	return degree.direct >= FUNDAMENTAL_MIN_DIRECT_DEPENDENTS || degree.transitive >= FUNDAMENTAL_MIN_TRANSITIVE_DEPENDENTS;
+}
+
+// ─── perceptual fluency (triage items) ──────────────────────────────────────
+
+/** The time a triage item is expected to take: one structural decision… */
+export const FLUENCY_EXPECTED_MS_TRIAGE = TRIAGE_TARGET_MS_DEFAULT;
+/** …a surface trap compares two near-twin stems. */
+export const FLUENCY_EXPECTED_MS_TRIAGE_SURFACE_TRAP = TRIAGE_TARGET_MS_SURFACE_TRAP;
+/** The trend needs this many samples. */
+export const PERCEPTUAL_TREND_MIN_SAMPLES = 4;
+
+/** The perceptual sample of a timed triage answer, or null (not a triage
+ *  item, or its time is noise). The engine takes independent, non-guess
+ *  correct answers. */
+export function perceptualFluencySampleOf(
+	event: Pick<MasteryEvent, "at" | "elapsedMs" | "triageSubtype">,
+): MasteryFluencySample | null {
+	const elapsedMs = event.elapsedMs;
+	if (!event.triageSubtype) return null;
+	if (typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < FLUENCY_MIN_ELAPSED_MS) return null;
+	const expectedMs = triageDefaultTargetMs(event.triageSubtype);
+	const ratio = Math.min(FLUENCY_RATIO_MAX, Math.max(FLUENCY_RATIO_MIN, elapsedMs / expectedMs));
+	return { at: event.at, elapsedMs, expectedMs, ratio: Math.round(ratio * 1000) / 1000 };
+}
+
+/** Append a perceptual sample, keeping the newest PERCEPTUAL_FLUENCY_RECENT_MAX. */
+export function pushPerceptualFluencySample(samples: readonly MasteryFluencySample[], sample: MasteryFluencySample): MasteryFluencySample[] {
+	const next = [...samples, sample];
+	return next.length > PERCEPTUAL_FLUENCY_RECENT_MAX ? next.slice(next.length - PERCEPTUAL_FLUENCY_RECENT_MAX) : next;
+}
+
+/** The entity's perceptual fluency from its recent triage answers; null
+ *  without one. */
+export function computePerceptualFluency(state: Pick<MasteryEntityState, "recentPerceptualFluency">): MasteryPerceptualFluency | null {
+	const samples = (state.recentPerceptualFluency ?? []).slice(-PERCEPTUAL_FLUENCY_RECENT_MAX);
+	if (samples.length === 0) return null;
+	const ratio = Math.round(median(samples.map((sample) => sample.ratio)) * 1000) / 1000;
+	const out: MasteryPerceptualFluency = {
+		state: fluencyStateOf(ratio, samples.length),
+		ratio,
+		medianElapsedMs: Math.round(median(samples.map((sample) => sample.elapsedMs))),
+		samples: samples.length,
+	};
+	if (samples.length >= PERCEPTUAL_TREND_MIN_SAMPLES) {
+		const half = Math.floor(samples.length / 2);
+		const older = median(samples.slice(0, half).map((sample) => sample.elapsedMs));
+		const newer = median(samples.slice(samples.length - half).map((sample) => sample.elapsedMs));
+		out.trendMs = Math.round(newer - older);
+	}
+	return out;
 }

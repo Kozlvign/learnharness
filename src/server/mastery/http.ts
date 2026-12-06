@@ -3,14 +3,16 @@
  *
  *   GET    /api/mastery/overview[?kind=&chatId=]   every entity with its stage
  *                                                 and freshness, counts, the
- *                                                 root-cause radar
+ *                                                 root-cause radar, the
+ *                                                 Personal Bug Library
  *   GET    /api/mastery/entity/<key>[?limit=]      one entity's history
  *   GET    /api/mastery/timeline[?days=&direction=&overconfident=1&kind=&chatId=&limit=&weeks=]
  *                                                 transitions, stage series,
  *                                                 calibration, misses, retention
  *   POST   /api/mastery/backfill                   { rebuild?, force? }: fold now
  *   GET    /api/mastery/settings                   the settings
- *   PATCH  /api/mastery/settings                   { enabled? }
+ *   PATCH  /api/mastery/settings                   { enabled?, deadlines? } (deadlines
+ *                                                 replace the list; [] clears it)
  *   DELETE /api/mastery/reset                      clear the ledger; only new
  *                                                 work is recorded afterwards
  *
@@ -20,9 +22,12 @@
  */
 
 import {
+	MASTERY_DEADLINES_MAX,
 	MASTERY_ENTITY_KINDS,
 	MASTERY_HEADER,
 	parseEntityKey,
+	parseMasteryDeadline,
+	type MasteryDeadline,
 	type MasteryDirection,
 	type MasteryEntityKind,
 	type MasterySettings,
@@ -36,6 +41,9 @@ import {
 } from "../../core/mastery/views.ts";
 import { subscriptionRequestOrigin } from "../web-subscription-http.ts";
 import { backfillAttemptElapsedMsOnce } from "../questions/bank.ts";
+import { readMasteryVaccinations } from "../questions/store.ts";
+import { buildBugLibraryView, type BugLibraryView, type MasteryVaccination } from "../../core/mastery/bugs.ts";
+import { deadlineProjectionsOf } from "./deadlines.ts";
 import {
 	masterySnapshot,
 	readMasterySettings,
@@ -48,7 +56,8 @@ import {
 } from "./store.ts";
 
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
-const MAX_JSON = 4096;
+/** Settings carry the deadlines list. */
+const MAX_JSON = 32_768;
 const DIRECTIONS: readonly MasteryDirection[] = ["up", "down", "recovered", "reaffirmed"];
 
 function sameOrigin(request: Request): boolean {
@@ -112,6 +121,8 @@ export interface MasteryHttpDeps {
 	syncInfo(): MasterySyncInfo;
 	backfill(options: { force: boolean }): MasterySyncResult;
 	reset(options: { rebuild: boolean }): MasterySyncResult;
+	/** The finished discrimination vaccines (the bank's runs). */
+	vaccinations(): MasteryVaccination[];
 }
 
 const DEFAULT_DEPS: MasteryHttpDeps = {
@@ -127,6 +138,7 @@ const DEFAULT_DEPS: MasteryHttpDeps = {
 	syncInfo: () => readMasterySyncInfo(),
 	backfill: ({ force }) => syncMastery({ manual: true, force }),
 	reset: ({ rebuild }) => resetMastery({ rebuild }),
+	vaccinations: () => readMasteryVaccinations(),
 };
 
 export function createMasteryHttp(overrides: Partial<MasteryHttpDeps> = {}) {
@@ -151,8 +163,24 @@ export function createMasteryHttp(overrides: Partial<MasteryHttpDeps> = {}) {
 			const chatId = chatIdOf(params.get("chatId"));
 			if (kind === null) return error(`kind must be one of ${MASTERY_ENTITY_KINDS.join(", ")}.`, 400);
 			if (chatId === null) return error("Not a session id.", 400);
-			const overview = buildMasteryOverview(ledger(), deps.now(), { ...(kind ? { kind } : {}), ...(chatId ? { chatId } : {}) });
-			return json({ settings: deps.settings(), sync: deps.syncInfo(), ...overview });
+			const view = ledger();
+			const nowMs = deps.now();
+			const settings = deps.settings();
+			const overview = buildMasteryOverview(view, nowMs, { ...(kind ? { kind } : {}), ...(chatId ? { chatId } : {}) });
+			let deadlines: ReturnType<typeof deadlineProjectionsOf> = [];
+			try {
+				deadlines = deadlineProjectionsOf(view, settings.deadlines ?? [], nowMs);
+			} catch (err) {
+				console.error("[mastery] could not project the deadlines:", err);
+			}
+			// The library spans every course and session: it is not filtered.
+			let bugLibrary: BugLibraryView = { bugs: [], pairs: [], reconsolidation: [] };
+			try {
+				bugLibrary = buildBugLibraryView(view.events, nowMs, { vaccinations: deps.vaccinations() });
+			} catch (err) {
+				console.error("[mastery] could not build the bug library:", err);
+			}
+			return json({ settings, sync: deps.syncInfo(), ...overview, deadlines, bugLibrary });
 		},
 
 		/** GET /api/mastery/entity/<key>. */
@@ -218,6 +246,20 @@ export function createMasteryHttp(overrides: Partial<MasteryHttpDeps> = {}) {
 			if (body instanceof Response) return body;
 			if (body.enabled !== undefined && typeof body.enabled !== "boolean") return error("enabled must be a boolean.", 400);
 			const next: MasterySettings = { ...deps.settings(), ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}) };
+			if (body.deadlines !== undefined) {
+				if (!Array.isArray(body.deadlines) || body.deadlines.length > MASTERY_DEADLINES_MAX) {
+					return error(`deadlines must be a list of up to ${MASTERY_DEADLINES_MAX}.`, 400);
+				}
+				const deadlines: MasteryDeadline[] = [];
+				for (const raw of body.deadlines) {
+					const deadline = parseMasteryDeadline(raw);
+					if (!deadline) return error("Each deadline needs an id, a course or topic, a title and a valid date (target R 0.75–0.97).", 400);
+					if (deadlines.some((other) => other.id === deadline.id)) return error("Deadline ids must be unique.", 400);
+					deadlines.push(deadline);
+				}
+				if (deadlines.length > 0) next.deadlines = deadlines;
+				else delete next.deadlines;
+			}
 			return json({ settings: deps.saveSettings(next) });
 		},
 

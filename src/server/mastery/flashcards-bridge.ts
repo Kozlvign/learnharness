@@ -10,9 +10,11 @@
  *    lesson, practice, the bank) on a proposition, on an entity linked to
  *    it (bridge.ts) or on something it is a prerequisite of, asks the
  *    Flashcards plugin to push that proposition's next review out a little
- *    (`apply-implicit-credit`): weight 1 for the proposition itself, 0.40,
- *    0.20 and 0.10 one, two and three levels up. The plugin decides what
- *    a card can take (only cards in review, never a leech).
+ *    (`apply-implicit-credit`): weight 1 for the proposition itself, and
+ *    the FIRe weight of each prerequisite up to four levels up (fire.ts:
+ *    the edges' weights multiplied along each path, paths combined, at
+ *    most 0.65). The plugin decides what a card can take (only cards in
+ *    review, never a leech).
  *
  * The flashcards file is read where the plugin host keeps it, cached by its
  * signature. Nothing here loads the plugin runtime until a credit is sent.
@@ -31,16 +33,20 @@ import {
 	type MasteryEventDraft,
 	type MasteryOutcome,
 } from "../../core/mastery/contract.ts";
-import { IMPLICIT_REFRESH_SHARES, implicitRefreshTargets } from "../../core/mastery/dag.ts";
+import { IMPLICIT_REFRESH_SHARES } from "../../core/mastery/dag.ts";
 import { assistanceOf, confidenceBandOfEvent } from "../../core/mastery/engine.ts";
+import { computeFireWeights, fireGraphOf } from "../../core/mastery/fire.ts";
 import type { MasteryLedgerView } from "../../core/mastery/views.ts";
 import { safePluginDataDirectory } from "../../store/plugin-data-paths.ts";
 
 export const FLASHCARDS_PLUGIN_ID = "flashcards";
 /** The plugin operation that extends a card's schedule. */
 export const IMPLICIT_CREDIT_OPERATION = "apply-implicit-credit";
-/** A credit's weight by distance: the proposition itself, then one, two
- *  and three levels up. */
+/** The weight of a credit to the proposition itself (and linked ones). */
+export const FLASHCARD_DIRECT_CREDIT_WEIGHT = 1;
+/** @deprecated Prerequisites now take their FIRe weight (fire.ts). A
+ *  credit's weight by distance: the proposition itself, then one, two and
+ *  three levels up. */
 export const FLASHCARD_CREDIT_WEIGHTS = [1, ...IMPLICIT_REFRESH_SHARES] as const;
 
 // ─── reviews → evidence ─────────────────────────────────────────────────────
@@ -185,8 +191,8 @@ export function earnsImplicitCredit(event: MasteryEvent): boolean {
 }
 
 /** The plugin requests for these events: each success's propositions
- *  (its own and linked ones) at weight 1, their prerequisites up to three
- *  levels up at less. */
+ *  (its own and linked ones) at weight 1, their prerequisites up to four
+ *  levels up at their FIRe weight (fire.ts). */
 export function implicitCreditRequests(events: readonly MasteryEvent[], view: Pick<MasteryLedgerView, "dag" | "bridges">): ImplicitCreditRequest[] {
 	const out: ImplicitCreditRequest[] = [];
 	for (const event of events) {
@@ -196,12 +202,12 @@ export function implicitCreditRequests(events: readonly MasteryEvent[], view: Pi
 		const weights = new Map<string, number>();
 		for (const key of direct) {
 			const parsed = parseEntityKey(key);
-			if (parsed?.kind === "graph") weights.set(parsed.propositionId, FLASHCARD_CREDIT_WEIGHTS[0]);
+			if (parsed?.kind === "graph") weights.set(parsed.propositionId, FLASHCARD_DIRECT_CREDIT_WEIGHT);
 		}
-		for (const [key, depth] of implicitRefreshTargets([...direct], (key) => view.dag.prerequisites.get(key) ?? [])) {
+		for (const [key, credit] of computeFireWeights([...direct], fireGraphOf(view.dag))) {
 			const parsed = parseEntityKey(key);
 			if (parsed?.kind !== "graph" || weights.has(parsed.propositionId)) continue;
-			weights.set(parsed.propositionId, FLASHCARD_CREDIT_WEIGHTS[depth] ?? 0);
+			weights.set(parsed.propositionId, Math.round(credit.weight * 100) / 100);
 		}
 		const credits = [...weights].filter(([, weight]) => weight > 0).map(([propositionId, weight]) => ({ propositionId, weight }));
 		if (credits.length > 0) out.push({ eventId: event.dedupeKey, at: Date.parse(event.at), credits });

@@ -3,6 +3,7 @@
  * Tab 1 of /mastery: Mastery Map (fork feature, docs/questions-and-mastery.md — M4):
  *  - Mastery Challenge banner (today's slipped, fragile, ready-to-master, fading counts),
  *    with the topics the last challenge could not serve and 1-click gate items
+ *  - Exam deadlines card (countdown, E[R(T)], 1-click "Review for exam", inline editor)
  *  - Root-Cause Radar card (DAG prerequisite suspects + 1-click prerequisite check)
  *  - Khan-inspired Mastery Strips grouped by Courses/Atlas, Knowledge Graph, or Bank Topics
  */
@@ -14,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { MasteryOverviewResponse } from "./api";
+import { DeadlineOptimizerCard } from "./deadline-optimizer-card";
+import { HypercorrectionBanners } from "./bug-library-panel";
 import {
 	groupMasteryEntities,
 	KIND_LABEL,
@@ -37,6 +40,7 @@ const QUICK_FILTERS: readonly MasteryQuickFilter[] = [
 	"overconfident",
 	"gaps",
 	"fluency",
+	"prereq-alert",
 	"not_started",
 ];
 
@@ -47,9 +51,14 @@ export function MasteryMapTab({
 	selectedKey,
 	onSelectEntity,
 	onStartChallenge,
+	onReviewForExam,
+	onDeadlinesChanged,
 	onCheckPrerequisites,
 	busyAction,
 	gaps = [],
+	onReconsolidate,
+	onVaccine,
+	busyPairId,
 }: {
 	overview: MasteryOverviewResponse;
 	kindScope: MasteryEntityKind | "all";
@@ -57,10 +66,19 @@ export function MasteryMapTab({
 	selectedKey: string | null;
 	onSelectEntity(key: string): void;
 	onStartChallenge(): void;
+	/** A challenge aimed at one exam deadline. */
+	onReviewForExam(deadlineId: string): void;
+	/** The deadlines were saved: reload the overview. */
+	onDeadlinesChanged(): void;
 	onCheckPrerequisites(entityKey: string): void;
 	busyAction?: boolean;
 	/** Topics the last challenge or prerequisite check could not serve well. */
 	gaps?: readonly QuestionGap[];
+	/** A reconsolidation check over the due tasks (mastery/bugs.ts). */
+	onReconsolidate?(): void;
+	/** A discrimination vaccine for a confusable pair. */
+	onVaccine?(pairId: string): void;
+	busyPairId?: string | null;
 }) {
 	const [quickFilter, setQuickFilter] = useState<MasteryQuickFilter>("all");
 	const [query, setQuery] = useState("");
@@ -116,6 +134,28 @@ export function MasteryMapTab({
 					</div>
 				)}
 			</section>
+
+			<DeadlineOptimizerCard
+				projections={overview.deadlines ?? []}
+				deadlines={overview.settings.deadlines ?? []}
+				entities={overview.entities}
+				titleOf={(key) => byKey.get(key)?.title ?? key}
+				onSelectEntity={onSelectEntity}
+				onReviewForExam={onReviewForExam}
+				onChanged={onDeadlinesChanged}
+				busyAction={busyAction}
+			/>
+
+			{overview.bugLibrary && onReconsolidate && onVaccine && (
+				<HypercorrectionBanners
+					library={overview.bugLibrary}
+					titleOf={(key) => byKey.get(key)?.title ?? key}
+					onReconsolidate={onReconsolidate}
+					onVaccine={onVaccine}
+					{...(busyAction !== undefined ? { busyAction } : {})}
+					{...(busyPairId !== undefined ? { busyPairId } : {})}
+				/>
+			)}
 
 			{/* Root-Cause Radar */}
 			{overview.rootCauses.length > 0 && (

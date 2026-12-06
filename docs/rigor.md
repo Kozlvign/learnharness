@@ -44,6 +44,7 @@ The doctrine lives in the teacher's prompt fragments (`src/agent/prompts/teacher
 | L3 | A repeated miss changes the representation and looks one level down for the deeper gap. | Repeating the same explanation louder does not work. |
 | L4 | Every repaired gap is re-checked later, with a new item: in the next class's review and in the unit's exam. | The verification right after a repair is the weakest one. |
 | L5 | Visiting a node is not covering it: before leaving, check what the goal still needs from it. | "Algebra" was marked visited after monic trinomials only; section 2.3 needs conjugates, compound fractions and more. |
+| L6 | A check missed at 80% confidence or more gets its autopsy: ask which rule was used, contrast it, and record `bugSlug`, `assumedRule` and `confusedWithKey` in `record_check_verdict`. | A confident error is the most correctable once its wrong rule is named (hypercorrection); the slugs feed the Personal Bug Library and the confusable pairs. |
 
 ### R: connections, detours, new courses (`26-connections.md`)
 

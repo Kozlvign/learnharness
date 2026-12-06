@@ -10,6 +10,7 @@
  *    re-tests (FSRS) against the default curve
  */
 import type {
+	BugLibraryView,
 	ConfidenceBand,
 	FsrsCalibration,
 	MasteryStage,
@@ -30,6 +31,7 @@ import {
 	retrievabilityAt,
 } from "@/src/core";
 import { MISS_CLASS_LABEL, STAGE_LABEL, formatPercent, formatShortDate } from "./helpers";
+import { BugLibraryPanel } from "./bug-library-panel";
 
 const BAND_LABEL: Record<ConfidenceBand, string> = {
 	guess: "Guess (<40%)",
@@ -51,10 +53,21 @@ export function MasteryAnalyticsTab({
 	timeline,
 	studyStats,
 	days,
+	bugLibrary,
+	titleOf,
+	onSelectEntity,
+	onVaccine,
+	busyPairId,
 }: {
 	timeline: MasteryTimelineView;
 	studyStats: StudyTimeStatsResponse | null;
 	days: number;
+	/** The Personal Bug Library and the confusable pairs (absent on older servers). */
+	bugLibrary?: BugLibraryView;
+	titleOf?(key: string): string;
+	onSelectEntity?(key: string): void;
+	onVaccine?(pairId: string): void;
+	busyPairId?: string | null;
 }) {
 	const { series, calibration, misses, retention } = timeline;
 	const totalMisses = misses.misses;
@@ -228,6 +241,16 @@ export function MasteryAnalyticsTab({
 
 				<RetentionCurve calibration={retention.calibration} buckets={retention.byStability} />
 			</section>
+
+			{bugLibrary && (
+				<BugLibraryPanel
+					library={bugLibrary}
+					titleOf={titleOf ?? ((key) => key)}
+					{...(onSelectEntity ? { onSelectEntity } : {})}
+					{...(onVaccine ? { onVaccine } : {})}
+					{...(busyPairId !== undefined ? { busyPairId } : {})}
+				/>
+			)}
 		</div>
 	);
 }

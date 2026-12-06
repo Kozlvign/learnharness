@@ -147,6 +147,7 @@ export * from "./study-time/format.ts";
 export * from "./notebook.ts";
 // Fork: worked examples (docs/worked-examples.md).
 export * from "./worked-example.ts";
+export * from "./worked-example-fading.ts";
 // Fork: session materials shared by the browser shell and study sheets.
 export * from "./session-materials.ts";
 // Fork: reading flow (docs/reading-flow.md).
@@ -168,9 +169,12 @@ export * from "./mastery/fluency.ts";
 export * from "./mastery/freshness.ts";
 export * from "./mastery/engine.ts";
 export * from "./mastery/dag.ts";
+export * from "./mastery/fire.ts";
+export * from "./mastery/deadline.ts";
 export * from "./mastery/bridge.ts";
 export * from "./mastery/analytics.ts";
 export * from "./mastery/views.ts";
+export * from "./mastery/bugs.ts";
 export * from "./mastery/context.ts";
 // Fork: question bank (docs/questions-and-mastery.md).
 export * from "./questions/contract.ts";
@@ -179,4 +183,5 @@ export * from "./questions/filter.ts";
 export * from "./questions/challenge.ts";
 export * from "./questions/report.ts";
 export * from "./questions/jobs.ts";
+export * from "./questions/triage.ts";
 export { isCapturedFromCall } from "./questions/capture.ts";

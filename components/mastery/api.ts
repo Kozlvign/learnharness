@@ -5,6 +5,8 @@
  */
 import {
 	MASTERY_HEADER,
+	type BugLibraryView,
+	type DeadlineProjection,
 	type MasteryDirection,
 	type MasteryEntityDetail,
 	type MasteryEntityKind,
@@ -50,6 +52,11 @@ export interface MasterySyncInfo {
 export interface MasteryOverviewResponse extends MasteryOverview {
 	settings: MasterySettings;
 	sync: MasterySyncInfo;
+	/** Each exam deadline's projection, soonest first (absent on older servers). */
+	deadlines?: DeadlineProjection[];
+	/** The Personal Bug Library, the confusable pairs and the reconsolidation
+	 *  queue, across every course (absent on older servers). */
+	bugLibrary?: BugLibraryView;
 }
 
 export function fetchMasteryOverview(filter: { kind?: MasteryEntityKind; chatId?: string } = {}): Promise<MasteryOverviewResponse> {

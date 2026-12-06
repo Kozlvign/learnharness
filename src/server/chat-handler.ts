@@ -64,7 +64,7 @@ import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
 // Fork: compaction-proof `<learner_mastery>` context digest (docs/questions-and-mastery.md — M5).
-import { readMasteryContextNote, readPropositionMastery } from "./mastery/store.ts";
+import { readMasteryContextNote, readPropositionMastery, readWorkedExampleScaffold } from "./mastery/store.ts";
 import { superviseTeachingTurn } from "./pedagogical-supervisor.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
@@ -802,6 +802,9 @@ export async function handleChatInput(
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
+						// Fork (docs/worked-examples.md, "Fading and subgoals"): the
+						// scaffold in force, kept in each worked_example record.
+						workedExampleScaffoldOf: (nodeId) => readWorkedExampleScaffold(record, nodeId),
 					},
 					// Fork: Anki cards (docs/anki.md) and new courses (docs/rigor.md).
 					// Fork: living glossary (docs/glossary.md).

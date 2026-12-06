@@ -34,6 +34,7 @@ import {
 	CONFIDENCE_BANDS,
 	MISS_CLASSES,
 	OPTION_LETTERS,
+	questionEntityKeys,
 	type ConfidenceBand,
 	type MissClass,
 	type QuestionAttempt,
@@ -49,7 +50,8 @@ import { attachmentUrl } from "@/components/attachments/composer-images";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { QuestionAnswerTransition } from "./api";
+import type { AutopsyInput, QuestionAnswerTransition } from "./api";
+import { HypercorrectionAutopsyCard } from "./hypercorrection-autopsy";
 import {
 	CATEGORY_LABEL,
 	CONFIDENCE_LABEL,
@@ -128,6 +130,12 @@ export interface QuestionCardProps {
 	onSendToAnki?(): void;
 	practiceBusy?: boolean;
 	onStartPractice?(): void;
+	/** Sure and wrong: save the autopsy (mastery/bugs.ts); null clears it. */
+	onSaveAutopsy?(autopsy: AutopsyInput | null): Promise<void>;
+	/** The learner's known bugs, for the autopsy's chips. */
+	bugSlugs?: readonly string[];
+	/** Titles of mastery keys (the autopsy's saved confusion). */
+	keyTitles?: Readonly<Record<string, string>>;
 }
 
 export function QuestionCard(props: QuestionCardProps) {
@@ -692,6 +700,9 @@ function AnswerReview({
 	onSendToAnki,
 	practiceBusy,
 	onStartPractice,
+	onSaveAutopsy,
+	bugSlugs,
+	keyTitles,
 }: QuestionCardProps & { attempt: QuestionAttempt }) {
 	const outcome = attempt.outcome;
 	const overconfident = outcome === "incorrect" && attempt.confidence === "certain";
@@ -764,6 +775,16 @@ function AnswerReview({
 				<p className="flex items-center gap-1.5 text-sm text-[color:var(--lh-warning)]">
 					<TriangleAlertIcon aria-hidden className="size-4" /> Sure and wrong: this one goes to the top of your review.
 				</p>
+			)}
+			{overconfident && onSaveAutopsy && (
+				<HypercorrectionAutopsyCard
+					key={attempt.id}
+					{...(attempt.autopsy ? { autopsy: attempt.autopsy } : {})}
+					{...(bugSlugs ? { bugSlugs } : {})}
+					ownKeys={questionEntityKeys(question)}
+					{...(keyTitles ? { titles: keyTitles } : {})}
+					onSave={onSaveAutopsy}
+				/>
 			)}
 			{lucky && <p className="text-sm text-muted-foreground">Right, but a guess: it counts as a weak answer.</p>}
 			{transitions && transitions.length > 0 && <TransitionList transitions={transitions} />}

@@ -173,4 +173,8 @@ export {
 	questionsSourcesResponse,
 	questionsTopicResponse,
 	questionsTopicsResponse,
+	questionsTriageSprintResponse,
+	questionsReconsolidationRunResponse,
+	questionsReconsolidationTwinResponse,
+	questionsDiscriminationVaccineResponse,
 } from "./questions/http.ts";

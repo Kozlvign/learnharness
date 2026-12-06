@@ -5,7 +5,9 @@
  *   <data>/mastery/events.jsonl   append-only evidence, one event per line
  *   <data>/mastery/entities.json  entity snapshots (titles kept after a
  *                                 session or proposition is deleted),
- *                                 each session's plan edges, and the
+ *                                 each session's plan edges (and which
+ *                                 of them are Atlas `requires` edges,
+ *                                 for their FIRe weight), and the
  *                                 links between plan nodes, propositions
  *                                 and bank topics (bridge.ts)
  *   <data>/mastery/sync.json      what was folded: each session file's
@@ -13,7 +15,7 @@
  *                                 reset cutoff, dates
  *   <data>/mastery/snapshot.json  the last replay and the FSRS calibration
  *                                 (a cache; rebuilt freely)
- *   <data>/mastery/settings.json  on/off (settings.ts)
+ *   <data>/mastery/settings.json  on/off and exam deadlines (settings.ts)
  *
  * The ledger is independent of the sessions: deleting a session keeps its
  * evidence. Syncing folds only the session files whose signature changed,
@@ -48,22 +50,27 @@ import {
 	MASTERY_SYNC_VERSION,
 	parseEntityKey,
 	parseMasteryEvent,
+	planEntityKey,
 	type MasteryEntity,
 	type MasteryEvent,
 	type MasteryEventDraft,
 	type MasteryRetest,
 } from "../../core/mastery/contract.ts";
-import { buildMasteryDag, graphDagEdges, type MasteryDagEdge } from "../../core/mastery/dag.ts";
+import { buildMasteryDag, graphDagEdges, type MasteryDag, type MasteryDagEdge } from "../../core/mastery/dag.ts";
+import { fireEdgeWeight } from "../../core/mastery/fire.ts";
 import { extendMasteryReplay, replayMastery, type MasteryReplay } from "../../core/mastery/engine.ts";
 import { DEFAULT_DAY_START_HOUR, defaultDayKeyOf } from "../../core/mastery/freshness.ts";
 import { calibrateFsrsParams, FSRS_CALIBRATION_MIN_RETESTS, type FsrsCalibration } from "../../core/mastery/fsrs.ts";
 import { buildMasteryOverview, masteryEntityView, type MasteryEntityView, type MasteryLedgerView } from "../../core/mastery/views.ts";
 import { masteryContextNote } from "../../core/mastery/context.ts";
+import { derivePlanStatusesLh } from "../../core/contracts/plan.ts";
+import { workedExampleScaffoldFor, type WorkedExamplePrescription } from "../../core/worked-example-fading.ts";
 import { writeFileAtomicSync } from "../../store/atomic-write.ts";
 import { stores } from "../stores.ts";
 import { readGlossaryStore } from "../glossary/store.ts";
 import { earnsImplicitCredit, flashcardMasteryEvents, implicitCreditRequests, readFlashcardsData, sendImplicitCredit, type ImplicitCreditRequest } from "./flashcards-bridge.ts";
-import { questionsDir, readBank } from "../questions/store.ts";
+import { questionsDir, readBank, readMasteryVaccinations } from "../questions/store.ts";
+import { buildBugLibraryView, type BugLibraryView } from "../../core/mastery/bugs.ts";
 import { readStudyTimeSettings } from "../study-time/store.ts";
 import { announceMastery, masteryDir, readMasterySettings } from "./settings.ts";
 
@@ -442,6 +449,9 @@ interface EntitiesFile {
 	entities: Record<string, MasteryEntity>;
 	/** Each teaching session's prerequisite edges, kept after deletion. */
 	planEdges: Record<string, Array<[string, string]>>;
+	/** The ones among them that map an Atlas `requires` macro edge (the
+	 *  rest are plan-tree edges). Absent on files written before kinds. */
+	planRequiresEdges?: Record<string, Array<[string, string]>>;
 	/** Absent until the first sync that finds them (then every session
 	 *  with provenance is linked once). */
 	bridges?: StoredBridges;
@@ -525,6 +535,7 @@ function readEntitiesFile(): EntitiesFile {
 	const raw = readJsonCached(file.entities());
 	const entities: Record<string, MasteryEntity> = {};
 	const planEdges: Record<string, Array<[string, string]>> = {};
+	const planRequiresEdges: Record<string, Array<[string, string]>> = {};
 	if (isObject(raw)) {
 		if (isObject(raw.entities)) {
 			for (const [key, value] of Object.entries(raw.entities)) {
@@ -536,14 +547,49 @@ function readEntitiesFile(): EntitiesFile {
 		if (isObject(raw.planEdges)) {
 			for (const [chatId, value] of Object.entries(raw.planEdges)) {
 				if (!Array.isArray(value)) continue;
-				planEdges[chatId] = value.filter(
-					(edge): edge is [string, string] => Array.isArray(edge) && edge.length === 2 && typeof edge[0] === "string" && typeof edge[1] === "string",
-				);
+				planEdges[chatId] = value.filter(isEdgePair);
+			}
+		}
+		if (isObject(raw.planRequiresEdges)) {
+			for (const [chatId, value] of Object.entries(raw.planRequiresEdges)) {
+				if (!Array.isArray(value)) continue;
+				const pairs = value.filter(isEdgePair);
+				if (pairs.length > 0) planRequiresEdges[chatId] = pairs;
 			}
 		}
 	}
 	const bridges = isObject(raw) ? readStoredBridges(raw.bridges) : undefined;
-	return { version: MASTERY_ENTITIES_VERSION, entities, planEdges, ...(bridges ? { bridges } : {}) };
+	return {
+		version: MASTERY_ENTITIES_VERSION,
+		entities,
+		planEdges,
+		...(Object.keys(planRequiresEdges).length > 0 ? { planRequiresEdges } : {}),
+		...(bridges ? { bridges } : {}),
+	};
+}
+
+function isEdgePair(edge: unknown): edge is [string, string] {
+	return Array.isArray(edge) && edge.length === 2 && typeof edge[0] === "string" && typeof edge[1] === "string";
+}
+
+/** Every stored prerequisite edge with its kind (fire.ts weights): plan
+ *  edges are plan-tree edges unless stored as Atlas `requires` ones. */
+function storedPlanEdges(entitiesFile: EntitiesFile): MasteryDagEdge[] {
+	const edges: MasteryDagEdge[] = [];
+	for (const [chatId, list] of Object.entries(entitiesFile.planEdges)) {
+		const requires = new Set((entitiesFile.planRequiresEdges?.[chatId] ?? []).map(([from, to]) => `${from}\u0000${to}`));
+		for (const [from, to] of list) edges.push({ from, to, kind: requires.has(`${from}\u0000${to}`) ? "atlas-requires" : "plan-tree" });
+	}
+	return edges;
+}
+
+/** The replay's DAG hooks (FIRe weights, knockout dependents). */
+function dagReplayOptions(dag: MasteryDag) {
+	return {
+		prerequisitesOf: (key: string) => dag.prerequisites.get(key) ?? [],
+		edgeWeightOf: (from: string, to: string) => fireEdgeWeight(dag, from, to),
+		dependentsOf: (key: string) => dag.dependents.get(key) ?? [],
+	};
 }
 
 function readSyncFile(): SyncFile {
@@ -721,12 +767,21 @@ export function syncMastery(
 			console.error(`[mastery ${record.id}] could not link the session's propositions:`, err);
 		}
 		const edges = fold.edges.map((edge: MasteryDagEdge): [string, string] => [edge.from, edge.to]);
-		if (JSON.stringify(edges) !== JSON.stringify(entitiesFile.planEdges[record.id] ?? [])) {
+		const requires = fold.edges.filter((edge) => edge.kind === "atlas-requires").map((edge): [string, string] => [edge.from, edge.to]);
+		if (
+			JSON.stringify(edges) !== JSON.stringify(entitiesFile.planEdges[record.id] ?? []) ||
+			JSON.stringify(requires) !== JSON.stringify(entitiesFile.planRequiresEdges?.[record.id] ?? [])
+		) {
 			entitiesDirty = true;
 			for (const draft of fold.entities) touched.add(draft.key);
 		}
 		if (edges.length > 0) entitiesFile.planEdges[record.id] = edges;
 		else delete entitiesFile.planEdges[record.id];
+		if (requires.length > 0) (entitiesFile.planRequiresEdges ??= {})[record.id] = requires;
+		else if (entitiesFile.planRequiresEdges) {
+			delete entitiesFile.planRequiresEdges[record.id];
+			if (Object.keys(entitiesFile.planRequiresEdges).length === 0) delete entitiesFile.planRequiresEdges;
+		}
 		// Nodes that left the plan keep their history; untouched ones go.
 		for (const [key, entity] of Object.entries(entities)) {
 			if (entity.kind === "plan" && entity.chatId === record.id && !current.has(key)) retire(key, entity, "node-removed");
@@ -923,15 +978,12 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 	} catch (err) {
 		console.error("[mastery] could not read the graph's chains:", err);
 	}
-	const edges = [
-		...Object.values(entitiesFile.planEdges).flatMap((list) => list.map(([from, to]) => ({ from, to }))),
-		...graphDagEdges(chains),
-	];
+	const edges: MasteryDagEdge[] = [...storedPlanEdges(entitiesFile), ...graphDagEdges(chains)];
 	const bridgeList = bridgesOf(entitiesFile);
 	// The replay depends on the events, the prerequisite edges, the links
 	// and the study day only: a new proposition or a renamed node leaves it
 	// valid.
-	const baseSignature = `${dayStartHour}|${edges.map((edge) => `${edge.from}>${edge.to}`).join("\n")}|${bridgeList.map((link) => `${link.a}=${link.b}`).join("\n")}`;
+	const baseSignature = `${dayStartHour}|${edges.map((edge) => `${edge.from}>${edge.to}${edge.kind ? `:${edge.kind}` : ""}`).join("\n")}|${bridgeList.map((link) => `${link.a}=${link.b}`).join("\n")}`;
 
 	// The incremental path (docs/performance.md): only new events arrived,
 	// all of them after the replay's last one. Same result as a full
@@ -941,7 +993,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 		const index = cached.view.bridges;
 		const replay = extendMasteryReplay(cached.replay, fresh, {
 			dayKeyOf: cached.view.dayKeyOf,
-			prerequisitesOf: (key) => cached.view.dag.prerequisites.get(key) ?? [],
+			...dagReplayOptions(cached.view.dag),
 			...(index && index.equivalents.size > 0 ? { equivalentsOf: (key: string) => equivalentKeysOf(index, key) } : {}),
 		});
 		if (replay) {
@@ -966,7 +1018,7 @@ export function masterySnapshot(sources: MasterySources = DEFAULT_MASTERY_SOURCE
 	const dayKeyOf = defaultDayKeyOf(dayStartHour);
 	const replay = replayMastery(events, {
 		dayKeyOf,
-		prerequisitesOf: (key) => dag.prerequisites.get(key) ?? [],
+		...dagReplayOptions(dag),
 		...(bridges.equivalents.size > 0 ? { equivalentsOf: (key: string) => equivalentKeysOf(bridges, key) } : {}),
 	});
 	const view: MasteryLedgerView = {
@@ -1119,7 +1171,7 @@ function frequentGlossaryLookupsOf(chatId: string): Array<{ term: string; count:
  *  digest (`probe`). Returns undefined when mastery tracking is off or
  *  when there are no actionable items. */
 export function readMasteryContextNote(
-	record: Pick<ChatRecord, "id" | "kind" | "messages">,
+	record: Pick<ChatRecord, "id" | "kind" | "messages"> & Partial<Pick<ChatRecord, "tree">>,
 	sources: MasterySources = DEFAULT_MASTERY_SOURCES,
 	mode: "teach" | "practice" | "probe" = record.kind === "practice" ? "practice" : "teach",
 ): string | undefined {
@@ -1142,13 +1194,22 @@ export function readMasteryContextNote(
 			if (index) for (const key of own) for (const linked of equivalentKeysOf(index, key)) keys.add(linked);
 		}
 		const overview = buildMasteryOverview(ledger, nowMs, keys ? { keys } : {});
+		const activeNodeId = mode === "teach" ? currentPlanNodeOf(record) : null;
+		let bugLibrary: BugLibraryView | undefined;
+		try {
+			bugLibrary = buildBugLibraryView(ledger.events, nowMs, { vaccinations: readMasteryVaccinations() });
+		} catch (err) {
+			console.error("[mastery] could not build the bug library for the digest:", err);
+		}
 		return masteryContextNote(overview, {
 			mode,
 			chatId: record.id,
 			propositionIds,
 			nowMs,
+			...(activeNodeId ? { activeNodeId } : {}),
 			...(mode !== "probe" ? { frequentGlossaryLookups: frequentGlossaryLookupsOf(record.id) } : {}),
 			...(keys ? { keys } : {}),
+			...(bugLibrary ? { bugLibrary } : {}),
 			titleOf: (key) => ledger.entities[key]?.title,
 		});
 	} catch {
@@ -1191,6 +1252,42 @@ export function readPlanNodeMastery(chatId: string, sources: MasterySources = DE
 		console.error("[mastery] could not read the plan nodes' mastery:", err);
 	}
 	return out;
+}
+
+/** The node the session's latest tagged check is about (the plan's
+ *  cursor); null without a plan or before any. */
+function currentPlanNodeOf(record: Partial<Pick<ChatRecord, "tree" | "messages">>): string | null {
+	try {
+		return record.tree && record.messages ? derivePlanStatusesLh(record.tree, record.messages).current : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The worked-example scaffold the learner's mastery prescribes for a plan
+ *  node (docs/worked-examples.md, "Fading and subgoals"): `nodeId`, else
+ *  the session's current node. Null when mastery tracking is off or there
+ *  is no node. */
+export function readWorkedExampleScaffold(
+	record: Pick<ChatRecord, "id"> & Partial<Pick<ChatRecord, "tree" | "messages">>,
+	nodeId: string | undefined,
+	sources: MasterySources = DEFAULT_MASTERY_SOURCES,
+): WorkedExamplePrescription | null {
+	try {
+		if (!readMasterySettings().enabled) return null;
+		const node = nodeId?.trim() || currentPlanNodeOf(record);
+		if (!node) return null;
+		const nowMs = Date.now();
+		const ledger = masterySnapshot(sources);
+		const key = planEntityKey(record.id, node);
+		const entity = ledger.entities[key];
+		if (!entity) return null;
+		const view = masteryEntityView(entity, ledger.states.get(key), nowMs, ledger.dayKeyOf, { calibration: ledger.calibration, dag: ledger.dag });
+		return { nodeId: node, scaffold: workedExampleScaffoldFor(view) };
+	} catch (err) {
+		console.error("[mastery] could not read the worked-example scaffold:", err);
+		return null;
+	}
 }
 
 /** Forget the in-memory caches, as a fresh process would (tests). */
