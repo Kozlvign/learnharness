@@ -65,20 +65,6 @@ interface CachedChat {
 const MAX_CHAT_CACHE = 32;
 const chatCache = new Map<string, CachedChat>();
 
-function rememberChat(file: string, record: ChatRecord): void {
-	try {
-		const st = fs.statSync(/* turbopackIgnore: true */ file, { bigint: true });
-		chatCache.delete(file);
-		chatCache.set(file, { mtimeNs: st.mtimeNs, size: st.size, record });
-		if (chatCache.size > MAX_CHAT_CACHE) {
-			const oldest = chatCache.keys().next().value;
-			if (oldest !== undefined) chatCache.delete(oldest);
-		}
-	} catch {
-		chatCache.delete(file);
-	}
-}
-
 /** THE WRITE CHOKE POINT (schema-versioning wave, owner 2026-10-10): every
  *  record persist goes through here and carries the CURRENT version stamp —
  *  lazy migration means existing files only get stamped on their next write.
@@ -87,7 +73,8 @@ function writeChat(record: ChatRecord): void {
 	const file = chatFile(record.id);
 	const stamped: ChatRecord = { ...record, version: CURRENT_CHAT_VERSION };
 	writeFileAtomicSync(file, JSON.stringify(stamped, null, "\t"), { allowInPlaceFallback: true });
-	rememberChat(file, stamped);
+	// Cache the decoded file on the next read so its shape matches the stored JSON.
+	chatCache.delete(file);
 }
 
 function getChat(id: string): ChatRecord | null {
@@ -128,7 +115,7 @@ function getChat(id: string): ChatRecord | null {
 	// Fork: the Claude connection's models move to its own id (docs/claude.md).
 	if (migrateClaudeChat(record)) {
 		writeChat(record);
-		return { ...record, version: CURRENT_CHAT_VERSION };
+		return record;
 	}
 	chatCache.delete(file);
 	chatCache.set(file, { mtimeNs: st.mtimeNs, size: st.size, record });
