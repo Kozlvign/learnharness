@@ -40,6 +40,9 @@ const WORDS = [
 
 type Shown = { source: string; shown: string };
 
+/** Subtrees that never contain translatable chrome or UI attributes (math/SVG). */
+const OPAQUE_CONTENT = ".katex,.katex-display,math,svg,script,style,noscript,template";
+
 function isContent(element: Element): boolean {
 	const content = element.closest(CONTENT);
 	if (!content) return false;
@@ -127,6 +130,9 @@ export function startDomTranslation(translate: Translator, root: Element): () =>
 
 	/** Everything under `start`: interface text, then labelling attributes anywhere. */
 	const walk = (start: Element) => {
+		// Fast path: KaTeX/MathML/SVG trees contain thousands of spans and never
+		// carry translatable UI chrome or labelling attributes.
+		if (start.closest(OPAQUE_CONTENT) && !start.closest(CHROME)) return;
 		const document = start.ownerDocument;
 		const visit = (from: Element) => {
 			const walker = document.createTreeWalker(from, 1 /* SHOW_ELEMENT */, {
@@ -135,10 +141,17 @@ export function startDomTranslation(translate: Translator, root: Element): () =>
 			if (!isContent(from)) translateChildren(from);
 			for (let node = walker.nextNode(); node; node = walker.nextNode()) translateChildren(node as Element);
 		};
-		visit(start);
+		if (!isContent(start)) visit(start);
 		for (const chrome of Array.from(start.querySelectorAll(CHROME))) visit(chrome);
 		if (start.matches(ATTRIBUTE_SELECTOR)) translateAttributes(start);
 		for (const element of Array.from(start.querySelectorAll(ATTRIBUTE_SELECTOR))) translateAttributes(element);
+	};
+
+	const hasAncestorIn = (element: Element, set: ReadonlySet<Element>): boolean => {
+		for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+			if (set.has(parent)) return true;
+		}
+		return false;
 	};
 
 	const observer = new MutationObserver((records) => {
@@ -159,8 +172,12 @@ export function startDomTranslation(translate: Translator, root: Element): () =>
 				translateAttribute(record.target as Element, record.attributeName);
 			}
 		}
-		for (const element of added) if (element.isConnected) walk(element);
-		for (const parent of parents) if (parent.isConnected) translateChildren(parent);
+		for (const element of added) {
+			if (element.isConnected && !hasAncestorIn(element, added)) walk(element);
+		}
+		for (const parent of parents) {
+			if (parent.isConnected && !added.has(parent) && !hasAncestorIn(parent, added)) translateChildren(parent);
+		}
 		prune();
 	});
 

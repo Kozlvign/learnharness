@@ -36,7 +36,7 @@ import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendi
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import { modelSolutionForConclude, PRACTICE_CONCLUDE_TOOL, problemInputForConclude, SEND_TO_USER_TOOL, sendToUserText, pluginQuestionResultMatches } from "./native-messages.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionCancellation, type PluginQuestionAnnotationRead } from "./plugin-questions.ts";
-import { pluginProblemForCall, type PluginProblemSnapshot } from "./plugin-problems.ts";
+import { readPluginProblemSnapshot, type PluginProblemSnapshot } from "./plugin-problems.ts";
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
 import { QUESTION_TOOLS } from "./pending.ts";
 import { isAttachedImage } from "./attachments.ts";
@@ -160,36 +160,64 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 	const out: LhViewMessage[] = [];
 	// Output calls become text rather than tool parts, so read settled
 	// failures up front: a failed call must retain the normal error path.
+	// Also pre-index plugin problem snapshots per assistant message batch so
+	// projection stays O(N) instead of O(N²) on long transcripts.
 	const outputErrors = new Map<string, ToolResultMessage>();
-	for (const message of messages) {
-		if (message.role === "toolResult" && message.toolName === SEND_TO_USER_TOOL && message.isError) {
-			outputErrors.set(message.toolCallId, message);
+	const pluginProblemsByBatch = new Map<number, Map<string, PluginProblemSnapshot | null>>();
+	let currentAssistantIdx = -1;
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role === "assistant") {
+			currentAssistantIdx = i;
+			continue;
+		}
+		if (message.role === "toolResult") {
+			if (message.toolName === SEND_TO_USER_TOOL && message.isError) {
+				outputErrors.set(message.toolCallId, message);
+			}
+			const details = message.details as { pluginProblem?: unknown } | undefined;
+			if (currentAssistantIdx >= 0 && details && details.pluginProblem !== undefined) {
+				let batch = pluginProblemsByBatch.get(currentAssistantIdx);
+				if (!batch) {
+					batch = new Map();
+					pluginProblemsByBatch.set(currentAssistantIdx, batch);
+				}
+				const key = `${message.toolCallId}\u0000${message.toolName}`;
+				if (!batch.has(key)) {
+					batch.set(key, message.isError ? null : readPluginProblemSnapshot(details.pluginProblem));
+				}
+			}
 		}
 	}
+
+	// O(1) newest-first lookup of tool parts by toolCallId (exact parity with
+	// backward scan over `out` for both unique and legacy duplicate ids).
+	const toolPartsById = new Map<string, LhViewPart[]>();
+	const indexToolPart = (part: LhViewPart) => {
+		if (!part.type.startsWith("tool-") || !part.toolCallId) return;
+		let bucket = toolPartsById.get(part.toolCallId);
+		if (!bucket) {
+			bucket = [];
+			toolPartsById.set(part.toolCallId, bucket);
+		}
+		bucket.push(part);
+	};
 
 	const lastAssistant = (): LhViewMessage | undefined => {
 		const last = out[out.length - 1];
 		return last && last.role === "assistant" ? last : undefined;
 	};
 	const findToolPart = (result: LhMessage & ToolResultMessage): LhViewPart | undefined => {
-		for (let i = out.length - 1; i >= 0; i--) {
-			// NEWEST-FIRST part scan within a group (the Lacan heal, 2026-10-04):
-			// a result pairs with the most RECENT call carrying its id. Unique
-			// ids (the uniquifier guarantees them for new turns) make scan order
-		// irrelevant; for legacy duplicate-id records (DeepSeek's per-response
-		// `call_0`) this routes each answer to its own call instead of letting
-		// a later result overwrite an earlier question's card.
-			const parts = out[i]!.parts;
-			for (let p = parts.length - 1; p >= 0; p--) {
-				const part = parts[p]!;
-				if (!part.type.startsWith("tool-") || part.toolCallId !== result.toolCallId) continue;
-				if (part.pluginQuestion) {
-					const occurrence = { messageId: part.sourceMessageId!, contentIndex: part.sourceContentIndex!, toolCallId: part.toolCallId!, toolName: part.type.slice(5) };
-					if (pluginQuestionResultMatches(result, occurrence, part.pluginQuestion) || (result.isError && part.pluginQuestion.status !== "posed")) return part;
-					continue;
-				}
-				if (!result.lhQuestionOccurrence && !readPluginQuestionCancellation(result.details)) return part;
+		const bucket = toolPartsById.get(result.toolCallId);
+		if (!bucket) return undefined;
+		for (let p = bucket.length - 1; p >= 0; p--) {
+			const part = bucket[p]!;
+			if (part.pluginQuestion) {
+				const occurrence = { messageId: part.sourceMessageId!, contentIndex: part.sourceContentIndex!, toolCallId: part.toolCallId!, toolName: part.type.slice(5) };
+				if (pluginQuestionResultMatches(result, occurrence, part.pluginQuestion) || (result.isError && part.pluginQuestion.status !== "posed")) return part;
+				continue;
 			}
+			if (!result.lhQuestionOccurrence && !readPluginQuestionCancellation(result.details)) return part;
 		}
 		return undefined;
 	};
@@ -201,7 +229,8 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 	// user (full history is never hidden); only the MODEL's context jumps.
 	const compaction = activeCompactionOf(messages);
 
-	for (const m of messages) {
+	for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+		const m = messages[messageIndex]!;
 		const role = (m as { role?: string }).role;
 
 		if (compaction && m.id === compaction.details.firstKeptMessageId) {
@@ -271,13 +300,18 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					const annotation = readPluginQuestionMessageAnnotation(m, contentIndex);
 					if (annotation.status !== "absent") {
 						// Source position, not reasoning-partitioned/grouped view index.
-						rest.push({ type: `tool-${block.name}`, toolCallId: block.id,
+						const pqPart: LhViewPart = { type: `tool-${block.name}`, toolCallId: block.id,
 							sourceMessageId: m.id, sourceContentIndex: contentIndex, pluginQuestion: annotation,
-							state: annotation.status === "posed" ? "input-available" : streamingMessage ? "input-streaming" : "output-error" });
+							state: annotation.status === "posed" ? "input-available" : streamingMessage ? "input-streaming" : "output-error" };
+						rest.push(pqPart);
+						indexToolPart(pqPart);
 						continue;
 					}
 					const part = toolPartOf(block, live, streamingMessage);
-					const pluginProblem = pluginProblemForCall(messages, { messageId: m.id, contentIndex, toolCallId: block.id, toolName: block.name });
+					const batchProblems = pluginProblemsByBatch.get(messageIndex);
+					const pluginProblem = batchProblems
+						? (batchProblems.get(`${block.id}\u0000${block.name}`) ?? null)
+						: null;
 					if (pluginProblem) { part.pluginProblem = pluginProblem; part.input = pluginProblem.input; }
 					if ((QUESTION_TOOLS as readonly string[]).includes(block.name)) {
 						part.sourceMessageId = m.id;
@@ -291,6 +325,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 						if (error) applyResult(part, error);
 						if (part.state === "output-error") {
 							rest.push(part);
+							indexToolPart(part);
 						} else {
 							const text = sendToUserText(block);
 							if (text !== undefined) {
@@ -309,6 +344,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 						part.problemInput = problemInputForConclude(messages, block.id);
 					}
 					rest.push(part);
+					indexToolPart(part);
 				}
 			}
 			const parts: LhViewPart[] = [...reasoning, ...rest];

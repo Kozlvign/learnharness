@@ -85,10 +85,12 @@ export interface GlossaryController {
 	recordLookup: (entryId: string, phase: GlossaryPhase, revealed: boolean) => void;
 }
 
-export function useGlossary(chatId?: string): GlossaryController {
-	const [view, setView] = useState<GlossaryView | null>(null);
-	const [loading, setLoading] = useState(true);
+export function useGlossary(chatId?: string, initialView?: GlossaryView): GlossaryController {
+	const [view, setView] = useState<GlossaryView | null>(() => initialView ?? null);
+	const [loading, setLoading] = useState(() => initialView === undefined);
 	const [error, setError] = useState<string | null>(null);
+	const seededChatIdRef = useRef<string | undefined>(initialView !== undefined ? chatId : undefined);
+	const hasSeedRef = useRef(initialView !== undefined);
 	const chatIdRef = useRef(chatId);
 	chatIdRef.current = chatId;
 
@@ -105,6 +107,10 @@ export function useGlossary(chatId?: string): GlossaryController {
 	}, []);
 
 	useEffect(() => {
+		if (hasSeedRef.current && seededChatIdRef.current === chatId) {
+			hasSeedRef.current = false;
+			return;
+		}
 		setLoading(true);
 		void refresh();
 	}, [chatId, refresh]);

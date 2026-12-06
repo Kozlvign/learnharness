@@ -23,7 +23,8 @@ import {
 	ZapIcon,
 } from "lucide-react";
 import type { MasteryEntityView } from "@/src/core";
-import { loadAnkiStatus, syncAnki } from "@/components/anki/api";
+import { loadAnkiChatLedger, syncAnki } from "@/components/anki/api";
+import { useOptionalAnkiSession } from "@/components/anki/anki-session-context";
 import {
 	createRunApi,
 	fetchQuestionSettingsApi,
@@ -54,7 +55,9 @@ export function SessionOpeningRitual({
 	const [dismissed, setDismissed] = useState(false);
 	const [collapsed, setCollapsed] = useState(false);
 
-	const [queuedAnkiCount, setQueuedAnkiCount] = useState(0);
+	const ankiSession = useOptionalAnkiSession();
+	const [fetchedQueuedAnkiCount, setFetchedQueuedAnkiCount] = useState(0);
+	const queuedAnkiCount = ankiSession ? ankiSession.queuedCount : fetchedQueuedAnkiCount;
 	const [reviewQuestionIds, setReviewQuestionIds] = useState<string[]>([]);
 	const [requireConfidence, setRequireConfidence] = useState<boolean | null>(null);
 	const [tick, setTick] = useState(0);
@@ -77,9 +80,10 @@ export function SessionOpeningRitual({
 
 	const linksKey = useMemo(() => [...courseLinks].sort().join("|"), [courseLinks]);
 
+	const hasAnkiSession = ankiSession !== null;
 	const load = useCallback(async () => {
 		const [ankiRes, settingsRes, mistakesRes, dueRes] = await Promise.allSettled([
-			loadAnkiStatus(),
+			hasAnkiSession ? Promise.resolve(null) : loadAnkiChatLedger(chatId),
 			fetchQuestionSettingsApi(),
 			queryQuestionsApi({
 				filter: {
@@ -100,9 +104,9 @@ export function SessionOpeningRitual({
 				: Promise.resolve({ items: [], total: 0, offset: 0, limit: 0 }),
 		]);
 
-		if (ankiRes.status === "fulfilled") {
-			const chatQueued = ankiRes.value.cards.filter((c) => c.chatId === chatId && c.status === "queued").length;
-			setQueuedAnkiCount(chatQueued);
+		if (ankiRes.status === "fulfilled" && ankiRes.value !== null) {
+			const chatQueued = ankiRes.value.filter((c) => c.chatId === chatId && c.status === "queued").length;
+			setFetchedQueuedAnkiCount(chatQueued);
 		}
 
 		if (settingsRes.status === "fulfilled") {
@@ -122,7 +126,7 @@ export function SessionOpeningRitual({
 		if (dueRes.status === "fulfilled") pushItems(dueRes.value.items);
 		if (pickedIds.length < 3 && mistakesRes.status === "fulfilled") pushItems(mistakesRes.value.items);
 		setReviewQuestionIds(pickedIds);
-	}, [chatId, linksKey]);
+	}, [chatId, hasAnkiSession, linksKey]);
 
 	useEffect(() => {
 		void load();
@@ -147,7 +151,8 @@ export function SessionOpeningRitual({
 		try {
 			const status = await syncAnki();
 			const remaining = status.cards.filter((c) => c.chatId === chatId && c.status === "queued").length;
-			setQueuedAnkiCount(remaining);
+			if (ankiSession) void ankiSession.refresh();
+			else setFetchedQueuedAnkiCount(remaining);
 			setNotice({
 				tone: "ok",
 				text: remaining === 0 ? "Anki cards synced." : `${remaining} card(s) still queued (check Anki).`,
