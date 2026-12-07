@@ -24,7 +24,7 @@ import {
 } from "./connection.ts";
 import { dropSession, findLive, findRecord, openSession, pauseSession, rememberSession, SessionError, type LiveSession, type SessionConfig } from "./session.ts";
 import { LeakedToolCallFilter, leakedToolRetryPrompt } from "./leaked-tool-call.ts";
-import { attachedUserContent, conversation, fingerprint, pausedResultsBlocks, replayBlocks, requestShape, toolResultContent, userBlocks, type AcpContent, type ConversationMessage } from "./transcript.ts";
+import { attachedUserContent, conversation, deltaAfterKnown, fingerprint, pausedResultsBlocks, replayBlocks, requestShape, stableFingerprints, toolResultContent, userBlocks, type AcpContent, type ConversationMessage } from "./transcript.ts";
 
 type ErrorKind = "missing" | "outdated" | "signed-out" | "background" | "limit" | "auth" | "unavailable" | "cancelled" | "failed";
 class BridgeError extends Error {
@@ -93,7 +93,8 @@ async function runTurn(model: Model<Api>, context: TranscriptContext, options: S
 
 		const shape = requestShape(context.messages);
 		const messages = conversation(context.messages);
-		const fingerprints = messages.map(fingerprint);
+		// The tutor state is left out: each run rebuilds it at a new place.
+		const fingerprints = stableFingerprints(messages);
 		const config: SessionConfig = {
 			executable, model: model.id, level: antigravityLevel(model, options?.reasoning),
 			systemPrompt: shape.systemPrompt, systemKey: shape.systemKey, tools: shape.tools, toolsKey: shape.toolsKey,
@@ -149,7 +150,7 @@ function splitDelta(delta: readonly ConversationMessage[]): { results: ToolResul
 async function prepare(messages: ConversationMessage[], fingerprints: string[], config: SessionConfig): Promise<Plan> {
 	const live = findLive(fingerprints, config.tag);
 	if (live) {
-		const plan = live.desynced ? undefined : await continueLive(live, messages.slice(live.known.length), config);
+		const plan = live.desynced ? undefined : await continueLive(live, deltaAfterKnown(live.known, messages), config);
 		if (plan) return plan;
 		// agy dropped an open call: resume the session and deliver the results as text.
 		if (live.desynced) await pauseSession(live);
@@ -157,7 +158,7 @@ async function prepare(messages: ConversationMessage[], fingerprints: string[], 
 	}
 	const record = findRecord(fingerprints, config.tag);
 	if (record) {
-		const delta = messages.slice(record.known.length);
+		const delta = deltaAfterKnown(record.known, messages);
 		const { results, users, clean } = splitDelta(delta);
 		const covered = record.awaiting.every((id) => results.some((result) => result.toolCallId === id)) && results.every((result) => record.awaiting.includes(result.toolCallId));
 		if (clean && covered && (results.length > 0 || users.length > 0)) {

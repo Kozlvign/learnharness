@@ -1,6 +1,7 @@
-/** The question nudge (src/agent/question-nudge.ts): a turn that introduces a
- * question with a colon and stops without the card continues once to ask for
- * it. Closed-network synthetic fixtures only. */
+/** The question nudge (src/agent/question-nudge.ts): a turn that owes a
+ * question card (it answers a posed question, or its text introduces one) and
+ * stops without the card continues once to ask for it. Closed-network
+ * synthetic fixtures only. */
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -32,7 +33,7 @@ after(() => {
 
 const {
 	QUESTION_NUDGE_MAX, QUESTION_NUDGE_TEXT, endsWithQuestionLeadIn, lastShownText, makeQuestionNudge,
-	questionNudgeApplies, shouldNudgeMissingQuestion,
+	questionNudgeApplies, shouldNudgeMissingQuestion, turnInput,
 } = await import("../src/agent/question-nudge.ts");
 const { bareQuestionTools, createPracticeAgent, createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { SEND_TO_USER_TOOL, nativeInputCause, newQuestionNudgeMessage, newUserMessage, toLlmMessages } = await import("../src/core/native-messages.ts");
@@ -75,6 +76,14 @@ const said = (content: unknown[], stopReason: "stop" | "toolUse" = "stop") => fa
 const result = (toolCallId: string, toolName: string, isError = false) => ({
 	role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: "ok" }], details: null, isError, timestamp: 1,
 }) as AgentMessage;
+/** The learner's answer to a posed question, as the record keeps it. */
+const answered = (toolCallId: string, toolName: string, details: Record<string, unknown> = { kind: "quiz", questionText: "Q?", dontKnow: false, answers: ["4"], answeredAt: "2026-12-07T00:00:00.000Z" }, isError = false) => ({
+	role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: JSON.stringify(details) }], details, isError, timestamp: 1,
+}) as AgentMessage;
+/** A question an earlier turn posed, and the learner's answer to it. */
+const asked = (toolName: string, id = "q-old") => [said([fauxToolCall(toolName, {}, { id })], "toolUse"), answered(id, toolName)];
+const marker = (customType: string) => ({ role: "custom", customType, content: "synthetic marker", display: false, details: {}, timestamp: 1 }) as unknown as AgentMessage;
+const plain = (text = "Correto! A soma é 5/4.") => [said([fauxText(text)])];
 
 describe("question nudge rules", () => {
 	it("recognizes a colon lead-in, ignoring trailing whitespace and emphasis", () => {
@@ -113,6 +122,82 @@ describe("question nudge rules", () => {
 		assert.equal(shouldNudgeMissingQuestion(turn(presentation, taught), "teacher"), true, "a revision after teaching started is not the presentation");
 		const failedPlan = [said([fauxToolCall("plan_init", {}, { id: "pl" })], "toolUse"), result("pl", "plan_init", true), said([fauxText("Here is the plan:")])];
 		assert.equal(shouldNudgeMissingQuestion(turn(failedPlan, probeEnd), "teacher"), true);
+	});
+
+	it("recognizes a closing whose last paragraph points at the card", () => {
+		for (const text of [
+			"Agora, some as duas parcelas na expressão abaixo.",
+			"*(Se quiser, use o campo de raciocínio para escrever como pensou.)*",
+			"Responda à pergunta a seguir.",
+			"Escolha a resposta no card.",
+			"Try the card below.",
+			"Show your steps in the reasoning field.",
+			"A synthetic explanation.\n\nNow solve the expression below.",
+		]) assert.equal(endsWithQuestionLeadIn(text), true, text);
+		for (const text of [
+			"That is all for today.",
+			"Ready for the next step?",
+			"The table below sums it up.\n\nThat is all for today.",
+			"Hoje no cardápio: frações e potências.",
+			"Belowground roots grow slowly.",
+		]) assert.equal(endsWithQuestionLeadIn(text), false, text);
+	});
+
+	it("owes the card after an answered question or a resumed lesson, however the text ends", () => {
+		for (const [tool, kind] of [["quiz", "teacher"], ["ask_user_question", "teacher"], ["probe", "prober"]] as const) {
+			assert.equal(shouldNudgeMissingQuestion(turn(plain(), asked(tool)), kind), true, tool);
+		}
+		for (const type of ["probe-handoff", "session-resume", "subagent-steer"]) {
+			assert.equal(shouldNudgeMissingQuestion(turn(plain(), [marker(type)]), "teacher"), true, type);
+		}
+		assert.equal(shouldNudgeMissingQuestion(turn(plain(), [...asked("quiz"), marker("session-resume")]), "teacher"), true, "a new class after an answer");
+	});
+
+	it("finds the turn's input over this run's responses and results and the quiet markers", () => {
+		const before = [...asked("quiz"), marker("glossary-lookup"), marker("side-question"), marker("plan-block")];
+		const run = [said([fauxText("Let me check."), fauxToolCall("lookup", {}, { id: "l1" })], "toolUse"), result("l1", "lookup"), said([fauxText("Correto!")])];
+		assert.equal(turnInput(turn(run, before)), before[1]);
+		assert.equal(shouldNudgeMissingQuestion(turn(run, before), "teacher"), true);
+		const learner = newUserMessage("Teach me.") as AgentMessage;
+		assert.equal(turnInput(turn(plain(), [learner])), learner);
+		assert.equal(turnInput(turn(plain(), [said([fauxText("Earlier.")]), marker("explainer-signal")])), undefined, "an earlier response comes first");
+	});
+
+	it("leaves free text and free-response answers to the lead-in, so a closing balance or a clarification stays legitimate", () => {
+		const balance = plain("Hoje você consolidou frações; ainda está frágil somar denominadores diferentes. Até a próxima!");
+		assert.equal(shouldNudgeMissingQuestion(turn(balance, [newUserMessage("Vou parar por hoje.") as AgentMessage]), "teacher"), false);
+		const clarification = plain("Quando você diz “inverter”, quer dizer trocar numerador e denominador?");
+		for (const tool of ["explain", "recall", "error_hunt"]) {
+			assert.equal(shouldNudgeMissingQuestion(turn(clarification, asked(tool)), "teacher"), false, tool);
+			assert.equal(shouldNudgeMissingQuestion(turn(plain(lesson), asked(tool)), "teacher"), true, `${tool}, then a lead-in`);
+		}
+	});
+
+	it("owes no card after a dismissed or failed answer", () => {
+		const dismissed = [said([fauxToolCall("quiz", {}, { id: "q-old" })], "toolUse"), answered("q-old", "quiz", { kind: "quiz", dismissed: true })];
+		assert.equal(shouldNudgeMissingQuestion(turn(plain("Tudo bem, seguimos."), dismissed), "teacher"), false);
+		const failed = [said([fauxToolCall("quiz", {}, { id: "q-old" })], "toolUse"), answered("q-old", "quiz", undefined, true)];
+		assert.equal(shouldNudgeMissingQuestion(turn(plain("Tudo bem, seguimos."), failed), "teacher"), false);
+	});
+
+	it("exempts the atlas presentation like the plan's, and counts an error hunt as teaching", () => {
+		const handoff = [marker("probe-handoff")];
+		const atlas = [said([fauxToolCall("atlas_init", {}, { id: "at" })], "toolUse"), result("at", "atlas_init"), said([fauxText("Here is the course atlas:")])];
+		assert.equal(shouldNudgeMissingQuestion(turn(atlas, handoff), "teacher"), false);
+		const plan = [said([fauxToolCall("plan_init", {}, { id: "pl" })], "toolUse"), result("pl", "plan_init"), said([fauxText("Here is the revised plan:")])];
+		assert.equal(shouldNudgeMissingQuestion(turn(plan, handoff), "teacher"), false);
+		assert.equal(shouldNudgeMissingQuestion(turn(plan, [...handoff, ...asked("error_hunt")]), "teacher"), true, "a revision after an error hunt is not the presentation");
+		const failedAtlas = [said([fauxToolCall("atlas_init", {}, { id: "at" })], "toolUse"), result("at", "atlas_init", true), said([fauxText("Here is the course atlas:")])];
+		assert.equal(shouldNudgeMissingQuestion(turn(failedAtlas, handoff), "teacher"), true);
+	});
+
+	it("exempts a turn that opened a problem-posing or Protégé card", () => {
+		for (const tool of ["problem_posing_challenge", "protege_invite"]) {
+			const opened = [said([fauxText("Your turn to author one."), fauxToolCall(tool, {}, { id: "pp" })], "toolUse"), result("pp", tool), said([fauxText("Write it in the chat below.")])];
+			assert.equal(shouldNudgeMissingQuestion(turn(opened, asked("quiz")), "teacher"), false, tool);
+			const refused = [said([fauxToolCall(tool, {}, { id: "pp" })], "toolUse"), result("pp", tool, true), said([fauxText("Correto!")])];
+			assert.equal(shouldNudgeMissingQuestion(turn(refused, asked("quiz")), "teacher"), true, `${tool} refused`);
+		}
 	});
 
 	it("leaves the prober alone once its assessment is in", () => {
@@ -221,6 +306,42 @@ describe("question nudge in the teaching loop (offline)", () => {
 		agent = teacher({ engine });
 		await agent.prompt("Teach me.");
 		assert.equal(faux.state.callCount, 2);
+		assert.deepEqual(nudges(agent.state.messages), []);
+	});
+});
+
+describe("question nudge after an answer (offline)", () => {
+	const history = (tool: string, details: Record<string, unknown>) => [
+		{ ...newUserMessage("Teach me."), id: "u", timestamp: 1 },
+		{ ...fauxAssistantMessage([fauxToolCall(tool, { question: "Q?" }, { id: "asked" })], { stopReason: "toolUse" }), id: "a", timestamp: 2 },
+		{ ...answered("asked", tool, details), id: "t", timestamp: 3 },
+	] as AgentMessage[];
+	const endings = [
+		["quiz", { kind: "quiz", questionText: "Q?", dontKnow: false, answers: ["9/4"], answeredAt: "2026-12-07T00:00:00.000Z" }, "Correto. Agora, some as duas parcelas na expressão abaixo."],
+		["ask_user_question", { kind: "ask", questionText: "Q?", dontKnow: false, answers: ["sim"], answeredAt: "2026-12-07T00:00:00.000Z" }, "Ótimo.\n\n*(Se quiser, use o campo de raciocínio para escrever como pensou.)*"],
+		["quiz", { kind: "quiz", questionText: "Q?", dontKnow: false, answers: ["9/4"], answeredAt: "2026-12-07T00:00:00.000Z" }, "Correto. A soma é 5/4."],
+	] as const;
+	for (const [tool, details, ending] of endings) {
+		it(`asks for the card a turn left out after a ${tool} answer, ending "${ending.split("\n").at(-1)}"`, async () => {
+			const { engine, faux } = scripted("openai", "gpt-synthetic", [
+				fauxAssistantMessage(ending),
+				(context) => {
+					assert.equal(lastLlmText(context), QUESTION_NUDGE_TEXT);
+					return fauxAssistantMessage([quizCall()], { stopReason: "toolUse" });
+				},
+			]);
+			const agent = teacher({ engine, messages: history(tool, details) });
+			await agent.continue();
+			assert.equal(faux.state.callCount, 2);
+			assert.equal(nudges(agent.state.messages).length, 1);
+		});
+	}
+
+	it("lets the closing balance end the class when the learner says they are stopping", async () => {
+		const { engine, faux } = scripted("openai", "gpt-synthetic", [fauxAssistantMessage("Hoje você consolidou frações. Até a próxima!"), fauxAssistantMessage("Unreached.")]);
+		const agent = teacher({ engine });
+		await agent.prompt("Vou parar por hoje.");
+		assert.equal(faux.state.callCount, 1);
 		assert.deepEqual(nudges(agent.state.messages), []);
 	});
 });

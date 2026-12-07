@@ -60,6 +60,15 @@ Claude Code CLI's live process) keeps working. The block is never saved: the
 next turn builds a fresh one after its own starting transcript, so it is as
 compaction-proof as the old system-prompt tail.
 
+The bridges that keep a live session (Claude Code and Antigravity,
+`src/agent/claude/transcript.ts`) match a conversation without the block.
+Its wire message carries an invisible tag (`isTutorStateMessage`), the
+messages a session has seen are fingerprinted without it, and the next run's
+fresh block reaches the same session with that run's input: after the
+learner's message, or inside the answer's tool result. Without this, the
+old block missing from the next run's history broke the match, and every
+turn reopened the session with a text replay of the whole conversation.
+
 ## Live notifications
 
 A learner action can announce several changes in a row (an answer announces

@@ -52,6 +52,7 @@ import { parseQuestionInput } from "./tool-parts.ts";
 import { expandCitationsForModel } from "./citations.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 import { attachedImage, isAttachmentName, userContent } from "./attachments.ts";
+import { markTutorStateMessage, TUTOR_STATE_TYPE } from "./tutor-state.ts";
 
 /** The hard-invariant wording for an aborted turn's unanswered calls —
  *  carried over verbatim from the pre-native era so the model's view
@@ -93,7 +94,7 @@ export interface LhMarkerMessage {
 		// course: its goal, origin, background and books (message[0]).
 		| "course-seed"
 		// Fork (src/agent/question-nudge.ts): a hidden note asking for the
-		// question card the model's last message introduced but never called.
+		// question card the model's turn owed but never called.
 		| "question-nudge"
 		// Fork (docs/glossary.md): the learner's glossary lookups, a quiet
 		// signal for the tutor (never shown in the transcript).
@@ -571,7 +572,7 @@ export function newNextMessage(): LhMarkerMessage {
 }
 
 /** Fork (src/agent/question-nudge.ts): the note that asks the model for the
- *  question card its last message introduced. Model-facing only: the
+ *  question card its turn owed. Model-facing only: the
  *  transcript shows nothing, and the card the model then calls joins the
  *  same tutor message. */
 export function newQuestionNudgeMessage(content: string): LhMarkerMessage {
@@ -904,13 +905,16 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			// full-history fallback, including the summary text.
 			if (marker.customType === "compaction" && head !== null) continue;
 			const problemSubmission = marker.customType === "plugin-problem-submission" ? readPluginProblemSubmission(marker.details) : null;
-			out.push({
+			const converted: Message = {
 				role: "user",
 				content: problemSubmission ? nativeAnswerContent(marker.content, { answer: problemSubmission.images?.submission, thinking: problemSubmission.images?.thinking })
 					: [{ type: "text", text: marker.customType === "practice-thinking" || marker.customType === "side-question" ? expandCitationsForModel(marker.content) : marker.content }, ...(marker.customType === "practice-thinking"
 						? practiceThinkingImages(marker.details) : [])],
 				timestamp: marker.timestamp,
-			});
+			};
+			// The live-session bridges match a conversation without the tutor
+			// state, which every run rebuilds at a new place (core/tutor-state.ts).
+			out.push(marker.customType === TUTOR_STATE_TYPE ? markTutorStateMessage(converted) : converted);
 			continue;
 		}
 		// Strip app-only id/CLI context metadata: the wire carries the native shape only.

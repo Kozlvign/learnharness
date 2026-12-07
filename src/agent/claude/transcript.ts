@@ -3,6 +3,7 @@
  * and the text replay used when a conversation cannot continue live. */
 import { createHash } from "node:crypto";
 import { getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type ImageContent, type Message, type TextContent, type Tool, type ToolResultMessage, type UserMessage } from "@earendil-works/pi-ai";
+import { isTutorStateMessage } from "../../core/tutor-state.ts";
 
 export type ConversationMessage = Exclude<Message, { role: "system" }>;
 export type ContentBlock =
@@ -34,6 +35,28 @@ export function fingerprint(message: ConversationMessage): string {
 		case "assistant": return `a:${message.timestamp}:${message.content.filter((block) => block.type === "toolCall").map((block) => block.id).join(",")}`;
 		case "toolResult": return `t:${message.toolCallId}`;
 	}
+}
+
+/** The identities a live session is matched on. The turn's tutor state
+ * (core/tutor-state.ts) is left out: each run rebuilds it after its own
+ * starting transcript and never saves it, so the next run's history no
+ * longer holds it where the session saw it. */
+export function stableFingerprints(messages: readonly ConversationMessage[]): string[] {
+	return messages.filter((message) => !isTutorStateMessage(message)).map(fingerprint);
+}
+
+/** The messages after the last of the `known` ones, which must be a prefix
+ * of `stableFingerprints(messages)`. Tutor-state blocks inside that prefix
+ * were already delivered (or belong to an earlier run) and are skipped; one
+ * after it is new and comes with the delta. */
+export function deltaAfterKnown(known: readonly string[], messages: readonly ConversationMessage[]): ConversationMessage[] {
+	if (known.length === 0) return [...messages];
+	let seen = 0;
+	for (let index = 0; index < messages.length; index++) {
+		if (isTutorStateMessage(messages[index])) continue;
+		if (++seen === known.length) return messages.slice(index + 1);
+	}
+	return [];
 }
 
 function blocks(content: string | readonly (TextContent | ImageContent)[]): ContentBlock[] {

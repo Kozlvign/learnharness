@@ -5,12 +5,12 @@
  * { type: "image", data, mimeType }). */
 import type { ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
-	attachedUserContent as claudeAttached, conversation, fingerprint, pausedResultsBlocks as claudePaused,
-	replayBlocks as claudeReplay, requestShape, toMcp, toolResultContent, userBlocks as claudeUserBlocks,
+	attachedUserContent as claudeAttached, conversation, deltaAfterKnown, fingerprint, pausedResultsBlocks as claudePaused,
+	replayBlocks as claudeReplay, requestShape, stableFingerprints, toMcp, toolResultContent, userBlocks as claudeUserBlocks,
 	type ConversationMessage, type McpContent,
 } from "../claude/transcript.ts";
 
-export { conversation, fingerprint, requestShape, toolResultContent, type ConversationMessage };
+export { conversation, deltaAfterKnown, fingerprint, requestShape, stableFingerprints, toolResultContent, type ConversationMessage };
 /** An ACP content block, which is also an MCP tool-result block. */
 export type AcpContent = McpContent;
 

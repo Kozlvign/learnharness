@@ -11,6 +11,7 @@
  *   {"fake":"wait-for-message"}              pause until the test releases the child over IPC
  *   {"fake":"ignore-term"}                   ignore SIGTERM to exercise kill escalation
  *   {"fake":"reply"}                         stream one assistant message whose text is every result so far, joined by " | "
+ *   {"fake":"reply","call":{"id":...,"name":...,"arguments":{...}}}  the same message also calls that tool, then waits for its result like "call"
  * FAKE_CLAUDE_STDIN, when set, receives the stdin it read.
  */
 import { readFileSync, writeFileSync } from "node:fs";
@@ -45,12 +46,17 @@ async function connectBridge(mcpConfig) {
 	return client;
 }
 
-async function writeReply(text) {
+async function writeReply(text, call) {
 	await writeLine(streamEvent({ type: "message_start", message: { usage: {} } }));
 	await writeLine(streamEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }));
 	await writeLine(streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }));
 	await writeLine(streamEvent({ type: "content_block_stop", index: 0 }));
-	await writeLine(streamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: {} }));
+	if (call) {
+		await writeLine(streamEvent({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: call.id, name: `mcp__${BRIDGE_SERVER_NAME}__${call.name}`, input: {} } }));
+		await writeLine(streamEvent({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(call.arguments) } }));
+		await writeLine(streamEvent({ type: "content_block_stop", index: 1 }));
+	}
+	await writeLine(streamEvent({ type: "message_delta", delta: { stop_reason: call ? "tool_use" : "end_turn" }, usage: {} }));
 	await writeLine(streamEvent({ type: "message_stop" }));
 }
 
@@ -86,6 +92,26 @@ const results = [];
 const pendingResults = [];
 const controllers = new Map();
 const cancelled = new Set();
+/** Calls a bridge tool; `start` sends the request without waiting for its result. */
+async function callTool(call, start) {
+	bridge ??= await connectBridge(mcpConfig);
+	const controller = new AbortController();
+	controllers.set(call.id, controller);
+	const request = bridge.callTool({
+		name: call.name,
+		arguments: call.arguments,
+		...(call.id !== undefined ? { _meta: { "claudecode/toolUseId": call.id } } : {}),
+	}, undefined, { signal: controller.signal });
+	if (start) {
+		pendingResults.push({ id: call.id, request });
+		void request.catch(() => {});
+		await lastSend;
+	} else {
+		const result = await request;
+		results.push(result.content.map((block) => block.text).join(""));
+	}
+}
+
 const lines = readFileSync(process.env.FAKE_CLAUDE_SCENARIO, "utf8").split("\n").filter(Boolean);
 for (const line of lines) {
 	const directive = JSON.parse(line);
@@ -120,27 +146,13 @@ for (const line of lines) {
 		continue;
 	}
 	if (directive.fake === "call" || directive.fake === "start-call") {
-		bridge ??= await connectBridge(mcpConfig);
-		const controller = new AbortController();
-		controllers.set(directive.id, controller);
-		const request = bridge.callTool({
-			name: directive.name,
-			arguments: directive.arguments,
-			...(directive.id !== undefined ? { _meta: { "claudecode/toolUseId": directive.id } } : {}),
-		}, undefined, { signal: controller.signal });
-		if (directive.fake === "start-call") {
-			pendingResults.push({ id: directive.id, request });
-			void request.catch(() => {});
-			await lastSend;
-		} else {
-			const result = await request;
-			results.push(result.content.map((block) => block.text).join(""));
-		}
+		await callTool(directive, directive.fake === "start-call");
 		continue;
 	}
 	if (directive.fake === "reply") {
 		for (const result of await Promise.all(pendingResults.splice(0).filter(({ id }) => !cancelled.has(id)).map(({ request }) => request))) results.push(result.content.map((block) => block.text).join(""));
-		await writeReply(results.join(" | "));
+		await writeReply(results.join(" | "), directive.call);
+		if (directive.call) await callTool(directive.call, false);
 		continue;
 	}
 

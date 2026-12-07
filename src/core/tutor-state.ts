@@ -23,6 +23,23 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 /** The marker's custom type: model-facing, never persisted or displayed. */
 export const TUTOR_STATE_TYPE = "tutor-state";
 
+/** Tags the user message the block becomes on the wire. Non-enumerable, so
+ * no serialization or provider payload ever carries it. */
+const TUTOR_STATE_MARK = Symbol.for("lh.tutorState");
+
+/** Marks `message` as the model-facing form of a tutor-state block. The
+ * bridges that keep a live session (Claude Code, Antigravity) match a
+ * conversation without it: each run rebuilds the block at a new place. */
+export function markTutorStateMessage<T extends object>(message: T): T {
+	Object.defineProperty(message, TUTOR_STATE_MARK, { value: true, enumerable: false });
+	return message;
+}
+
+/** Whether `message` is the model-facing form of a tutor-state block. */
+export function isTutorStateMessage(message: unknown): boolean {
+	return typeof message === "object" && message !== null && (message as { [TUTOR_STATE_MARK]?: unknown })[TUTOR_STATE_MARK] === true;
+}
+
 /**
  * Returns the conversion step for one run: given the agent's messages, the
  * same list with the tutor-state block inserted after the last message of

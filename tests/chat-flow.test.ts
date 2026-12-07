@@ -69,7 +69,16 @@ const QUIZ_INPUT = {
 	nodeId: "planet-order",
 };
 
-/** Turn 1: a bit of reasoning, then the quiz tool call. Turn 2: plain text.
+/** The next question the reaction poses (every teaching turn ends with one, C7). */
+const NEXT_QUIZ_INPUT = {
+	...QUIZ_INPUT,
+	question: "Which planet comes right after Mercury?",
+	correctAnswer: "Venus",
+	explanation: "Venus is the second planet from the sun.",
+};
+
+/** Turn 1: a bit of reasoning, then the quiz tool call. Turn 2: the reaction
+ *  and the next question (C7: every teaching turn ends with one).
  *  Each response factory records the prompt it received (the transcript the
  *  model saw) — the old doStream capture, engine-shaped. */
 function scriptedTeacher(steps: (calls: string[][]) => FauxResponseStep[]): {
@@ -82,7 +91,7 @@ function scriptedTeacher(steps: (calls: string[][]) => FauxResponseStep[]): {
 	return { engine: { model: faux.getModel(), streamFn: faux.streamSimple }, calls };
 }
 
-/** The default two-turn lesson: probe quiz, then react to the answer. */
+/** The default two-turn lesson: probe quiz, then react to the answer and ask the next one. */
 function defaultLesson(calls: string[][]): FauxResponseStep[] {
 	return [
 		(context) => {
@@ -94,7 +103,10 @@ function defaultLesson(calls: string[][]): FauxResponseStep[] {
 		},
 		(context) => {
 			calls.push(context.messages.map((m) => JSON.stringify((m as { content: unknown }).content)));
-			return fauxAssistantMessage([fauxText("Right — Mercury it is.")]);
+			return fauxAssistantMessage(
+				[fauxText("Right — Mercury it is."), fauxToolCall("quiz", NEXT_QUIZ_INPUT, { id: "call-2" })],
+				{ stopReason: "toolUse" },
+			);
 		},
 	];
 }
@@ -350,8 +362,8 @@ describe("teacher chat flow (scripted model)", () => {
 		const toolResultSent = calls[1]!.some((c) => c.includes("toolResult") || c.includes("Mercury"));
 		assert.ok(toolResultSent, "continuation prompt carries the tool result to the model");
 
-		// No pending question remains.
-		assert.equal(danglingQuestionOf(saved2.messages), null);
+		// The answered quiz no longer dangles: the reaction's next question does.
+		assert.equal(danglingQuestionOf(saved2.messages)?.toolCallId, "call-2");
 	});
 
 	it("rejects unknown chats", async () => {
