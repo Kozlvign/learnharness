@@ -559,8 +559,8 @@ export function createTeacherTools(
 			ls: lsTool,
 			find: findTool,
 			grep: grepTool,
-			// The learner-image display twin of read (issue #363): teacher
-			// only, always on — it shows the learner their own file.
+			// The learner-image display twin of read (issue #363), shared
+			// with practice and always on — it shows the learner their own file.
 			show_image: createShowImageTool(ctx),
 			// Fork: worked examples (docs/worked-examples.md): teacher only,
 			// always on — a problem solved step by step, steps hidden at first.
