@@ -305,8 +305,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const seenInputs = new Set((opts.messages ?? []).map((m) => (m as { id?: string }).id).filter(Boolean));
 	const tutorState = opts.tutorState?.trim() ? withTutorState(opts.messages ?? [], opts.tutorState) : undefined;
 	const agentTools = contributions ? [...builtinTools, ...contributions.tools, ...(questionLedger?.tools ?? []), ...problemTools] : builtinTools;
-	// Fork (question-nudge.ts): a turn that introduces a question with a
-	// colon and stops without the card continues once to ask for it.
+	// Fork (question-nudge.ts): a turn that owes a question card (it answers
+	// a posed question, or its text introduces one) and stops without the
+	// card continues once to ask for it.
 	const questionNudge = (kind === "teacher" || kind === "prober") && questionNudgeApplies(kind, opts.tools !== undefined, agentTools.map((tool) => tool.name))
 		? makeQuestionNudge(kind) : undefined;
 	const verdictGuard = kind === "teacher" && verdictGuardApplies(kind, opts.tools !== undefined, agentTools.map((tool) => tool.name))

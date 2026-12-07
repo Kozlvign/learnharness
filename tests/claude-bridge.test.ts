@@ -21,6 +21,10 @@ const { claudeStream } = await import("../src/agent/claude/stream.ts");
 const { claudeCodeEnv } = await import("../src/agent/claude/environment.ts");
 const { findClaudeExecutable } = await import("../src/agent/claude/executable.ts");
 const { piEngineForSpec } = await import("../src/agent/models.ts");
+const { deltaAfterKnown, fingerprint, stableFingerprints } = await import("../src/agent/claude/transcript.ts");
+const { toLlmMessages } = await import("../src/core/native-messages.ts");
+const { isTutorStateMessage, withTutorState } = await import("../src/core/tutor-state.ts");
+const { makeQuestionNudge, QUESTION_NUDGE_TEXT } = await import("../src/agent/question-nudge.ts");
 after(() => { sessions.resetClaudeSessions(); fs.rmSync(scratch, { recursive: true, force: true }); });
 
 type Step = { text?: string; calls?: Array<{ name: string; args: Record<string, unknown> }> };
@@ -218,6 +222,81 @@ test("a replay keeps only the current images; earlier ones become a note in plac
 	const replay = fake.inputs[1]!;
 	assert.deepEqual(replay.filter((block: any) => block.type === "image"), [{ type: "image", source: { type: "base64", media_type: "image/png", data: "TkVX" } }]);
 	assert(JSON.stringify(replay).includes("an earlier sketch.](earlier image omitted)"));
+});
+
+test("the tutor state never identifies a conversation: fingerprints skip it, and only a new one joins the delta", () => {
+	const learner = { role: "user", content: [{ type: "text", text: "Quiz me." }], timestamp: 1, id: "u1" };
+	const call = { role: "assistant", content: [{ type: "toolCall", id: "q1", name: "quiz", arguments: {} }], stopReason: "toolUse", timestamp: 2, id: "a1" };
+	const posed = { role: "toolResult", toolCallId: "q1", toolName: "quiz", content: [{ type: "text", text: "Question posed." }], isError: false, timestamp: 3, id: "t1" };
+	const answered = { ...posed, content: [{ type: "text", text: "Learner answered 4." }] };
+	const first = toLlmMessages(withTutorState([learner] as any[], "STATE-ONE")([learner, call, posed] as any[])) as any[];
+	assert.equal(first.length, 4);
+	const state = first[1];
+	assert.equal(isTutorStateMessage(state), true);
+	assert.deepEqual(Object.keys(state), ["role", "content", "timestamp"], "the tag is invisible");
+	assert.equal(JSON.stringify(state), JSON.stringify({ role: "user", content: [{ type: "text", text: "STATE-ONE" }], timestamp: state.timestamp }));
+	assert.deepEqual(first.map(isTutorStateMessage), [false, true, false, false]);
+	assert.deepEqual(stableFingerprints(first), [first[0], first[2], first[3]].map(fingerprint));
+	// What the session saw by the run's end: the request and the call it answered with.
+	const known = stableFingerprints(first).slice(0, 2);
+	assert.deepEqual(deltaAfterKnown(known, first), [first[3]], "a block before the last known message is not delivered again");
+	assert.deepEqual(deltaAfterKnown(known.slice(0, 1), first), first.slice(1), "a block after it is new");
+	assert.deepEqual(deltaAfterKnown([], first), first);
+	// The next run: the old block is gone, a new one follows the answer.
+	const next = toLlmMessages(withTutorState([learner, call, answered] as any[], "STATE-TWO")([learner, call, answered] as any[])) as any[];
+	assert.deepEqual(stableFingerprints(next).slice(0, known.length), known, "the session's known messages stay a prefix");
+	assert.deepEqual(deltaAfterKnown(known, next).map((message: any) => message.role === "toolResult" ? "answer" : message.content[0].text), ["answer", "STATE-TWO"]);
+});
+
+/** A teaching run as the teacher builds it: the turn's tutor state after the
+ * starting transcript on every request, and the question nudge. */
+function tutored(messages: any[], state: string) {
+	const model = claudeModel("claude-haiku")!;
+	const insert = withTutorState(messages, state);
+	const nudge = makeQuestionNudge("teacher");
+	return new Agent({
+		initialState: { systemPrompt: "You are a tutor.", model, thinkingLevel: "low", tools: [lookupTool, quizTool], messages },
+		streamFn: claudeStream(() => false) as any, sessionId: "chat-1",
+		convertToLlm: (all: any[]) => toLlmMessages(insert(all)),
+		finishTurn: (turn: any) => nudge.check(turn, false) ? { action: "continue" as const } : undefined,
+		prepareNextTurnWithContext: () => { const notes = nudge.take(); return notes.length ? { messages: notes } : undefined; },
+	});
+}
+/** The record as the chat store keeps it: every message has an id. */
+const saved = (a: InstanceType<typeof Agent>) => transcript(a).map((m: any, index: number) => ({ ...m, id: m.id ?? `m${index}` }));
+const answer = (messages: any[], content: any[]) => {
+	const last = messages.findLastIndex((m: any) => m.role === "toolResult");
+	return messages.map((m: any, index: number) => index === last ? { ...m, content } : m);
+};
+
+test("the tutor state of each run never breaks the live session: answers and nudges continue it without a replay", async () => {
+	fake.script = [
+		{ calls: [{ name: "quiz", args: { question: "7 × 8?" } }] },
+		{ text: "Correct, 56." },
+		{ calls: [{ name: "quiz", args: { question: "Sketch y = x²." } }] },
+		{ text: "Nice parabola." },
+		{ calls: [{ name: "quiz", args: { question: "And y = x³?" } }] },
+	];
+	let a = tutored([{ role: "user", content: [{ type: "text", text: "Quiz me." }], timestamp: 1, id: "u1" }], "STATE-ONE");
+	await a.continue();
+	a = tutored(answer(saved(a), [{ type: "text", text: "Learner answered 56." }]), "STATE-TWO");
+	await a.continue();
+	assert.equal(transcript(a).filter((m: any) => m.customType === "question-nudge").length, 1, "the answered turn without a card was nudged");
+	a = tutored(answer(saved(a), [{ type: "text", text: "Learner answered with a sketch." }, { type: "image", data: "U0tFVENI", mimeType: "image/png" }]), "STATE-THREE");
+	await a.continue();
+	assert.deepEqual(text(a), ["Correct, 56.", "Nice parabola."]);
+
+	assert.equal(fake.launches.length, 1, "one Claude Code process for the three runs");
+	const inputs = fake.inputs.map((content) => JSON.stringify(content));
+	assert(inputs.every((input) => !input.includes("<earlier_conversation>")), "never a replay");
+	assert.equal(inputs.length, 3);
+	assert(inputs[0]!.includes("Quiz me.") && inputs[0]!.includes("STATE-ONE"));
+	const nudge = JSON.stringify(QUESTION_NUDGE_TEXT).slice(1, -1);
+	for (const index of [1, 2]) assert(inputs[index]!.includes(nudge) && !/STATE-/.test(inputs[index]!), "a nudge goes alone: its run's tutor state was already delivered");
+	const results = fake.results.map((result: any) => JSON.stringify(result.content));
+	assert.equal(results.length, 2, "both answers went back over MCP");
+	assert(results[0]!.includes("Learner answered 56.") && results[0]!.includes("STATE-TWO"), "the new tutor state rides the answer");
+	assert(results[1]!.includes("Learner answered with a sketch.") && results[1]!.includes("U0tFVENI") && results[1]!.includes("STATE-THREE") && !results[1]!.includes("STATE-TWO"));
 });
 
 test("a new system prompt resumes the same session with the new prompt", async () => {

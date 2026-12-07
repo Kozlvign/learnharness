@@ -43,6 +43,11 @@ const TURN_TIMEOUT_MS = 8000;
 const ASK_ID = "toolu_harness_ask";
 const ASK_INPUT = { question: "What do you already know about sockets?" };
 const ANSWER_TEXT = "Only that they carry bytes between programs";
+// The tutor's reply to an answer poses the next question (C7: every teaching
+// turn ends with one), which the CLI then holds like the first.
+const NEXT_ID = "toolu_harness_next";
+const NEXT_CALL = { id: NEXT_ID, name: "ask_user_question", arguments: { question: "Which call opens a TCP connection?" } };
+const REPLY_AND_ASK_NEXT = JSON.stringify({ fake: "reply", call: NEXT_CALL });
 
 type FakeRun = { runClaude: RunClaude; children: ChildProcessWithoutNullStreams[]; stdinFiles: string[] };
 
@@ -65,6 +70,17 @@ function toAskScenario(): string[] {
 		JSON.stringify({ fake: "call", id: ASK_ID, name: "ask_user_question", arguments: ASK_INPUT }),
 		JSON.stringify({ fake: "reply" }),
 	];
+}
+
+/** The ask scenario whose reply to the answer also asks the next question. */
+function toAskThenNextScenario(): string[] {
+	return [...toAskScenario().slice(0, -1), REPLY_AND_ASK_NEXT];
+}
+
+/** The next question is pending and the CLI process waits on its held call. */
+function assertWaitsOnNextQuestion(chatId: string, child: ChildProcessWithoutNullStreams): void {
+	assert.equal(danglingQuestionOf(chatStore.getChat(chatId)?.messages ?? [])?.toolCallId, NEXT_ID, "the reply poses the next question");
+	assert.equal(child.exitCode, null, "the CLI process waits on the next held question");
 }
 
 function createFakeRun(t: TestContext, scenarios: string[][]): FakeRun {
@@ -207,7 +223,7 @@ test("switching off blocks future requests but does not interrupt an already adm
 });
 
 test("a question answered before the idle timeout continues the waiting CLI process with the answer", async (t) => {
-	const fakeRun = createFakeRun(t, [toAskScenario()]);
+	const fakeRun = createFakeRun(t, [toAskThenNextScenario()]);
 	const run = fakeRun.runClaude;
 	fakeRun.runClaude = (args, options) => run(args, { ...options, env: { ...options.env, FAKE_CLAUDE_WINDOW: "200000" } });
 	const agentFactory = createAgentFactory(fakeRun);
@@ -226,7 +242,7 @@ test("a question answered before the idle timeout continues the waiting CLI proc
 	assert.deepEqual(cliContextWindowOf(chatStore.getChat(chatId)!.messages), { model: "claude-code:sonnet", tokens: 200000 });
 	assert.deepEqual(cliContextWindowOf(JSON.parse(readFileSync(join(PATHS.chats, `${chatId}.json`), "utf8")).messages), { model: "claude-code:sonnet", tokens: 200000 });
 	assert.ok(getLastAssistantText(chatId).includes(ANSWER_TEXT), getLastAssistantText(chatId));
-	await waitForExit(waiting);
+	assertWaitsOnNextQuestion(chatId, waiting);
 });
 
 test("a question pauses later calls from the same CLI response until the learner answers", async (t) => {
@@ -238,7 +254,7 @@ test("a question pauses later calls from the same CLI response until the learner
 		streamEvent({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify({ question: secondQuestion }) } }),
 		streamEvent({ type: "content_block_stop", index: 1 }),
 	);
-	scenario.splice(scenario.length - 1, 0, JSON.stringify({ fake: "call", id: secondId, name: "ask_user_question", arguments: { question: secondQuestion } }));
+	scenario.splice(scenario.length - 1, 1, JSON.stringify({ fake: "call", id: secondId, name: "ask_user_question", arguments: { question: secondQuestion } }), REPLY_AND_ASK_NEXT);
 	const fakeRun = createFakeRun(t, [scenario]);
 	const factory = createAgentFactory(fakeRun);
 	const chatId = createClaudeCodeChat(t);
@@ -254,7 +270,7 @@ test("a question pauses later calls from the same CLI response until the learner
 	assert.equal(fakeRun.children.length, 1);
 	assert.ok(getLastAssistantText(chatId).includes(ANSWER_TEXT));
 	assert.ok(getLastAssistantText(chatId).includes("HTTP next"));
-	await waitForExit(fakeRun.children[0]!);
+	assertWaitsOnNextQuestion(chatId, fakeRun.children[0]!);
 });
 
 test("an individually cancelled MCP question queued behind a learner wait never executes", async (t) => {
@@ -272,7 +288,7 @@ test("an individually cancelled MCP question queued behind a learner wait never 
 		JSON.stringify({ fake: "start-call", id: cancelledId, name: "ask_user_question", arguments: { question } }),
 		JSON.stringify({ fake: "cancel-call", id: cancelledId }),
 		JSON.stringify({ fake: "checkpoint" }),
-		JSON.stringify({ fake: "reply" }),
+		REPLY_AND_ASK_NEXT,
 	);
 	const fakeRun = createFakeRun(t, [scenario]);
 	const factory = createAgentFactory(fakeRun);
@@ -285,17 +301,29 @@ test("an individually cancelled MCP question queued behind a learner wait never 
 	assert.deepEqual((await cancelledOnServer)[0], { fake: "checkpoint" });
 	await runChatTurn(chatId, toAnswerInput(), factory);
 	assert.equal(fakeRun.children.length, 1);
-	assert.equal(danglingQuestionOf(chatStore.getChat(chatId)?.messages ?? []), null);
 	assert.equal(JSON.stringify(chatStore.getChat(chatId)?.messages).includes(cancelledId), false, "cancelled B must never reach native tool execution or persistence");
 	assert.ok(getLastAssistantText(chatId).includes(ANSWER_TEXT));
-	await waitForExit(child);
+	assertWaitsOnNextQuestion(chatId, child);
 });
 
 test("a question answered after the idle timeout starts a fresh CLI process that replays the question and answer", async (t) => {
 	liveProcessIdleTimeoutMs.current = 300;
 	t.after(() => (liveProcessIdleTimeoutMs.current = LIVE_PROCESS_IDLE_TIMEOUT_MS));
 
-	const fakeRun = createFakeRun(t, [toAskScenario(), readFileSync(TEXT_FIXTURE, "utf8").split("\n").filter(Boolean)]);
+	// The fresh process replies to the replayed answer and asks the next question.
+	const replyAndAsk = [
+		streamEvent({ type: "message_start", message: { usage: {} } }),
+		streamEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello there" } }),
+		streamEvent({ type: "content_block_stop", index: 0 }),
+		streamEvent({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: NEXT_ID, name: `mcp__learnharness__${NEXT_CALL.name}`, input: {} } }),
+		streamEvent({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(NEXT_CALL.arguments) } }),
+		streamEvent({ type: "content_block_stop", index: 1 }),
+		streamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: {} }),
+		streamEvent({ type: "message_stop" }),
+		JSON.stringify({ fake: "call", ...NEXT_CALL }),
+	];
+	const fakeRun = createFakeRun(t, [toAskScenario(), replyAndAsk]);
 	const agentFactory = createAgentFactory(fakeRun);
 	const chatId = createClaudeCodeChat(t);
 
@@ -310,6 +338,7 @@ test("a question answered after the idle timeout starts a fresh CLI process that
 
 	assert.equal(fakeRun.children.length, 2);
 	assert.equal(getLastAssistantText(chatId), "hello there");
+	assert.equal(danglingQuestionOf(chatStore.getChat(chatId)?.messages ?? [])?.toolCallId, NEXT_ID, "the reply poses the next question");
 
 	const replay = readFileSync(fakeRun.stdinFiles[1] ?? "", "utf8");
 	assert.ok(replay.includes("[tool call ask_user_question]"), replay);

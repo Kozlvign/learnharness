@@ -30,6 +30,9 @@ const { cleanArguments, closeToolBridgeForTests } = await import("../src/agent/a
 const release = await import("../src/agent/antigravity/release.ts");
 const { antigravityResponse } = await import("../src/server/antigravity-http.ts");
 const { piEngineForSpec } = await import("../src/agent/models.ts");
+const { toLlmMessages } = await import("../src/core/native-messages.ts");
+const { withTutorState } = await import("../src/core/tutor-state.ts");
+const { makeQuestionNudge, QUESTION_NUDGE_TEXT } = await import("../src/agent/question-nudge.ts");
 after(() => { sessions.resetAntigravitySessions(); closeToolBridgeForTests(); fs.rmSync(scratch, { recursive: true, force: true }); });
 
 const profile = profileDir();
@@ -281,6 +284,61 @@ test("a paused question resumes and delivers the real result as text", async () 
 	const delivered = JSON.stringify(events("prompt")[1].prompt);
 	assert(delivered.includes("Learner answered 4.") && delivered.includes("paused"));
 	assert.deepEqual(text(a), ["Right, 4."]);
+});
+
+/** A teaching run as the teacher builds it: the turn's tutor state after the
+ * starting transcript on every request, and the question nudge. */
+function tutored(messages: any[], state: string) {
+	const model = antigravityModel("gemini-test-pro")!;
+	const insert = withTutorState(messages, state);
+	const nudge = makeQuestionNudge("teacher");
+	return new Agent({
+		initialState: { systemPrompt: "You are a tutor.", model, thinkingLevel: "low", tools: [lookupTool, quizTool], messages },
+		streamFn: antigravityStream(() => false) as any, sessionId: "chat-1",
+		convertToLlm: (all: any[]) => toLlmMessages(insert(all)),
+		finishTurn: (turn: any) => nudge.check(turn, false) ? { action: "continue" as const } : undefined,
+		prepareNextTurnWithContext: () => { const notes = nudge.take(); return notes.length ? { messages: notes } : undefined; },
+	});
+}
+/** The record as the chat store keeps it: every message has an id. */
+const saved = (a: InstanceType<typeof Agent>) => transcript(a).map((m: any, index: number) => ({ ...m, id: m.id ?? `m${index}` }));
+const answer = (messages: any[], content: any[]) => {
+	const last = messages.findLastIndex((m: any) => m.role === "toolResult");
+	return messages.map((m: any, index: number) => index === last ? { ...m, content } : m);
+};
+
+test("the tutor state of each run never breaks the live session: answers, a nudge and an image answer continue it without a replay", async () => {
+	script([
+		{ calls: [{ name: "quiz", args: { question: "7 × 8?" } }] },
+		{ text: "Correct, 56." },
+		{ calls: [{ name: "quiz", args: { question: "Sketch y = x²." } }] },
+		{ text: "Nice parabola." },
+		{ calls: [{ name: "quiz", args: { question: "And y = x³?" } }] },
+	]);
+	let a = tutored([{ role: "user", content: [{ type: "text", text: "Quiz me." }], timestamp: 1, id: "u1" }], "STATE-ONE");
+	await a.continue();
+	a = tutored(answer(saved(a), [{ type: "text", text: "Learner answered 56." }]), "STATE-TWO");
+	await a.continue();
+	assert.equal(transcript(a).filter((m: any) => m.customType === "question-nudge").length, 1, "the answered turn without a card was nudged");
+	a = tutored(answer(saved(a), [{ type: "text", text: "Learner answered with a sketch." }, { type: "image", data: "U0tFVENI", mimeType: "image/png" }]), "STATE-THREE");
+	await a.continue();
+	assert.deepEqual(text(a), ["Correct, 56.", "Nice parabola."]);
+
+	assert.equal(launches().length, 1, "one agy process for the three runs");
+	assert.equal(events("session/new").length, 1);
+	assert.equal(events("session/resume").length, 0);
+	const prompts = events("prompt").map((entry) => JSON.stringify(entry.prompt));
+	assert.equal(new Set(events("prompt").map((entry) => entry.sessionId)).size, 1, "the same agy session");
+	assert(prompts.every((prompt) => !prompt.includes("<earlier_conversation>")), "never a replay");
+	assert.equal(prompts.length, 4);
+	assert(prompts[0]!.includes("Quiz me.") && prompts[0]!.includes("STATE-ONE"));
+	const results = events("result").map((entry) => JSON.stringify(entry.content));
+	assert.equal(results.length, 1, "the text answer went back over MCP");
+	assert(results[0]!.includes("Learner answered 56.") && results[0]!.includes("STATE-TWO"), "the new tutor state rides the answer");
+	const nudge = JSON.stringify(QUESTION_NUDGE_TEXT).slice(1, -1);
+	for (const index of [1, 3]) assert(prompts[index]!.includes(nudge) && !/STATE-/.test(prompts[index]!), "a nudge goes alone: its run's tutor state was already delivered");
+	assert(prompts[2]!.includes("Learner answered with a sketch.") && prompts[2]!.includes("STATE-THREE") && !prompts[2]!.includes("STATE-TWO"));
+	assert.deepEqual(images(events("prompt")[2].prompt), [{ type: "image", data: "U0tFVENI", mimeType: "image/png" }]);
 });
 
 test("a changed history starts a fresh session with a text replay that avoids XML tool_call tags", async () => {
