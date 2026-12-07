@@ -2266,7 +2266,7 @@ export function Chat({
 											{m.parts.slice(contentFrom, segment.end).map((part, offset) => {
 												const pi = contentFrom + offset;
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
-												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
+												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPlugin?.questionId} />;
 												const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 												const teachBoundary = teachStep === pi;
 												if (
@@ -2433,6 +2433,7 @@ export function Chat({
 		sourceTextParts,
 		status,
 		activeMarkdownPartId,
+		pendingPlugin?.questionId,
 		renderSideEntry,
 		sideEntries,
 		sideSegments,
