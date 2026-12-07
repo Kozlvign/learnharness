@@ -177,7 +177,9 @@ export function validatePluginBuiltinSubmissionAnswer(question: QuestionData, an
 	if (raw.confidence !== undefined && question.kind !== "quiz") throw new Error("Confidence is only applicable to quiz answers");
 	if (question.mode === "text") {
 		if (values.length || other || raw.dontKnow === true) throw new Error("Selection fields are not applicable to text answers");
-		if (!text && !raw.images.length && !attached) throw new Error("Answer text or answer images are required");
+		// Fork, Wave 2: an error hunt's answer is its pick (host-owned); its
+		// prose is optional below the open rung (docs/deep-rigor.md).
+		if (!text && !raw.images.length && !attached && !question.errorHunt) throw new Error("Answer text or answer images are required");
 	} else {
 		if (text || (other && question.kind !== "ask")) throw new Error("Answer field is not applicable to this question");
 		if (raw.dontKnow && (values.length || other)) throw new Error("dontKnow cannot be combined with an answer selection");

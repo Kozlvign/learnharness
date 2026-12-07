@@ -178,3 +178,11 @@ export {
 	questionsReconsolidationTwinResponse,
 	questionsDiscriminationVaccineResponse,
 } from "./questions/http.ts";
+// Fork, Wave 2: Protégé ("Skeptical Learner") + Viva Voce + Taboo Mode.
+export {
+	protegeApplyHandoverResponse,
+	protegeFinishResponse,
+	protegeSessionByIdResponse,
+	protegeSessionsResponse,
+	protegeTurnResponse,
+} from "./protege/http.ts";

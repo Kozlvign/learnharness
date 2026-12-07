@@ -23,6 +23,7 @@ export const KIND_LABEL: Record<BankQuestionKind, string> = {
 	mcq: "Multiple choice",
 	tf: "True or false",
 	open: "Open-ended",
+	error_hunt: "Error hunt",
 };
 
 export const ORIGIN_LABEL: Record<QuestionOrigin, string> = {

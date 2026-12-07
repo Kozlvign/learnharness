@@ -12,7 +12,7 @@
  */
 
 import { composeSideChatInstructions, streamSideAnswer } from "../../agent/side-chat.ts";
-import { gradeOpenAnswerWithAi } from "../../agent/subagents/question-worker.ts";
+import { gradeErrorHuntWithAi, gradeOpenAnswerWithAi } from "../../agent/subagents/question-worker.ts";
 import type { PiEngine } from "../../agent/models.ts";
 import { parseEntityKey, CONFIDENCE_BANDS, type ConfidenceBand } from "../../core/mastery/contract.ts";
 import {
@@ -23,6 +23,8 @@ import {
 	type QuestionAttempt,
 	type QuestionRecord,
 } from "../../core/questions/contract.ts";
+import { errorHuntPickLabel, gradeErrorHuntAnswer, parseErrorHuntAnswer } from "../../core/questions/error-hunt.ts";
+import { errorHuntResultOf } from "../../core/questions/grading.ts";
 import {
 	QUESTION_SIDE_TEXT_MAX,
 	type QuestionSideMessage,
@@ -52,6 +54,7 @@ import {
 export interface AiGradeDeps {
 	resolveEngine?: () => Promise<{ engine: PiEngine } | { error: string }>;
 	gradeWorker?: typeof gradeOpenAnswerWithAi;
+	huntWorker?: typeof gradeErrorHuntWithAi;
 	bankDeps?: QuestionBankDeps;
 }
 
@@ -76,6 +79,7 @@ export async function aiGradeOpenAnswer(
 	if (!run.questionIds.includes(questionId)) throw new QuestionBankError("The question is not in this run.", 400);
 	const question = bank.questions.find((q) => q.id === questionId);
 	if (!question) throw new QuestionBankError("The question was deleted.", 409);
+	if (question.kind === "error_hunt") return aiGradeErrorHunt(runId, question, r, deps);
 	if (question.kind !== "open") throw new QuestionBankError("AI grading is only for open-ended questions.", 400);
 
 	const answerText = typeof r.answerText === "string" ? r.answerText.replace(/\r\n?/g, "\n").trim().slice(0, QUESTION_ANSWER_TEXT_MAX) : "";
@@ -133,6 +137,59 @@ export async function aiGradeOpenAnswer(
 	);
 }
 
+/** An error hunt's counterexample and repair, graded by AI once its pick
+ *  located the first break and named its class (docs/deep-rigor.md). */
+async function aiGradeErrorHunt(runId: string, question: QuestionRecord, r: Record<string, unknown>, deps: AiGradeDeps): Promise<AnswerResult> {
+	const spec = question.errorHunt;
+	if (!spec) throw new QuestionBankError("The question has no hunt.", 409);
+	const answer = parseErrorHuntAnswer(r.answer, spec.lines.length);
+	if (!answer) throw new QuestionBankError("Pick the first broken line, or declare the solution solid.", 400);
+	const grade = gradeErrorHuntAnswer(spec, answer.pick, question.rung);
+	if (!grade.needsOpenGrade) throw new QuestionBankError("Only a located break's counterexample and repair are graded by AI.", 400);
+	const counterexample = (answer.counterexample ?? "").slice(0, QUESTION_ANSWER_TEXT_MAX);
+	const repair = (answer.repair ?? "").slice(0, QUESTION_ANSWER_TEXT_MAX);
+	if (!counterexample && !repair) throw new QuestionBankError("Write your counterexample and repair before asking AI to grade.", 400);
+	const confidence = typeof r.confidence === "string" && (CONFIDENCE_BANDS as readonly string[]).includes(r.confidence) ? (r.confidence as ConfidenceBand) : undefined;
+	if (readQuestionBankSettings().requireConfidence && !confidence) throw new QuestionBankError("Say how sure you are: guess, unsure or certain.", 400);
+	const hintsRevealed = typeof r.hintsRevealed === "number" && Number.isInteger(r.hintsRevealed) ? Math.max(0, Math.min(QUESTION_HINTS_MAX, r.hintsRevealed)) : 0;
+	const glossaryReveals = typeof r.glossaryReveals === "number" && Number.isInteger(r.glossaryReveals) ? Math.max(0, r.glossaryReveals) : 0;
+	const elapsedMs = typeof r.elapsedMs === "number" && Number.isFinite(r.elapsedMs) ? Math.max(0, Math.round(r.elapsedMs)) : 0;
+
+	const resolved = await (deps.resolveEngine ?? defaultResolveEngine)();
+	if ("error" in resolved) throw new QuestionBankError(resolved.error, 409);
+	const { grade: aiGrade, model } = await (deps.huntWorker ?? gradeErrorHuntWithAi)({
+		question: { stem: question.stem, errorHunt: spec },
+		counterexample,
+		repair,
+		engine: resolved.engine,
+	});
+	const bankDeps = deps.bankDeps ?? DEFAULT_QUESTION_BANK_DEPS;
+	return commitAiOpenGrade(
+		runId,
+		question.id,
+		{
+			answerText: "",
+			answer: { kind: "error_hunt", pick: answer.pick, ...(counterexample ? { counterexample } : {}), ...(repair ? { repair } : {}) },
+			errorHunt: errorHuntResultOf(spec, grade),
+			confidence,
+			hintsRevealed,
+			glossaryReveals,
+			...(r.topicRevealed === true ? { topicRevealed: true } : {}),
+			elapsedMs,
+			outcome: aiGrade.outcome,
+			missClass: aiGrade.missClass,
+			aiFeedback: {
+				summary: aiGrade.summary,
+				...(aiGrade.firstBreak ? { firstBreak: aiGrade.firstBreak } : {}),
+				...(aiGrade.hint ? { hint: aiGrade.hint } : {}),
+				model,
+				gradedAt: new Date(bankDeps.now()).toISOString(),
+			},
+		},
+		bankDeps,
+	);
+}
+
 // ─── 2. Question side-chat (persisted, streamed NDJSON) ─────────────────────
 
 export type QuestionSideStreamEvent =
@@ -160,6 +217,16 @@ function buildQuestionSideDocument(question: QuestionRecord, latestAttempt?: Que
 			lines.push("", `Answer key: ${question.tf.answer ? "True" : "False"}`);
 			if (question.tf.explanation) lines.push(`Explanation: ${question.tf.explanation}`);
 		}
+	} else if (question.kind === "error_hunt" && question.errorHunt) {
+		const hunt = question.errorHunt;
+		lines.push("", "Worked solution to inspect:", ...hunt.lines.map((line) => `${line.id}. ${line.content}`));
+		if (latestAttempt) {
+			lines.push("", hunt.isSolid ? "Answer key: the solution is solid." : `Answer key: first break at ${hunt.lines[hunt.firstBreakIndex ?? 0]?.id} (${hunt.faultCategory}).`);
+			lines.push(`Why: ${hunt.breakExplanation}`);
+			if (hunt.minimalCounterexample) lines.push(`Minimal counterexample: ${hunt.minimalCounterexample}`);
+			if (hunt.minimalRepair) lines.push(`Minimal repair: ${hunt.minimalRepair}`);
+			lines.push("Clean version:", hunt.cleanVersion);
+		}
 	} else {
 		if (latestAttempt && question.answer) lines.push("", `Reference final answer: ${question.answer}`);
 		if (latestAttempt && question.steps?.length) {
@@ -178,6 +245,10 @@ function buildQuestionSideDocument(question: QuestionRecord, latestAttempt?: Que
 			lines.push(`Chosen verdict: ${latestAttempt.answer.value ? "True" : "False"}`);
 		} else if (latestAttempt.answer.kind === "open") {
 			lines.push(`Learner's written answer: ${latestAttempt.answer.text || "(empty)"}`);
+		} else if (latestAttempt.answer.kind === "error_hunt") {
+			lines.push(`Learner's pick: ${question.errorHunt ? errorHuntPickLabel(question.errorHunt, latestAttempt.answer.pick) : latestAttempt.answer.pick.kind}${latestAttempt.answer.pick.kind === "line" && latestAttempt.answer.pick.category ? ` (${latestAttempt.answer.pick.category})` : ""}`);
+			if (latestAttempt.answer.counterexample) lines.push(`Learner's counterexample: ${latestAttempt.answer.counterexample}`);
+			if (latestAttempt.answer.repair) lines.push(`Learner's repair: ${latestAttempt.answer.repair}`);
 		} else {
 			lines.push("Learner selected: I don't know.");
 		}

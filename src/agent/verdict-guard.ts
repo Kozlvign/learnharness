@@ -2,7 +2,7 @@ import type { AgentMessage, AgentTurnContext, ToolCallHooks } from "@earendil-wo
 import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails } from "../core/mastery/contract.ts";
 import { isSessionResumeMarker, isSideQuestionMarker, newQuestionNudgeMessage, type LhMessage } from "../core/native-messages.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
-import { normalizeQuizType } from "../core/question-core.ts";
+import { isVerdictGradedTool, normalizeQuizType } from "../core/question-core.ts";
 
 /**
  * Fork (ADHD & mastery reliability): ensures a teacher turn responding to an
@@ -38,7 +38,8 @@ export function findPendingUngradedExplain(messages: readonly AgentMessage[]): s
 	for (const msg of lhMessages) {
 		if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			for (const block of msg.content) {
-				if (block.type === "toolCall" && block.name === "explain" && isRecord(block.arguments)) {
+				// Fork, Wave 2: an error hunt's prose is graded the same way.
+				if (block.type === "toolCall" && isVerdictGradedTool(block.name) && isRecord(block.arguments)) {
 					explainCalls.set(block.id, block.arguments);
 				}
 			}
@@ -56,7 +57,7 @@ export function findPendingUngradedExplain(messages: readonly AgentMessage[]): s
 		if (msg.role === "custom" && msg.customType === "subagent-steer") continue;
 		if (msg.role === "toolResult") {
 			if (msg.isError) return null;
-			if (msg.toolName !== "explain") return null;
+			if (!isVerdictGradedTool(msg.toolName)) return null;
 			const args = explainCalls.get(msg.toolCallId);
 			if (!args) return null;
 			if (normalizeQuizType(args.type) === "predict") return null;

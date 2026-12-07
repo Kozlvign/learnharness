@@ -3,7 +3,7 @@
  *
  * Given ONE tutor message (and optional session/topic context) plus a target
  * representation (`storyboard`, `chalkboard`, `anatomy`, `analogy`, `contrast`,
- * `stepper`, or `sandbox`), submits one schema- and invariant-validated
+ * `stepper`, `sandbox`, or `variation`), submits one schema- and invariant-validated
  * `ExplainerData` card via `runSubmitAgent`.
  *
  * Keeps the main chat transcript clean and never cancels a waiting check.
@@ -69,6 +69,12 @@ function targetGuidance(target: RecastTargetKind): { expectedKind: ExplainerKind
 			return {
 				expectedKind: "sandbox",
 				rules: "Produce kind:'sandbox' with 1–2 sliders (`params`), 1–3 safe-math `series` expressions (no eval; only arithmetic, standard functions like sin/cos/sqrt/abs/exp/ln/pow/min/max, param ids, and `x`), a plain-language `liveReadoutTemplate` using `{{expr}}`, and a 10-second `mission` with a valid boolean `goalExpr`.",
+			};
+		// Fork, Wave 2 (docs/deep-rigor.md): minimal-pair variation sets.
+		case "variation":
+			return {
+				expectedKind: "variation",
+				rules: "Produce kind:'variation': one frozen `baseCase` from the explanation, an `invariantContext` naming what stays fixed, 2–5 `predictionChips` in the lesson's language (the quantitative set goes up / goes down / stays the same / flips / the rule breaks, or domain-specific effects), and 3–5 `variants` that each change exactly ONE ingredient of the base case (contrast stages first, then generalization, an optional final fusion), each with `changedIngredient`, the short `variant`, the 0-based `correctChipIndex` of the real effect, and a 1–2 line `reveal`.",
 			};
 	}
 }

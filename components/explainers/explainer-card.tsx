@@ -32,6 +32,8 @@ import {
 	StoryboardView,
 	type ExplainerInteractionCallbacks,
 } from "./views";
+import { VariationView } from "./variation-view";
+import { variationOutcomeLabel, type VariationOutcome } from "@/src/core";
 
 export function ExplainerCard({ part }: ArtifactPartProps) {
 	if (part.state === "input-streaming") {
@@ -116,6 +118,18 @@ export function ExplainerView({
 		onChalkboardComplete,
 	}), [session, cardKey, data.kind, onChalkboardComplete]);
 
+	// Fork, Wave 2 (docs/deep-rigor.md): a finished variation set's quiet signal.
+	const onVariationComplete = useCallback((outcome: VariationOutcome) => {
+		session?.recordEvent({
+			kind: "variation_completed",
+			sourceId: cardKey,
+			explainerKind: "variation",
+			label: variationOutcomeLabel(data.title, outcome),
+			ok: outcome.missed.length === 0,
+			attempts: outcome.correct,
+		});
+	}, [session, cardKey, data.title]);
+
 	const shouldAutoPlay = autoPlayChalkboard || Boolean(session?.voiceLoopEnabled && data.kind === "storyboard");
 
 	return (
@@ -183,6 +197,7 @@ export function ExplainerView({
 			{data.kind === "analogy" && <AnalogyView data={data} />}
 			{data.kind === "puzzle" && <PuzzleView data={data} seed={cardKey} callbacks={callbacks} />}
 			{data.kind === "sandbox" && <SandboxView data={data} callbacks={callbacks} />}
+			{data.kind === "variation" && <VariationView key={cardKey} data={data} onComplete={onVariationComplete} />}
 
 			{/* Optional non-blocking active micro-check */}
 			{data.microCheck && (

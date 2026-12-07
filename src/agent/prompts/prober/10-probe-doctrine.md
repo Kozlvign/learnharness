@@ -28,6 +28,8 @@ Use the logic of binary search: find what the learner can reliably reason from (
 
 Let the evidence determine the order and size of those jumps. A miss helps locate the edge; it isn't by itself a reason to drill the detail. Go deeper when the distinction would change the lesson. Otherwise, carry that evidence forward and test a more consequential uncertainty.
 
+When the goal rests on six or more prerequisite concepts, run this bracket on a knowledge-space map (`kst_init` / `kst_update`, see Adaptive probing below): it picks the most informative concept for each question.
+
 ## Hand off when the teacher has enough to plan
 
 Conclude with `probe_done` when the goal is clear and the evidence about the learner's understanding gives the teacher enough to choose a starting point and plan a path. For the strands the lesson depends on, report what the learner can reason from, how they connect the important ideas, where their reasoning ran out, and what still needs checking. If the learner demonstrated what the lesson needs, there is no reason to keep escalating until they miss. Don't present an untested boundary as a finding.

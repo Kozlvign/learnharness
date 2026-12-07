@@ -22,10 +22,11 @@
 import { healEncodedArguments } from "../argument-heal.ts";
 import type { ChatRecord } from "../contracts/chat.ts";
 import type { GraphNode } from "../contracts/graph.ts";
-import { practiceEvidenceOf } from "../evidence.ts";
+import { MISS_CLASSES, practiceEvidenceOf, type MissClass } from "../evidence.ts";
 import { PRACTICE_PROBLEM_TOOL, type LhMessage } from "../native-messages.ts";
 import { readPluginQuestionMessageAnnotation } from "../plugin-questions.ts";
 import { normalizeQuizType, questionHints, TEACH_INTENTS } from "../question-core.ts";
+import { ERROR_HUNT_TOOL } from "../questions/error-hunt-core.ts";
 import {
 	CHECK_VERDICT_TOOL,
 	CONFIDENCE_CERTAIN_FROM,
@@ -109,6 +110,22 @@ function teachAutopsyOf(
 	};
 }
 
+/** A teach error hunt's answer record (question-core QuestionErrorHuntAnswer),
+ *  read defensively: its zero-token grade and its soft hooks. */
+function teachErrorHuntOf(details: Record<string, unknown>): { outcome?: "correct" | "partial" | "incorrect"; needsOpenGrade: boolean; firstBreak?: string; falsePositive: boolean; missClass?: MissClass } | null {
+	const hunt = record(details.errorHunt);
+	if (!hunt) return null;
+	const outcome = hunt.outcome === "correct" || hunt.outcome === "partial" || hunt.outcome === "incorrect" ? hunt.outcome : undefined;
+	const missClass = typeof hunt.missClass === "string" && (MISS_CLASSES as readonly string[]).includes(hunt.missClass) ? (hunt.missClass as MissClass) : undefined;
+	return {
+		...(outcome ? { outcome } : {}),
+		needsOpenGrade: hunt.needsOpenGrade === true,
+		...(text(hunt.firstBreak) ? { firstBreak: text(hunt.firstBreak) } : {}),
+		falsePositive: hunt.falsePositive === true,
+		...(missClass ? { missClass } : {}),
+	};
+}
+
 /** The session's answered teach checks tagged with a plan node. */
 export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messages">): MasteryEventDraft[] {
 	if (rec.kind === "practice") return [];
@@ -134,7 +151,7 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 			if (annotation.status !== "absent") {
 				if (annotation.status !== "posed" || annotation.snapshot.variant !== "teach") continue;
 				rawInput = annotation.snapshot.input;
-			} else if (block.name === "quiz" || block.name === "explain") {
+			} else if (block.name === "quiz" || block.name === "explain" || block.name === ERROR_HUNT_TOOL) {
 				rawInput = block.arguments;
 			} else {
 				continue;
@@ -152,13 +169,17 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 
 			const dontKnow = details.dontKnow === true;
 			const verdict = !dontKnow && typeof details.correct !== "boolean" ? verdicts.get(block.id) : undefined;
+			// Fork, Wave 2 (docs/deep-rigor.md): an error hunt's pick grades
+			// itself; the tutor's verdict, when recorded, has the last word.
+			const hunt = block.name === ERROR_HUNT_TOOL && !dontKnow ? teachErrorHuntOf(details) : null;
+			const huntOutcome = hunt?.outcome && !hunt.needsOpenGrade ? hunt.outcome : undefined;
 			const outcome = typeof details.correct === "boolean"
 				? (details.correct ? "correct" : "incorrect")
 				: dontKnow
 					? "incorrect"
 					: verdict
 						? verdict.verdict
-						: "ungraded";
+						: huntOutcome ?? "ungraded";
 			const at = isoOf(result.timestamp) ?? isoOf(message.timestamp);
 			if (!at) continue;
 			seen.add(block.id);
@@ -168,16 +189,19 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 			const confidence = finiteNumber(details.confidence);
 			const elapsedMs = finiteNumber(details.elapsedMs);
 			// The autopsy rides on any answered check's verdict (a quiz's too).
+			const miss = outcome === "incorrect" || outcome === "partial";
+			const plantedBug = block.name === ERROR_HUNT_TOOL && miss ? normalizeBugSlug(args.bugSlug) : undefined;
 			const autopsy = teachAutopsyOf(verdicts.get(block.id), {
-				incorrect: outcome === "incorrect" || outcome === "partial",
+				incorrect: miss,
 				...(confidence !== undefined && !dontKnow ? { confidence } : {}),
 				...(gap ? { gap } : {}),
 				at,
-			});
+			}) ?? (plantedBug ? { bugSlug: plantedBug, recordedAt: at } : undefined);
+			const missClass = verdict?.missClass ?? (miss && !verdict ? hunt?.missClass : undefined);
 			const hintsRevealed = finiteNumber(details.hintsRevealed);
 			const hintsTotal = finiteNumber(details.hintsTotal) ?? questionHints(args).length;
 			const format =
-				block.name === "explain" || (typeof details.correct !== "boolean" && Boolean(text(details.text) ?? text(details.other)))
+				block.name === "explain" || block.name === ERROR_HUNT_TOOL || (typeof details.correct !== "boolean" && Boolean(text(details.text) ?? text(details.other)))
 					? "open"
 					: "mcq";
 			const hasImageBlocks =
@@ -191,10 +215,11 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 				(Array.isArray(record(details.images)?.thinking) && (record(details.images)!.thinking as unknown[]).length > 0);
 			const hasThinking = Boolean(text(details.thinking) ?? text(details.note)) || hasThinkingImages || (format === "mcq" && hasImageBlocks);
 			const reasoning =
-				format === "open"
+				hunt !== null ||
+				(format === "open"
 					? Boolean(text(details.text) ?? text(details.other)) || hasAnswerImages || hasImageBlocks
-					: hasThinking;
-			const label = clipMasteryLabel(text(args.question));
+					: hasThinking);
+			const label = clipMasteryLabel(text(args.question) ?? text(args.claim));
 			drafts.push({
 				// Stable dedupeKey without `:verdict` suffix so a later `record_check_verdict`
 				// cleanly replaces the initial `ungraded` event in the ledger instead of duplicating it.
@@ -211,13 +236,20 @@ export function teachMasteryEvents(rec: Pick<ChatRecord, "id" | "kind" | "messag
 				...(hintsTotal > 0 ? { hintsTotal: Math.floor(hintsTotal) } : {}),
 				...(confidence !== undefined && !dontKnow ? { confidence: Math.max(0, Math.min(100, confidence)) } : {}),
 				...(dontKnow ? { dontKnow: true } : {}),
-				...(verdict?.missClass ? { missClass: verdict.missClass } : {}),
+				...(missClass ? { missClass } : {}),
 				...(intent ? { intent } : {}),
 				...(gap ? { gap } : {}),
 				ref: { chatId: rec.id, callId: block.id },
 				...(label ? { label } : {}),
 				...(elapsedMs !== undefined && elapsedMs > 0 ? { elapsedMs: Math.min(MASTERY_ELAPSED_MS_MAX, Math.round(elapsedMs)) } : {}),
 				...(autopsy ? { autopsy } : {}),
+				...(block.name === ERROR_HUNT_TOOL
+					? {
+							activityTag: "error_hunt" as const,
+							...(hunt?.firstBreak ? { firstBreak: hunt.firstBreak } : {}),
+							...(hunt?.falsePositive ? { falsePositive: true } : {}),
+						}
+					: {}),
 			});
 		}
 	}

@@ -46,7 +46,7 @@ import { answeredOptionLetters } from "./answer-presentation.ts";
 import { displayedOptionLetter, questionDisplayOptions, type AnswerAttachments, type QuestionAnswerData } from "./question-core.ts";
 import { isAttachmentName, MAX_IMAGES_PER_MESSAGE, parseImageList } from "./attachments.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
-import { parseQuestionInput } from "./tool-parts.ts";
+import { parseErrorHuntInput, parseQuestionInput } from "./tool-parts.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation } from "./plugin-questions.ts";
 import { pluginProblemForCall, readPluginProblemSubmission } from "./plugin-problems.ts";
 
@@ -372,6 +372,7 @@ function quizHeading(answer: QuestionAnswerData, tool: string): string {
 	if (tool === "probe") return "Probe";
 	if (tool === "recall") return "Recall question";
 	if (tool === "explain") return "Explain question";
+	if (tool === "error_hunt") return "Error hunt";
 	if (tool === "ask_user_question") return "Question to the learner";
 	return answer.questionType === "predict" ? "Prediction question" : "Check question";
 }
@@ -446,12 +447,16 @@ function answeredQuestionMarkdown(result: ToolResultMessage, input: Record<strin
 function openQuestionMarkdown(tool: string, input: unknown, toolCallId: string): string | null {
 	if (!input || typeof input !== "object") return null;
 	const args = input as Record<string, unknown>;
-	const question = typeof args.question === "string" ? args.question.trim() : "";
+	// Fork, Wave 2: an error hunt's claim and lines — never its key.
+	const hunt = tool === "error_hunt" ? parseErrorHuntInput(input) : undefined;
+	const question = hunt ? hunt.question : typeof args.question === "string" ? args.question.trim() : "";
 	if (!question) return null;
 	const lines = ["### OPEN question — the learner has not answered it yet (its answer key is hidden from you)", `**Q:** ${question}`];
 	const details = typeof args.details === "string" ? args.details.trim() : "";
 	if (details) lines.push(details);
-	if (tool !== "explain" && tool !== "recall") {
+	if (hunt) {
+		lines.push(hunt.errorHunt.lines.map((line) => `${line.id}. ${line.content}`).join("\n"), "The learner must find the first broken line, or declare the solution solid.");
+	} else if (tool !== "explain" && tool !== "recall") {
 		// Saved calls can contain encoded fields (e.g. multiSelect: "true").
 		// Interpret the options and selection mode exactly as the dock does.
 		const parsed = parseQuestionInput(tool, input);

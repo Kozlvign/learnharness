@@ -26,7 +26,9 @@ export type ExplainerEventKind =
 	// choice), revealed without an attempt, or every step opened at once.
 	| "worked_example_step_completed"
 	| "worked_example_step_revealed"
-	| "worked_example_all_revealed";
+	| "worked_example_all_revealed"
+	// Fork, Wave 2 (docs/deep-rigor.md): a minimal-pair variation set finished.
+	| "variation_completed";
 
 /** The worked-example kinds (their `sourceId` is the call id, their label
  *  `<title> · step N`). */
@@ -180,6 +182,9 @@ export function buildExplainerSignal(
 			lines.push(`- Listened to Chalkboard Audio${e.label ? ` (${e.label})` : ""}.`);
 		} else if (e.kind === "demo_discovery" && e.label) {
 			lines.push(`- Interactive demo discovery reported: ${e.label}`);
+		} else if (e.kind === "variation_completed" && e.label) {
+			// Fork, Wave 2: the conceptual boundaries the learner mispredicted.
+			lines.push(`- Minimal-pair variation set finished: ${e.label}.${e.ok === false ? " (Repair the boundary the missed variants expose.)" : ""}`);
 		}
 	}
 

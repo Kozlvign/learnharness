@@ -122,6 +122,8 @@ export interface QuestionRunView {
 	titles: Record<string, string>;
 	/** The bug slugs the learner has named, for the autopsy's chips. */
 	bugSlugs?: string[];
+	/** Fork, Wave 2: each error hunt's entity stage (docs/deep-rigor.md). */
+	stages?: Record<string, MasteryStage>;
 }
 
 export interface QuestionAnswerTransition {
@@ -336,6 +338,8 @@ export const aiGradeOpenApi = (
 	body: {
 		questionId: string;
 		answerText: string;
+		/** Fork, Wave 2: an error hunt's pick and prose (docs/deep-rigor.md). */
+		answer?: Extract<QuestionAnswer, { kind: "error_hunt" }>;
 		attachments?: string[];
 		confidence?: ConfidenceBand;
 		hintsRevealed: number;

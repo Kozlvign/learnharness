@@ -14,6 +14,7 @@
  */
 
 import { Type, type Static } from "typebox";
+import type { KstFrontierSummary } from "../prober/kst-context.ts";
 
 /** One dependency strand the planned lesson will rest on. */
 export interface ProbeStrand {
@@ -78,6 +79,9 @@ export interface ProbeDoneResult {
 	ok: boolean;
 	/** Refusal reason when ok === false (open question, already concluded). */
 	error?: string;
+	/** Fork, Wave 2 (docs/deep-rigor.md, KST): the adaptive probe's final
+	 *  knowledge-space map, attached by the server when kst_init ran. */
+	kstFrontier?: KstFrontierSummary;
 }
 
 /** The probe_done ack's model-facing text (owner, context diet

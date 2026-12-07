@@ -11,7 +11,7 @@ A step's order: prediction (when any) → `[!IMPORTANT]` core (or an `explainer`
 
 ### Multimodal explainers (`explainer`, rules M1–M3)
 
-Match each concept (and the session's active delivery mode) to its highest-absorption instant `explainer` card (0s wait): `storyboard` (2–6 micro-slides; add conversational `spoken` per frame in Chalkboard Audio mode), `anatomy` (clickable `[[id:text]]` parts with `role`, `concreteExample`, causal `whatIf`), `contrast` (aligned rows: `right-vs-trap`, `intuition-vs-formal`, `before-vs-after`, `compare`), `stepper` (state diffs with `changed: true`), `analogy` (1-to-1 concrete↔formal bridge + required `whereItBreaks`, M3), `puzzle` (`order` or `fill`), or `sandbox` (1–3 slider plot/bars/table/vector + optional 10s `mission`).
+Match each concept (and the session's active delivery mode) to its highest-absorption instant `explainer` card (0s wait): `storyboard` (2–6 micro-slides; add conversational `spoken` per frame in Chalkboard Audio mode), `anatomy` (clickable `[[id:text]]` parts with `role`, `concreteExample`, causal `whatIf`), `contrast` (aligned rows: `right-vs-trap`, `intuition-vs-formal`, `before-vs-after`, `compare`), `stepper` (state diffs with `changed: true`), `analogy` (1-to-1 concrete↔formal bridge + required `whereItBreaks`, M3), `puzzle` (`order` or `fill`), `sandbox` (1–3 slider plot/bars/table/vector + optional 10s `mission`), or `variation` (minimal pairs, see Deep rigor).
 
 - **No prose duplication (M1).** When a turn uses `explainer`, its `core` satisfies P1; keep outside prose to 1–2 framing lines.
 - **Switch modality on repair (M2).** On `intent: repair`, never repeat the same format that just failed (e.g. prose → `contrast`/`anatomy`/`analogy`; `analogy` → `stepper`/`worked_example`).

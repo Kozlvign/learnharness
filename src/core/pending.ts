@@ -56,13 +56,16 @@ export const QUESTION_TOOLS = [
 	"ask_user_question",
 	"explain",
 	"recall",
+	// Fork, Wave 2 (docs/deep-rigor.md): the error hunt, explain-shaped.
+	"error_hunt",
 ] as const;
 
 /** The tool→kind map (the dock's own fold, named once — the dismissal
  *  path and the dock must never disagree on what a tool is). The probe
- *  names fold onto their teach kinds — the dock is kind-driven. */
+ *  names fold onto their teach kinds — the dock is kind-driven; the error
+ *  hunt folds onto explain (its prose graded by the tutor's verdict). */
 export function toolQuestionKind(tool: string): "quiz" | "ask" | "explain" {
-	return tool === "quiz" || tool === "probe" ? "quiz" : tool === "explain" || tool === "recall" ? "explain" : "ask";
+	return tool === "quiz" || tool === "probe" ? "quiz" : tool === "explain" || tool === "recall" || tool === "error_hunt" ? "explain" : "ask";
 }
 
 /** Tools fulfilled by background sub-agent jobs (W2/W6). */

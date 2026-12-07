@@ -29,12 +29,17 @@ import {
 	parseAskInput,
 	parseQuizInput,
 	parseExplainInput,
+	parseErrorHuntInput,
+	errorHuntAsksOpenActs,
 	questionHints,
+	productiveFailureOf,
 	toggleOption,
 	toggleOther,
 	type AnswerRequest,
 	type AskToolInput,
 	type DockSelection,
+	type ErrorHuntDisplayInput,
+	type ErrorHuntPick,
 	type ExplainToolInput,
 	type QuestionAnswerData,
 	type QuestionFormDraft,
@@ -60,6 +65,9 @@ import { captureReadingPosition, holdAcrossSwitch, restoreReadingPosition, revea
 import { useComposerImages } from "@/components/attachments/use-composer-images";
 import { ComposerImageTray, FieldImagesButton } from "@/components/attachments/composer-images";
 import { QuestionHints } from "@/components/question-hints";
+import { ProductiveFailureBanner } from "@/components/productive-failure-banner";
+import { ErrorHuntPicker } from "@/components/questions/error-hunt-picker";
+import { GlossarySurfaceContext, useGlossarySurface } from "@/components/glossary/glossary-context";
 import { PreSubmitChecklist } from "@/components/reading/pre-submit-checklist";
 import { useReadingPrefs } from "@/components/reading/reading-prefs";
 
@@ -95,9 +103,17 @@ const QC_CONFIDENCE_VALUE = "w-[4ch] shrink-0 text-center font-mono text-sm tabu
 export function questionCardLabel(tool: string | undefined, kind: string, questionType: string | undefined): string {
 	if (tool === "probe") return "Probe";
 	if (tool === "recall") return "Recall";
+	if (tool === "error_hunt") return "Error hunt";
 	if (kind === "quiz") return questionType === "predict" ? "Prediction" : "Check";
 	if (kind === "explain") return "Explain";
 	return "Question";
+}
+
+/** Fork, Wave 2: the error hunt's prose field (docs/deep-rigor.md) —
+ *  required from the open rung on a picked line, optional otherwise. */
+function huntFieldLabel(asksProse: boolean, pick: ErrorHuntPick | null): string {
+	if (asksProse) return "Counterexample & repair";
+	return pick?.kind === "solid" ? "Why it holds (optional)" : "Your reasoning (optional)";
 }
 
 /** What an answered card knows of the question it answered. Rendered
@@ -182,9 +198,9 @@ export function questionCardStandIn(doc: Document, c: QuestionCardContent): { qu
 export interface QuestionDockProps {
 	/** Private click-time view read: no draft save or dictation flush. */
 	viewReader?: ViewReaderRef<NativeQuestionViewState>;
-	toolName: "quiz" | "probe" | "ask_user_question" | "explain" | "recall";
+	toolName: "quiz" | "probe" | "ask_user_question" | "explain" | "recall" | "error_hunt";
 	toolCallId: string;
-	input: QuizToolInput | AskToolInput | ExplainToolInput;
+	input: QuizToolInput | AskToolInput | ExplainToolInput | ErrorHuntDisplayInput;
 	/** Collapse state, owned by the DockOverlay (it drives the shell's height morph). */
 	expanded: boolean;
 	/**
@@ -284,7 +300,10 @@ export function QuestionDock({
 	// anything that slips through renders the quiet fallback, never a
 	// crash on `.map` over model-authored bytes.
 	const parsed = useMemo(() =>
-		canonical === "quiz" ? parseQuizInput(input) : canonical === "explain" ? parseExplainInput(input) : parseAskInput(input), [canonical, input]);
+		canonical === "quiz" ? parseQuizInput(input)
+			: canonical === "explain" ? parseExplainInput(input)
+			: canonical === "error_hunt" ? parseErrorHuntInput(input)
+			: parseAskInput(input), [canonical, input]);
 	if (!parsed) {
 		return <MalformedQuestion />;
 	}
@@ -348,7 +367,7 @@ export function QuestionDockBar({
 	label,
 	toolLabel,
 }: {
-	toolName: "quiz" | "ask_user_question" | "explain";
+	toolName: "quiz" | "ask_user_question" | "explain" | "error_hunt";
 	question: string;
 	onExpand: () => void;
 	variant?: "collapsed" | "reveal";
@@ -395,7 +414,7 @@ export function QuestionDockBar({
 			<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				{label ??
 							toolLabel ??
-							(toolName === "quiz" ? "Check" : toolName === "explain" ? "Explain" : "Question")}
+							(toolName === "quiz" ? "Check" : toolName === "explain" ? "Explain" : toolName === "error_hunt" ? "Error hunt" : "Question")}
 			</span>
 			<span className="min-w-0 flex-1 text-muted-foreground">
 				<QuestionPreview>{question}</QuestionPreview>
@@ -435,11 +454,16 @@ function QuestionDockForm({
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const { prefs: readingPrefs } = useReadingPrefs();
+	// Fork, Wave 2 (docs/deep-rigor.md): a productive-failure prediction shows
+	// its calm timebox, and its own attempt comes first — no hints, no glossary.
+	const productiveFailure = (toolName === "quiz" || toolName === "explain") ? productiveFailureOf(input) : null;
+	const glossarySurface = useGlossarySurface();
 	const questionRung = typeof (input as { rung?: unknown }).rung === "number" ? (input as { rung: number }).rung : undefined;
 	const showPreSubmitChecklist =
 		readingPrefs.preSubmitChecklist &&
 		kind === "explain" &&
 		toolName !== "recall" &&
+		toolName !== "error_hunt" &&
 		typeof questionRung === "number" &&
 		questionRung >= 3;
 	const controller = useOptionalInteractionLayers();
@@ -499,11 +523,16 @@ function QuestionDockForm({
 			// (owner ruling 2026-09-27).
 			q.committedAnswer = explainInput.correctAnswer;
 		}
+		// Fork, Wave 2: an error hunt's key rides the question data, private
+		// like the commitment, and grades the pick at submit (docs/deep-rigor.md).
+		if (toolName === "error_hunt" && "errorHunt" in input) {
+			q.errorHunt = { spec: input.errorHunt, ...(typeof input.rung === "number" ? { rung: input.rung } : {}) };
+		}
 		// Fork: progressive hints (docs/rigor.md).
 		const hints = questionHints(input);
 		if (hints.length > 0) q.hints = hints;
 		return q;
-	}, [toolCallId, kind, input]);
+	}, [toolCallId, kind, input, toolName]);
 
 	// The selection state machine lives in question-core (pure, tested):
 	// single-select displaces, multi-select coexists — picking the ask
@@ -516,6 +545,10 @@ function QuestionDockForm({
 	const [thinking, setThinking] = useState(initialDraft?.thinking ?? "");
 	const [other, setOther] = useState(initialDraft?.other ?? "");
 	const [text, setText] = useState(initialDraft?.text ?? "");
+	// Fork, Wave 2: the error hunt's pick (Acts 1 and 2a, docs/deep-rigor.md).
+	const hunt = qd.errorHunt;
+	const [huntPick, setHuntPick] = useState<ErrorHuntPick | null>(initialDraft?.errorHuntPick ?? null);
+	const huntAsksProse = hunt ? errorHuntAsksOpenActs(hunt.rung) && huntPick?.kind !== "solid" : false;
 	// Mirrors the working out for the side thread (nudges respond to it).
 	useEffect(() => {
 		if (workingRef) workingRef.current = (qd.mode === "text" ? text : thinking).trim();
@@ -574,8 +607,13 @@ function QuestionDockForm({
 
 	const toggle = (idx: number) => setSel(toggleOption(selectMode, sel, idx));
 
-	const nativeCanSubmit =
-		qd.mode === "text"
+	const nativeCanSubmit = hunt
+		// An error hunt submits its pick: a line with its fault's class, or
+		// "solid"; from the open rung a picked line also needs the prose.
+		? huntPick !== null &&
+			(huntPick.kind === "solid" || huntPick.category !== undefined) &&
+			(!huntAsksProse || text.trim().length > 0 || images.items.length > 0)
+		: qd.mode === "text"
 			? text.trim().length > 0 || images.items.length > 0
 			: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
 
@@ -583,7 +621,7 @@ function QuestionDockForm({
 	const currentQuestion = useRef(qd); currentQuestion.current = qd;
 	const mounted = useRef(true);
 	useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-	const formValues = useRef({ sel, other, confIdx }); formValues.current = { sel, other, confIdx };
+	const formValues = useRef({ sel, other, confIdx, huntPick }); formValues.current = { sel, other, confIdx, huntPick };
 	const hintsRevealedRef = useRef(hintsRevealed); hintsRevealedRef.current = hintsRevealed;
 	useLayoutEffect(() => {
 		if (!viewReader) return;
@@ -620,7 +658,7 @@ function QuestionDockForm({
 		void finishDictation().then(doSubmit);
 	};
 	const captureRequest = (): AnswerRequest => {
-		const { sel, other, confIdx } = formValues.current;
+		const { sel, other, confIdx, huntPick } = formValues.current;
 		const req: AnswerRequest = {
 			dontKnow: sel.dontKnow,
 			values: [...sel.selected].map((i) => qd.options[i]!.value),
@@ -633,6 +671,8 @@ function QuestionDockForm({
 			attachments: images.names(),
 			// Fork: the hints opened before answering (docs/rigor.md).
 			...(hintsRevealedRef.current > 0 ? { hintsRevealed: hintsRevealedRef.current } : {}),
+			// Fork, Wave 2: the error hunt's pick (docs/deep-rigor.md).
+			...(huntPick ? { errorHuntPick: huntPick } : {}),
 		};
 		// Snapshot before optimistic submission unmounts the form. Ref values
 		// include the dictation finals that just landed, unlike stale closures.
@@ -643,6 +683,7 @@ function QuestionDockForm({
 			text: answerTextRef.current,
 			confidenceIndex: confIdx,
 			attachments: req.attachments,
+			...(huntPick ? { errorHuntPick: huntPick } : {}),
 		});
 		return req;
 	};
@@ -966,20 +1007,22 @@ function QuestionDockForm({
 	// The question part (label, question, context) and the answer list are
 	// shared by both arrangements; the refs feed the layout probe.
 	const questionPart = (
-		<div ref={questionPartRef} data-question-part="">
-			<div className={QC_LABEL}>
-				{questionCardLabel(toolName, kind, qd.questionType)}
-				{qd.mode === "multi-select" && " · select all that apply"}
-			</div>
-			<div className={QC_QUESTION}>
-				<ToolContentResponse>{qd.question}</ToolContentResponse>
-			</div>
-			{qd.context && (
-				<div className={QC_CONTEXT}>
-					<ToolContentResponse>{qd.context}</ToolContentResponse>
+		<GlossarySurfaceContext.Provider value={productiveFailure ? null : glossarySurface}>
+			<div ref={questionPartRef} data-question-part="">
+				<div className={QC_LABEL}>
+					{questionCardLabel(toolName, kind, qd.questionType)}
+					{qd.mode === "multi-select" && " · select all that apply"}
 				</div>
-			)}
-		</div>
+				<div className={QC_QUESTION}>
+					<ToolContentResponse>{qd.question}</ToolContentResponse>
+				</div>
+				{qd.context && (
+					<div className={QC_CONTEXT}>
+						<ToolContentResponse>{qd.context}</ToolContentResponse>
+					</div>
+				)}
+			</div>
+		</GlossarySurfaceContext.Provider>
 	);
 	const optionList = qd.mode === "text" ? null : (
 		<div ref={optionsRef} data-question-options="">
@@ -1170,6 +1213,16 @@ function QuestionDockForm({
 					className={columns ? cn("max-h-[var(--dock-max-h,55dvh)] min-w-0 overflow-y-auto", QUESTION_COLUMN_PAD) : "contents"}
 				>
 					{questionPart}
+					{hunt && (
+						<ErrorHuntPicker
+							lines={hunt.spec.lines}
+							pick={huntPick}
+							onPick={setHuntPick}
+							keyboard={active}
+							keyboardEligible={() => isInteractionScopeEligible(rootRef.current, controller)}
+							className="mb-2"
+						/>
+					)}
 				</div>
 				<div className={columns ? cn("max-h-[var(--dock-max-h,55dvh)] min-h-0 min-w-0", ANSWER_COLUMN_FRAME) : "contents"}>
 					<div
@@ -1197,7 +1250,10 @@ function QuestionDockForm({
 				{/* Fork: the stuck nudge (docs/reading-flow.md) and the progressive
 				    hints (docs/rigor.md), above the learner's field. */}
 				{nudge && <div className="px-1.5 pb-1.5 pt-0.5">{nudge}</div>}
-				{onRevealHint && qd.hints && qd.hints.length > 0 && (
+				{productiveFailure && (
+					<ProductiveFailureBanner key={toolCallId} timeboxSec={productiveFailure.timeboxSec} className="mx-1 mb-1.5" />
+				)}
+				{onRevealHint && !productiveFailure && qd.hints && qd.hints.length > 0 && (
 					<QuestionHints items={qd.hints} revealed={hintsRevealed} onReveal={onRevealHint} className="px-1 pb-1.5" />
 				)}
 				<div
@@ -1206,7 +1262,7 @@ function QuestionDockForm({
 				>
 					{/* Fork: the image button beside the label (docs/images.md). */}
 					<div className="flex items-center justify-between gap-2 px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-						<span>{qd.mode === "text" ? "Your answer" : "YOUR THINKING"}</span>
+						<span>{hunt ? huntFieldLabel(huntAsksProse, huntPick) : qd.mode === "text" ? "Your answer" : "YOUR THINKING"}</span>
 						<FieldImagesButton images={images} />
 					</div>
 					{qd.mode === "text" ? (
@@ -1236,7 +1292,7 @@ function QuestionDockForm({
 									submit();
 								}
 							}}
-							placeholder="Type your answer…"
+							placeholder={hunt ? (huntAsksProse ? "A minimal counterexample that breaks the line, then the smallest repair…" : "Optional — say why, in a line or two.") : "Type your answer…"}
 							className="field-sizing-content lh-input max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 						/>
 					) : (

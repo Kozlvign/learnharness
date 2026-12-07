@@ -10,7 +10,7 @@ import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
-import { activeProblemOccurrenceOf, answerAttachments, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, answerAttachments, buildAnswer, toClientQuestion, type AnswerRequest, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -32,6 +32,8 @@ import { BrailleSpinner } from "@/components/braille-spinner";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
+// Fork, Wave 2: adversarial error hunts (docs/deep-rigor.md).
+import { ErrorHuntCard } from "@/components/artifacts/error-hunt-card";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { ChatSessionComposer } from "@/components/composer";
@@ -155,17 +157,19 @@ import { activeAtlasPlan, formatResumeGap, type AtlasBlockData, type AtlasFocusD
 import { materialElement, SidePanel, useSidePanel } from "@/components/side-panel";
 // Fork: reading flow (docs/reading-flow.md).
 import { FocusModeButton, TeachingPaceChip } from "@/components/reading/session-reading-controls";
+// Fork, Wave 2: Protégé & 3-min Oral Defense Studio trigger.
+import { SessionProtegeTrigger } from "@/components/protege/session-protege-trigger";
 import { MessageReadAloud } from "@/components/reading/message-read-aloud";
 import { messageSpeechMarkdown, SessionReading, splitAssistantMessageSegments } from "@/components/reading/session-reading";
 import { SidePanelContext, type SidePanelControls } from "@/components/side-panel-context";
 // Fork: notebook (docs/notebook.md).
 import { NOTEBOOK_HINT_REQUEST, NotebookDrawer, notebookHintContent, notebookShowsWork, type NotebookHintRequest, type NotebookPeek, type NotebookPeekOptions, type NotebookSendTarget } from "@/components/notebook/notebook-drawer";
-import { displayedOptionLetter, emptyDockSelection, normalizeQuizType, parseAskInput, parseExplainInput, parseQuizInput, questionDisplayOptions, toggleOption, type AskToolInput, type DockSelection, type QuizToolInput, type SelectMode } from "@/src/core";
+import { displayedOptionLetter, emptyDockSelection, normalizeQuizType, parseAskInput, parseErrorHuntInput, parseExplainInput, parseQuizInput, questionDisplayOptions, toggleOption, type AskToolInput, type DockSelection, type QuizToolInput, type SelectMode } from "@/src/core";
 import { NotebookDockButton } from "@/components/notebook/notebook-button";
 import { useNotebookDock } from "@/components/notebook/use-notebook";
 import { uploadImageFile } from "@/components/attachments/use-composer-images";
 // Fork: progressive hints and the stuck nudge (docs/rigor.md, docs/reading-flow.md).
-import { questionHints } from "@/src/core";
+import { productiveFailureOf, questionHints } from "@/src/core";
 import { useReadingPrefs } from "@/components/reading/reading-prefs";
 import { StuckNudgeBanner, useStuckNudge } from "@/components/reading/stuck-nudge";
 import { explainerMaterialId, findMaterial, learnerImageAnchorIds, sessionMaterials, showImageMaterialId, steerMaterialId, textPartKey, workedExampleMaterialId, type SessionMaterial } from "@/components/session-materials";
@@ -838,10 +842,13 @@ export function Chat({
 		let fieldImages: readonly string[] = [], readingImages: readonly string[] = [];
 		// Fork: the hints opened before answering (docs/rigor.md): host-owned, like the images.
 		let hintsRevealed = 0;
+		// Fork, Wave 2: an error hunt's pick (docs/deep-rigor.md): host-owned, like the hints.
+		let errorHuntPick: AnswerRequest["errorHuntPick"];
 		void runSubmission(target, () => {
 			const raw = capture();
 			fieldImages = raw.attachments ?? [];
 			hintsRevealed = raw.hintsRevealed ?? 0;
+			errorHuntPick = raw.errorHuntPick;
 			readingImages = requiresReveal ? readingImagesRef.current?.names() ?? [] : [];
 			saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current, readingAttachments: readingImages });
 			return { type: "answer", answer: {
@@ -855,7 +862,7 @@ export function Chat({
 		}, async (prepared, attempt) => {
 			if (prepared.type !== "answer") return false;
 			const raw = validatePluginBuiltinSubmissionAnswer(question, prepared.answer, question.mode === "text" && fieldImages.length > 0);
-			const answer = buildAnswer(question, { ...raw, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}), ...(hintsRevealed > 0 ? { hintsRevealed } : {}) }, original.tool);
+			const answer = buildAnswer(question, { ...raw, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}), ...(hintsRevealed > 0 ? { hintsRevealed } : {}), ...(errorHuntPick ? { errorHuntPick } : {}) }, original.tool);
 			const images = submissionImages(prepared, target.channels);
 			const attachments = answerAttachments({ [question.mode === "text" ? "answer" : "thinking"]: fieldImages, readingThinking: readingImages });
 			// Save newer native edits without changing the prepared payload.
@@ -2313,7 +2320,8 @@ export function Chat({
 													case "tool-probe":
 													case "tool-ask_user_question":
 													case "tool-explain":
-													case "tool-recall": {
+													case "tool-recall":
+													case "tool-error_hunt": {
 														const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
 														if (malformed) return <MalformedQuestion key={pi} disabled={!!pending || compacting}
 															reason={pending ? "Answer or discard the remaining question first." : undefined}
@@ -2322,7 +2330,7 @@ export function Chat({
 																void send({ type: "retry-question", messageId: malformed.messageId, contentIndex: malformed.contentIndex, toolCallId: malformed.toolCallId });
 															}} />;
 														if (part.state === "output-available") {
-															const canCapture = (part.type === "tool-quiz" || part.type === "tool-explain") && Boolean(part.toolCallId);
+															const canCapture = (part.type === "tool-quiz" || part.type === "tool-explain" || part.type === "tool-error_hunt") && Boolean(part.toolCallId);
 															const hasAnkiFooter = (part.type === "tool-probe" || part.type === "tool-recall") && Boolean(part.toolCallId);
 															const cardFooter = hasAnkiFooter && part.toolCallId
 																? <AnkiQuestionCard chatId={chatId} toolCallId={part.toolCallId} />
@@ -2338,6 +2346,15 @@ export function Chat({
 																		</div>
 																	)
 																	: undefined;
+															if (part.type === "tool-error_hunt") return (
+																<ErrorHuntCard
+																	key={pi}
+																	answer={part.output as QuestionAnswerData}
+																	input={part.input}
+																	toolCallId={part.toolCallId}
+																	footer={cardFooter}
+																/>
+															);
 															return (
 																<AnsweredCard
 																	key={pi}
@@ -2561,6 +2578,16 @@ export function Chat({
 					})()}
 					{/* Fork: reading flow (docs/reading-flow.md): this session's teaching pace. */}
 					{kind !== "practice" && <TeachingPaceChip chatId={chatId} />}
+					{/* Fork, Wave 2: Protégé & 3-min Oral Defense Studio. */}
+					{kind !== "practice" && (phases.at(-1) ?? "probe") === "teach" && (
+						<SessionProtegeTrigger
+							chatId={chatId}
+							chatTitle={titleText}
+							atlas={atlas}
+							tree={planTree}
+							currentNodeId={activeAtlasCursor.nodeId}
+						/>
+					)}
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
 					    flight, vanishes when the graph is off. Click → the exact
@@ -3372,7 +3399,8 @@ export function DockOverlay({
 		}
 	}, [pendingKey, eliminatedByQuestion, setPendingSelection]);
 	const nativeQuestionId = pending && !pluginQuestion ? pending.toolCallId : null;
-	const pendingHints = useMemo(() => (pending && !pluginQuestion ? questionHints(pending.input) : []), [pending, pluginQuestion]);
+	// Fork, Wave 2 (docs/deep-rigor.md): a productive-failure attempt shows no hints.
+	const pendingHints = useMemo(() => (pending && !pluginQuestion && !productiveFailureOf(pending.input) ? questionHints(pending.input) : []), [pending, pluginQuestion]);
 	const hintsOpen = nativeQuestionId ? Math.min(revealedHints[nativeQuestionId] ?? 0, pendingHints.length) : 0;
 	// Fork: the stuck nudge (docs/reading-flow.md): only on an opened teach check.
 	const { prefs: readingPrefs } = useReadingPrefs();
@@ -3744,7 +3772,9 @@ export function DockOverlay({
 			? parseQuizInput(pending.input)
 			: canonical === "explain"
 				? parseExplainInput(pending.input)
-				: parseAskInput(pending.input);
+				: canonical === "error_hunt"
+					? parseErrorHuntInput(pending.input)
+					: parseAskInput(pending.input);
 		if (!parsed) return null;
 		const kind = toolQuestionKind(pending.tool);
 		const questionType = kind === "quiz" ? normalizeQuizType((parsed as { type?: unknown }).type) : undefined;
@@ -3907,7 +3937,7 @@ export function DockOverlay({
 							) : pending ? (
 								<QuestionDock
 									viewReader={nativeViewReader}
-									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
+									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall" | "error_hunt"}
 									toolCallId={pending.toolCallId}
 									input={pending.input as never}
 									expanded={expanded}

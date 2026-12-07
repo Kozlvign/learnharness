@@ -8,7 +8,7 @@
  * model.
  */
 
-import type { MasteryDeadline, MasteryEvent, MasteryEventDraft, MasteryEntity } from "../../core/mastery/contract.ts";
+import type { MasteryDeadline, MasteryEvent, MasteryEventDraft, MasteryEntity, MasteryStage } from "../../core/mastery/contract.ts";
 import { parseEntityKey, parseMasteryAutopsy } from "../../core/mastery/contract.ts";
 import { MISS_CLASSES } from "../../core/evidence.ts";
 import { graphMasteryEntity, type MasteryEntityDraft } from "../../core/mastery/backfill.ts";
@@ -29,6 +29,7 @@ import {
 	type BankQuestionDraft,
 	type QuestionAiFeedback,
 	type QuestionAttempt,
+	type QuestionErrorHuntResult,
 	type QuestionBankSettings,
 	type QuestionNotebook,
 	type QuestionRecord,
@@ -54,7 +55,7 @@ import {
 	type QuestionStats,
 	type SmartNotebookId,
 } from "../../core/questions/filter.ts";
-import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, questionMixedContext, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
+import { buildMasteryChallenge, buildRootCauseBattery, interleaveByTopic, primaryKeyOf, questionMixedContext, runMixedContext, sampleExam, CHALLENGE_DEFAULT_SIZE } from "../../core/questions/challenge.ts";
 import { elapsedMsOfAttempt, gradeAnswer, masteryDraftOfAttempt } from "../../core/questions/grading.ts";
 import { buildRunReport, runAttempts, type QuestionRunReport } from "../../core/questions/report.ts";
 import { buildTriageSprint, isTriageQuestion, TRIAGE_SPRINT_DEFAULT_SIZE, TRIAGE_SUBTYPES, type TriageSubtype } from "../../core/questions/triage.ts";
@@ -606,6 +607,9 @@ export interface QuestionRunView {
 	report: QuestionRunReport | null;
 	topicPaths: Record<string, string[]>;
 	titles: Record<string, string>;
+	/** Fork, Wave 2: each error hunt's entity stage, for the solver's
+	 *  non-blocking "familiar first" note (docs/deep-rigor.md, EH1). */
+	stages?: Record<string, MasteryStage>;
 }
 
 const RUN_TITLES: Record<QuestionRunMode, string> = {
@@ -778,6 +782,10 @@ export function runView(id: string, deps: QuestionBankDeps): QuestionRunView {
 	for (const question of questions) for (const key of [...(question.topicId ? [topicMasteryKey(question.topicId)] : []), ...question.links]) titles[key] = titleOf(key);
 	if (run.entityKey) titles[run.entityKey] = titleOf(run.entityKey);
 	for (const gap of run.gaps ?? []) titles[gap.entityKey] = titleOf(gap.entityKey);
+	// Fork, Wave 2: the hunts' stages (the ledger is read only when the run holds one).
+	const hunts = questions.filter((question) => question.kind === "error_hunt");
+	const ledger = hunts.length > 0 ? view ?? safe(() => deps.masteryView(), null) : null;
+	const stages = ledger ? Object.fromEntries(hunts.map((question) => [question.id, ledger.states.get(primaryKeyOf(question))?.stage ?? "not_started"])) : undefined;
 	return {
 		run,
 		questions,
@@ -785,6 +793,7 @@ export function runView(id: string, deps: QuestionBankDeps): QuestionRunView {
 		report,
 		topicPaths: Object.fromEntries(questions.filter((question) => question.topicId).map((question) => [question.id, topicPath(bank.topics, question.topicId!)])),
 		titles,
+		...(stages ? { stages } : {}),
 	};
 }
 
@@ -902,7 +911,7 @@ function attemptOf(
 	runQuestions: readonly QuestionRecord[],
 	question: QuestionRecord,
 	input: { answer: QuestionAttempt["answer"]; confidence?: QuestionAttempt["confidence"]; hintsRevealed: number; glossaryReveals: number; topicRevealed?: boolean; elapsedMs: number; eliminated?: string[] },
-	grade: { outcome: QuestionAttempt["outcome"]; gradedBy: QuestionAttempt["gradedBy"]; missClass?: QuestionAttempt["missClass"] },
+	grade: { outcome: QuestionAttempt["outcome"]; gradedBy: QuestionAttempt["gradedBy"]; missClass?: QuestionAttempt["missClass"]; errorHunt?: QuestionErrorHuntResult },
 	at: string,
 ): QuestionAttempt {
 	return {
@@ -923,6 +932,7 @@ function attemptOf(
 		elapsedMs: input.elapsedMs,
 		...(input.eliminated && input.eliminated.length > 0 ? { eliminated: input.eliminated } : {}),
 		...(grade.missClass ? { missClass: grade.missClass } : {}),
+		...(grade.errorHunt ? { errorHunt: grade.errorHunt } : {}),
 	};
 }
 
@@ -1034,12 +1044,15 @@ export function regradeAttempt(attemptId: string, raw: unknown, deps: QuestionBa
 	return { attempt: next, transitions: transitionsOf([next], deps) };
 }
 
-/** Record an AI-graded open-ended attempt in a run (creates a new attempt or regrades an existing one). */
+/** Record an AI-graded open-ended attempt in a run (creates a new attempt or regrades an existing one).
+ *  An error hunt passes its whole answer and the verdict on its pick. */
 export function commitAiOpenGrade(
 	runId: string,
 	questionId: string,
 	input: {
 		answerText: string;
+		answer?: Extract<QuestionAttempt["answer"], { kind: "error_hunt" }>;
+		errorHunt?: QuestionErrorHuntResult;
 		attachments?: string[];
 		confidence?: QuestionAttempt["confidence"];
 		hintsRevealed: number;
@@ -1058,9 +1071,10 @@ export function commitAiOpenGrade(
 	if (!run.questionIds.includes(questionId)) throw new QuestionBankError("The question is not in this run.", 400);
 	const question = bank.questions.find((candidate) => candidate.id === questionId);
 	if (!question) throw new QuestionBankError("The question was deleted.", 409);
-	if (question.kind !== "open") throw new QuestionBankError("AI grading is only for open-ended questions.", 400);
+	if (question.kind !== "open" && !(question.kind === "error_hunt" && input.answer)) throw new QuestionBankError("AI grading is only for open-ended questions.", 400);
 
 	const at = nowIso(deps);
+	const answer: QuestionAttempt["answer"] = input.answer ?? { kind: "open", text: input.answerText };
 	const existing = runAttempts(run, readAttempts()).get(questionId);
 	const runQuestions = run.questionIds
 		.map((id) => bank.questions.find((q) => q.id === id))
@@ -1072,7 +1086,7 @@ export function commitAiOpenGrade(
 			runQuestions,
 			question,
 			{
-				answer: { kind: "open", text: input.answerText },
+				answer,
 				confidence: input.confidence,
 				hintsRevealed: input.hintsRevealed,
 				glossaryReveals: input.glossaryReveals,
@@ -1084,10 +1098,11 @@ export function commitAiOpenGrade(
 		);
 	const attempt: QuestionAttempt = {
 		...base,
-		answer: { kind: "open", text: input.answerText },
+		answer,
 		outcome: input.outcome,
 		gradedBy: "ai",
 		aiFeedback: input.aiFeedback,
+		...(input.errorHunt ? { errorHunt: input.errorHunt } : {}),
 		...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
 	};
 	if (input.outcome !== "correct" && input.missClass) attempt.missClass = input.missClass;

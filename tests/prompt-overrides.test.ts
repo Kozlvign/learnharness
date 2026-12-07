@@ -179,6 +179,8 @@ describe("the source-derived segment list", () => {
 			[
 				"system-prompt.md",
 				"prober/10-probe-doctrine.md",
+				// Fork, Wave 2 (docs/deep-rigor.md): adaptive KST probing.
+				"prober/15-kst-probing.md",
 				"shared/10-voice.md",
 				"shared/15-accuracy.md",
 				"shared/16-mental-model.md",

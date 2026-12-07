@@ -34,9 +34,10 @@ import type { MissClass } from "./evidence.ts";
 import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, stageRank } from "./mastery/contract.ts";
 import type { MasteryEntityView } from "./mastery/views.ts";
 import { failedOutputCallIds, probeDoneResultIds, userFacingTextOf, type LhMessage } from "./native-messages.ts";
-import { normalizeQuizType, TEACH_INTENTS } from "./question-core.ts";
+import { isTeachQuestionTool, normalizeQuizType, TEACH_INTENTS } from "./question-core.ts";
 import { DELIVERY_PROSE_BUDGET, hasImportantCallout, longestMathList, visibleProseLength } from "./teaching-audit.ts";
 import { WORKED_EXAMPLE_TOOL } from "./worked-example.ts";
+import { EXPLAINER_TOOL } from "./explainer/contract.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
 
@@ -133,6 +134,9 @@ export interface PedagogicalSupervisorReport {
 	e3NoClimbAlert: { nodeId: string; rung: number; title?: string } | null;
 	deliveryDrift: DeliveryRule[];
 	learnerRequestedBypass: { review: boolean; node: boolean };
+	/** Fork, Wave 2 (docs/deep-rigor.md, PF1): the learner just answered a
+	 *  productive-failure prediction and no contrast consolidated it yet. */
+	pf1Consolidation?: { nodeId?: string; title?: string } | null;
 }
 
 const NEW_TEACHING_INTENTS = new Set(["step", "climb", "challenge", "exercise", "repair"]);
@@ -171,7 +175,7 @@ function argsOf(raw: unknown): Record<string, unknown> {
  *  note, an Atlas focus change. */
 function isLearnerInput(message: LhMessage): boolean {
 	if (message.role === "user") return true;
-	if (message.role === "toolResult") return ["quiz", "explain", "ask_user_question", "probe", "recall"].includes(message.toolName);
+	if (message.role === "toolResult") return ["quiz", "explain", "ask_user_question", "probe", "recall", "error_hunt"].includes(message.toolName);
 	return message.role === "custom" && (message.customType === "practice-thinking" || message.customType === "atlas-focus");
 }
 
@@ -206,7 +210,7 @@ function teachQuestionsOf(messages: readonly LhMessage[], start: number): TeachQ
 		const message = messages[i]!;
 		if (message.role !== "assistant") continue;
 		for (const block of (message as Assistant).content) {
-			if (block.type !== "toolCall" || (block.name !== "quiz" && block.name !== "explain")) continue;
+			if (block.type !== "toolCall" || !isTeachQuestionTool(block.name)) continue;
 			const result = results.get(block.id);
 			// A rejected call never posed its question.
 			if (result?.isError) continue;
@@ -353,7 +357,7 @@ export function deliveryDriftOf(messages: readonly LhMessage[], classStart: numb
 			if (block.name === WORKED_EXAMPLE_TOOL && ok(block.id)) workedExample = true;
 			if (block.name === "show_image" && ok(block.id)) showImage = true;
 			// A rejected call never posed its question (an unanswered one did).
-			if ((block.name === "quiz" || block.name === "explain") && results.get(block.id) !== false) {
+			if (isTeachQuestionTool(block.name) && results.get(block.id) !== false) {
 				const args = argsOf(block.arguments);
 				const intent = str(args.intent);
 				if ((intent === "step" && (normalizeQuizType(args.type) ?? "check") === "check") || intent === "repair") newCore = true;
@@ -391,7 +395,7 @@ function nodesTaughtBefore(messages: readonly LhMessage[], classStart: number, l
 		if (message.role === "toolResult" && message.toolName === "probe_done") break;
 		if (message.role !== "assistant") continue;
 		for (const block of [...(message as Assistant).content].reverse()) {
-			if (block.type !== "toolCall" || (block.name !== "quiz" && block.name !== "explain")) continue;
+			if (block.type !== "toolCall" || !isTeachQuestionTool(block.name)) continue;
 			const nodeId = str(argsOf(block.arguments).nodeId);
 			if (nodeId && !out.includes(nodeId)) out.push(nodeId);
 		}
@@ -495,6 +499,7 @@ export function superviseClass(input: PedagogicalSupervisorInput): PedagogicalSu
 		e3 = { nodeId: lastOnNode.nodeId!, rung: lastOnNode.rung, ...(title ? { title } : {}) };
 	}
 
+	const pf1 = pf1ConsolidationOf(messages, start);
 	return {
 		classStart: start,
 		c3ReviewGate: { active: c3Active, resumed, ...(gapMs !== undefined ? { gapMs } : {}), reviewsPosed: reviews.length, targets },
@@ -503,5 +508,56 @@ export function superviseClass(input: PedagogicalSupervisorInput): PedagogicalSu
 		e3NoClimbAlert: e3,
 		deliveryDrift: deliveryDriftOf(messages, start),
 		learnerRequestedBypass: bypass,
+		...(pf1 ? { pf1Consolidation: { ...pf1, ...(pf1.nodeId && titleOf(pf1.nodeId) ? { title: titleOf(pf1.nodeId) } : {}) } } : {}),
 	};
+}
+
+// ─── productive failure (fork, Wave 2 — docs/deep-rigor.md, PF1) ─────────────
+
+/** The latest answered productive-failure prediction of the class, when it
+ *  is still the learner's latest teach answer and no `contrast` explainer
+ *  has consolidated it since. */
+export function pf1ConsolidationOf(messages: readonly LhMessage[], classStart: number): { nodeId?: string } | null {
+	if (classStart < 0) return null;
+	const answered = new Map<string, number>();
+	for (let i = classStart; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role === "toolResult" && isTeachQuestionTool(message.toolName) && !message.isError) {
+			const details = isRecord(message.details) ? message.details : null;
+			if (details?.dismissed !== true) answered.set(message.toolCallId, i);
+		}
+	}
+	// The learner's latest teach answer.
+	let latest: { callId: string; answerIndex: number } | null = null;
+	for (const [callId, answerIndex] of answered) if (!latest || answerIndex > latest.answerIndex) latest = { callId, answerIndex };
+	if (!latest) return null;
+	let attempt: { nodeId?: string } | null = null;
+	for (let i = classStart; i < latest.answerIndex && !attempt; i++) {
+		const message = messages[i]!;
+		if (message.role !== "assistant") continue;
+		for (const block of (message as Assistant).content) {
+			if (block.type !== "toolCall" || block.id !== latest.callId) continue;
+			const raw = isRecord(block.arguments) ? block.arguments : {};
+			const args = argsOf(block.arguments);
+			if ((raw.productiveFailure === true || raw.productiveFailure === "true") && normalizeQuizType(args.type) === "predict") {
+				attempt = str(args.nodeId) ? { nodeId: str(args.nodeId) } : {};
+			}
+		}
+	}
+	if (!attempt) return null;
+	// A contrast shown since the answer consolidated it.
+	const ok = new Set<string>();
+	for (let i = latest.answerIndex + 1; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role === "toolResult" && message.toolName === EXPLAINER_TOOL && !message.isError) ok.add(message.toolCallId);
+	}
+	for (let i = latest.answerIndex + 1; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role !== "assistant") continue;
+		for (const block of (message as Assistant).content) {
+			if (block.type !== "toolCall" || block.name !== EXPLAINER_TOOL || !ok.has(block.id)) continue;
+			if (isRecord(block.arguments) && block.arguments.kind === "contrast") return null;
+		}
+	}
+	return attempt;
 }

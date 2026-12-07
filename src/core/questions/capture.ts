@@ -26,6 +26,7 @@ import {
 	type QuestionOption,
 	type QuestionRecord,
 } from "./contract.ts";
+import { ERROR_HUNT_TOOL } from "./error-hunt-core.ts";
 
 export type CaptureFoldRecord = Pick<ChatRecord, "id" | "title" | "kind" | "messages">;
 export type CaptureGraphNode = Pick<GraphNode, "id" | "name">;
@@ -207,6 +208,10 @@ export function captureDraftFromSession(
 				? (healEncodedArguments(rawInput ?? {}, TEACH_HEAL_SCHEMA) as Record<string, unknown>)
 				: {};
 
+			// Fork, Wave 2 (docs/deep-rigor.md): an error hunt keeps its whole
+			// spec, its tags and its planted bug.
+			if (block.name === ERROR_HUNT_TOOL) return captureErrorHunt(record, block.id, isObject(block.arguments) ? block.arguments : {}, opts);
+
 			const questionText = cleanText(args.question);
 			if (!questionText) return { ok: false, error: "This call has no question statement." };
 			const details = cleanText(args.details);
@@ -364,6 +369,42 @@ export function captureDraftFromSession(
 	return { ok: false, error: "Could not find that question call in the session." };
 }
 
+/** A teach `error_hunt` call as a bank error hunt (zero tokens). */
+function captureErrorHunt(
+	record: CaptureFoldRecord,
+	callId: string,
+	args: Record<string, unknown>,
+	opts: { topicId?: string; extraTags?: readonly string[] },
+): CaptureResult {
+	const claim = cleanText(args.claim);
+	if (!claim) return { ok: false, error: "This call has no claim." };
+	const nodeId = cleanText(args.nodeId);
+	const links: string[] = [];
+	if (nodeId) {
+		const key = planEntityKey(record.id, nodeId);
+		if (parseEntityKey(key)) links.push(key);
+	}
+	const rung = cleanInt(args.rung);
+	const gap = cleanText(args.gap);
+	const sourceLabel = (cleanText(args.source) ?? record.title ?? "Teaching session").slice(0, 180);
+	const parsed = parseQuestionDraft({
+		kind: "error_hunt",
+		origin: "captured",
+		stem: claim,
+		errorHunt: { ...args, claim },
+		hints: questionHints(args).slice(0, QUESTION_HINTS_MAX),
+		topicId: opts.topicId,
+		links,
+		tags: [...(gap ? [gap] : []), ...(opts.extraTags ?? [])].slice(0, 12),
+		...(rung && rung >= 1 && rung <= 6 ? { rung } : { rung: 4 }),
+		source: { label: sourceLabel, chatId: record.id, callId },
+		flagged: false,
+		archived: false,
+	});
+	if (!parsed.ok) return parsed;
+	return { ok: true, canonicalCallId: callId, draft: parsed.value };
+}
+
 /**
  * Call ids of missed checks and struggled practice problems in a session,
  * used by optional `autoCaptureMistakes`.
@@ -399,7 +440,7 @@ export function sessionMistakeCallIds(record: CaptureFoldRecord, graphNodes: rea
 	for (const msg of record.messages) {
 		if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
 		for (const block of msg.content) {
-			if (block.type !== "toolCall" || (block.name !== "quiz" && block.name !== "explain") || seen.has(block.id)) continue;
+			if (block.type !== "toolCall" || (block.name !== "quiz" && block.name !== "explain" && block.name !== ERROR_HUNT_TOOL) || seen.has(block.id)) continue;
 			const args = isObject(block.arguments) ? block.arguments : {};
 			if (normalizeQuizType(args.type) === "predict") continue;
 			const res = results.get(block.id);
@@ -407,7 +448,9 @@ export function sessionMistakeCallIds(record: CaptureFoldRecord, graphNodes: rea
 			const details = isObject(res.details) ? res.details : null;
 			if (!details || details.dismissed === true) continue;
 			const verdict = verdicts.get(block.id);
-			const missedMcq = details.correct === false || details.dontKnow === true;
+			// An error hunt whose pick missed counts before any verdict.
+			const hunt = isObject(details.errorHunt) ? details.errorHunt : null;
+			const missedMcq = details.correct === false || details.dontKnow === true || (hunt !== null && (hunt.outcome === "incorrect" || hunt.outcome === "partial"));
 			const missedVerdict =
 				verdict !== undefined &&
 				(verdict.verdict === "incorrect" || (verdict.verdict === "partial" && verdict.missClass !== "careless"));

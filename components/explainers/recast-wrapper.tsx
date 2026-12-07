@@ -32,6 +32,8 @@ const RECAST_OPTIONS: ReadonlyArray<{ kind: RecastTargetKind; label: string; sho
 	{ kind: "contrast", label: "Contrast (Right vs. Trap)", short: "Contrast" },
 	{ kind: "stepper", label: "Step-by-step trace", short: "Step trace" },
 	{ kind: "sandbox", label: "Mini-sandbox", short: "Sandbox" },
+	// Fork, Wave 2 (docs/deep-rigor.md): minimal-pair variation sets.
+	{ kind: "variation", label: "Minimal-pair variations", short: "Variations" },
 ];
 
 /** Renders the tab switcher + either original message content or an in-place recasted explainer. */

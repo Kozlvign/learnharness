@@ -14,6 +14,7 @@
 
 import { posedPluginQuestionOfPart } from "./tool-parts.ts";
 import { readPluginQuestionMessageAnnotation } from "./plugin-questions.ts";
+import { ERROR_HUNT_TOOL } from "./questions/error-hunt-core.ts";
 
 /** The three phases of a session, as the picker / header / dividers see them. */
 export type Phase3 = "probe" | "plan" | "teach";
@@ -43,7 +44,7 @@ function isTeachQuestionPart(part: PhaseMessage["parts"][number]): boolean {
 		const snapshot = posedPluginQuestionOfPart(part);
 		return snapshot?.variant === "teach" && taggedNodeId(snapshot.input);
 	}
-	return (part.type === "tool-quiz" || part.type === "tool-explain") && taggedNodeId(part.input);
+	return (part.type === "tool-quiz" || part.type === "tool-explain" || part.type === `tool-${ERROR_HUNT_TOOL}`) && taggedNodeId(part.input);
 }
 
 /** The phase at `upToIndex` (inclusive; default: the last message). */
@@ -165,7 +166,7 @@ export function phaseAt3Lh(messages: readonly LhMessage[], upToIndex?: number): 
 					}
 					if (
 						block.type === "toolCall" &&
-						(block.name === "quiz" || block.name === "explain") &&
+						(block.name === "quiz" || block.name === "explain" || block.name === ERROR_HUNT_TOOL) &&
 						taggedNodeId(block.arguments)
 					) {
 						phase = "teach";

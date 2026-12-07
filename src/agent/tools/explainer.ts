@@ -21,6 +21,7 @@ import {
 	parseExplainer,
 	type ExplainerData,
 } from "../../core/explainer/contract.ts";
+import { VARIATION_STAGES } from "../../core/explainer/variation.ts";
 
 const microCheckSchema = Type.Object({
 	prompt: Type.String({ description: "One short active micro-check prompt (non-blocking)." }),
@@ -100,9 +101,21 @@ const sandboxMissionSchema = Type.Object({
 	revealParams: Type.Optional(Type.Record(Type.String(), Type.Number())),
 });
 
+// Fork, Wave 2 (docs/deep-rigor.md): one minimal variant of a variation set.
+const variationItemSchema = Type.Object({
+	id: Type.Optional(Type.String()),
+	stage: Type.Optional(Type.Union(VARIATION_STAGES.map((s) => Type.Literal(s)), {
+		description: "contrast = vary a critical dimension; generalization = vary an irrelevant aspect (the rule holds); fusion = vary two at once. Default contrast.",
+	})),
+	changedIngredient: Type.String({ description: "The ONE ingredient changed against the base case (everything else frozen)." }),
+	variant: Type.String({ description: "The micro-variant shown (short Markdown/LaTeX/code)." }),
+	correctChipIndex: Type.Integer({ description: "0-based index in predictionChips of the real effect." }),
+	reveal: Type.String({ description: "1–2 dry lines shown right after the tap: why it moved that way." }),
+});
+
 export const explainerInputSchema = Type.Object({
 	kind: Type.Union(EXPLAINER_KINDS.map((k) => Type.Literal(k)), {
-		description: "Format: storyboard (slides/chalkboard), anatomy (clickable formula/code + whatIf), contrast (side-by-side), stepper (state trace), analogy (concrete<->formal + whereItBreaks), puzzle (order/fill), or sandbox (instant slider plot/bars/table/vector).",
+		description: "Format: storyboard (slides/chalkboard), anatomy (clickable formula/code + whatIf), contrast (side-by-side), stepper (state trace), analogy (concrete<->formal + whereItBreaks), puzzle (order/fill), sandbox (instant slider plot/bars/table/vector), or variation (minimal-pair set: frozen base case + 3–5 one-ingredient variants with one-tap predictions).",
 	}),
 	title: Type.String({ description: "Short title for the card." }),
 	core: Type.String({ description: "One-sentence verbal anchor of the core idea (replaces [!IMPORTANT])." }),
@@ -154,6 +167,13 @@ export const explainerInputSchema = Type.Object({
 	sampleXs: Type.Optional(Type.Array(Type.Number(), { description: "For sandbox reactive-table: sample x values." })),
 	liveReadoutTemplate: Type.Optional(Type.String({ description: "For sandbox: plain-language status using {{expr}}." })),
 	mission: Type.Optional(sandboxMissionSchema),
+	// variation (fork, Wave 2)
+	baseCase: Type.Optional(Type.String({ description: "For variation: the frozen base case every variant departs from." })),
+	invariantContext: Type.Optional(Type.String({ description: "For variation: what stays fixed across the whole set." })),
+	predictionChips: Type.Optional(Type.Array(Type.String(), {
+		description: "For variation: 2–5 one-tap prediction chips in the learner's language. Default quantitative set: goes up / goes down / stays the same / flips / the rule breaks; write domain-specific chips when effects are not quantities.",
+	})),
+	variants: Type.Optional(Type.Array(variationItemSchema, { description: "For variation: 3–5 minimal variants, each changing exactly ONE ingredient." })),
 });
 
 export type ExplainerToolInput = Static<typeof explainerInputSchema>;
@@ -163,7 +183,8 @@ export const EXPLAINER_DESCRIPTION =
 	"storyboard (step-by-step slides & Chalkboard Audio), anatomy (clickable formula/code pieces with 'what if?'), " +
 	"contrast (side-by-side comparison / right-vs-trap), stepper (state trace with changed diffs), " +
 	"analogy (clickable concrete<->formal bridge with mandatory whereItBreaks), puzzle (order/fill assembly), " +
-	"or sandbox (instant slider-driven plot/bars/table/vector with optional discovery mission). " +
+	"sandbox (instant slider-driven plot/bars/table/vector with optional discovery mission), " +
+	"or variation (minimal-pair set: a frozen base case, then 3–5 variants each changing ONE ingredient; the learner predicts each effect with one tap before the reveal). " +
 	"Keep prose outside the card to one short framing line; do not repeat the card in text.";
 
 const show = serverExecute(EXPLAINER_TOOL, explainerInputSchema, (input) => {

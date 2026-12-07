@@ -5,7 +5,9 @@
  *
  *  - A question is multiple choice (`mcq`, one right option of 2–6),
  *    true/false (`tf`) or open (`open`: a book exercise, a calculation, a
- *    proof, graded by the learner against the reference solution).
+ *    proof, graded by the learner against the reference solution) or an
+ *    error hunt (`error_hunt`: find the first broken line of a worked
+ *    solution, or declare it solid; error-hunt.ts).
  *  - Its topic (`topicId`) and links (plan nodes, graph propositions) are
  *    the mastery entities an answer counts for.
  *  - A run is one sitting: a drill (feedback after each answer), an exam
@@ -26,13 +28,21 @@ import {
 	type MasteryStage,
 } from "../mastery/contract.ts";
 import { parseQuestionTriage, withTriageTags, type QuestionTriageMeta } from "./triage.ts";
+import {
+	ERROR_HUNT_LINES_MAX,
+	errorHuntSpecProblems,
+	parseErrorHuntPick,
+	parseErrorHuntSpec,
+	type ErrorHuntPick,
+	type ErrorHuntSpec,
+} from "./error-hunt.ts";
 
 /** Writes carry this header (with the same-origin rule). */
 export const QUESTIONS_HEADER = "x-learnharness-questions";
 
 export const QUESTIONS_STORE_VERSION = 1;
 
-export const QUESTION_KINDS = ["mcq", "tf", "open"] as const;
+export const QUESTION_KINDS = ["mcq", "tf", "open", "error_hunt"] as const;
 export type BankQuestionKind = (typeof QUESTION_KINDS)[number];
 
 export const QUESTION_ORIGINS = ["extracted", "generated", "captured", "manual"] as const;
@@ -141,6 +151,8 @@ export interface QuestionRecord {
 	note?: string;
 	/** A structural triage item (multiple choice only; triage.ts). */
 	triage?: QuestionTriageMeta;
+	/** The hunt (error hunts only; error-hunt.ts). */
+	errorHunt?: ErrorHuntSpec;
 	archived: boolean;
 	createdAt: string;
 	updatedAt: string;
@@ -170,6 +182,7 @@ export type QuestionAnswer =
 	| { kind: "mcq"; optionId: string }
 	| { kind: "tf"; value: boolean }
 	| { kind: "open"; text: string }
+	| { kind: "error_hunt"; pick: ErrorHuntPick; counterexample?: string; repair?: string }
 	| { kind: "dontKnow" };
 
 /** How the learner graded an open answer against the solution. */
@@ -233,6 +246,27 @@ export interface QuestionAttempt {
 	regradedAt?: string;
 	/** The learner's autopsy of a miss (mastery/bugs.ts); the grade is unchanged. */
 	autopsy?: MasteryAutopsy;
+	/** An error hunt's verdict on Acts 1–2a, kept as answered (the question
+	 *  can be edited later). */
+	errorHunt?: QuestionErrorHuntResult;
+}
+
+/** What an error-hunt attempt keeps of its hunt. */
+export interface QuestionErrorHuntResult {
+	/** The hunted solution was solid. */
+	isSolid: boolean;
+	/** The first break found (or "solid" rightly declared). */
+	located: boolean;
+	/** The fault's class named right. */
+	categoryCorrect?: boolean;
+	/** Flagged a solid solution as wrong. */
+	falsePositive?: boolean;
+	/** Let a broken solution through. */
+	falseNegative?: boolean;
+	/** The planted first break's line id (`L3`). */
+	firstBreak?: string;
+	/** The planted bug's slug (the Bug Library). */
+	bugSlug?: string;
 }
 
 /** An exam answer held until the exam is finished. */
@@ -505,6 +539,12 @@ export function parseQuestionDraft(raw: unknown): Parsed<BankQuestionDraft> {
 		const missClass = member(MISS_CLASSES, raw.tf.missClass);
 		if (missClass) tf.missClass = missClass;
 		draft.tf = tf;
+	} else if (kind === "error_hunt") {
+		// The claim defaults to the stem; open-rung flawed hunts need the reference counterexample and repair.
+		const hunt = isObject(raw.errorHunt) ? { claim: stem, ...raw.errorHunt } : raw.errorHunt;
+		const problems = errorHuntSpecProblems(hunt, int(raw.rung, QUESTION_RUNG_MIN, QUESTION_RUNG_MAX));
+		if (problems.length > 0) return fail(`An error hunt needs its spec: ${problems.join(" ")}`);
+		draft.errorHunt = parseErrorHuntSpec(hunt)!;
 	}
 
 	if (raw.steps !== undefined && raw.steps !== null) {
@@ -602,6 +642,18 @@ function parseAnswer(raw: unknown): Parsed<QuestionAnswer> {
 			if (value.length > QUESTION_ANSWER_TEXT_MAX) return fail("The answer is too long.");
 			return { ok: true, value: { kind: "open", text: value.trim() } };
 		}
+		case "error_hunt": {
+			// The line count is the question's: grading checks the index against it.
+			const pick = parseErrorHuntPick(raw.pick, ERROR_HUNT_LINES_MAX);
+			if (!pick) return fail("Pick the first broken line, or declare the solution solid.");
+			const answer: Extract<QuestionAnswer, { kind: "error_hunt" }> = { kind: "error_hunt", pick };
+			for (const field of ["counterexample", "repair"] as const) {
+				const value = typeof raw[field] === "string" ? (raw[field] as string).replace(/\r\n?/g, "\n").trim() : "";
+				if (value.length > QUESTION_ANSWER_TEXT_MAX) return fail("The answer is too long.");
+				if (value) answer[field] = value;
+			}
+			return { ok: true, value: answer };
+		}
 		case "dontKnow":
 			return { ok: true, value: { kind: "dontKnow" } };
 		default:
@@ -697,5 +749,22 @@ export function parseQuestionAttempt(raw: unknown): QuestionAttempt | null {
 	if (typeof raw.regradedAt === "string" && Number.isFinite(Date.parse(raw.regradedAt))) attempt.regradedAt = raw.regradedAt;
 	const autopsy = outcome !== "correct" ? parseMasteryAutopsy(raw.autopsy) : undefined;
 	if (autopsy) attempt.autopsy = autopsy;
+	const errorHunt = answer.value.kind === "error_hunt" ? parseErrorHuntResult(raw.errorHunt) : undefined;
+	if (errorHunt) attempt.errorHunt = errorHunt;
 	return attempt;
+}
+
+function parseErrorHuntResult(raw: unknown): QuestionErrorHuntResult | undefined {
+	if (!isObject(raw) || typeof raw.isSolid !== "boolean" || typeof raw.located !== "boolean") return undefined;
+	const firstBreak = text(raw.firstBreak, 20);
+	const bugSlug = text(raw.bugSlug, 60);
+	return {
+		isSolid: raw.isSolid,
+		located: raw.located,
+		...(typeof raw.categoryCorrect === "boolean" ? { categoryCorrect: raw.categoryCorrect } : {}),
+		...(raw.falsePositive === true ? { falsePositive: true } : {}),
+		...(raw.falseNegative === true ? { falseNegative: true } : {}),
+		...(firstBreak ? { firstBreak } : {}),
+		...(bugSlug ? { bugSlug } : {}),
+	};
 }

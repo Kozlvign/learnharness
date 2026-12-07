@@ -28,6 +28,7 @@ import { derivePlanStatuses, derivePlanStatusesLh, type PlanTree } from "./contr
 import type { LhMessage } from "./native-messages.ts";
 import { posedPluginQuestionOfPart } from "./tool-parts.ts";
 import { readPluginQuestionMessageAnnotation } from "./plugin-questions.ts";
+import { isTeachQuestionTool } from "./question-core.ts";
 import { createTree, PlanTreeError } from "./plan-tree.ts";
 // Fork: mastery ledger silent verdict for free-response explain checks (docs/questions-and-mastery.md — M5).
 import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, type CheckVerdict } from "./mastery/contract.ts";
@@ -658,7 +659,7 @@ function collectTeachSignalsLh(messages: readonly LhMessage[]): TeachQuestionSig
 			for (const [contentIndex, block] of m.content.entries()) {
 				if (block.type !== "toolCall") continue;
 				const annotation = readPluginQuestionMessageAnnotation(m, contentIndex);
-				if (annotation.status !== "absent" ? annotation.status !== "posed" || annotation.snapshot.variant !== "teach" : block.name !== "quiz" && block.name !== "explain") continue;
+				if (annotation.status !== "absent" ? annotation.status !== "posed" || annotation.snapshot.variant !== "teach" : !isTeachQuestionTool(block.name)) continue;
 				const input = (annotation.status === "posed" ? annotation.snapshot.input : block.arguments) as Record<string, unknown> | undefined;
 				const nodeId = typeof input?.nodeId === "string" ? input.nodeId : null;
 				if (!nodeId) continue;
@@ -678,6 +679,8 @@ function collectTeachSignalsLh(messages: readonly LhMessage[]): TeachQuestionSig
 				sig.answeredCorrect = verdict === "correct";
 			} else if (typeof details.correct === "boolean") {
 				sig.answeredCorrect = details.correct;
+			} else if (errorHuntCorrectOf(details) !== undefined) {
+				sig.answeredCorrect = errorHuntCorrectOf(details);
 			} else if (details.dontKnow === true) {
 				sig.answeredCorrect = false;
 			} else if (typeof details.text === "string" && details.text.trim().length > 0) {
@@ -687,6 +690,14 @@ function collectTeachSignalsLh(messages: readonly LhMessage[]): TeachQuestionSig
 		}
 	}
 	return order.map((id) => byCallId.get(id)!);
+}
+
+/** Fork, Wave 2 (docs/deep-rigor.md): an error hunt's own pick grade when
+ *  the tutor recorded no verdict — unless its prose still awaits grading. */
+function errorHuntCorrectOf(details: unknown): boolean | undefined {
+	const hunt = (details as { errorHunt?: { outcome?: unknown; needsOpenGrade?: unknown } } | null)?.errorHunt;
+	if (!hunt || typeof hunt.outcome !== "string" || hunt.needsOpenGrade === true) return undefined;
+	return hunt.outcome === "correct";
 }
 
 interface ViewPartsCarrier {
@@ -707,7 +718,7 @@ function collectTeachSignalsView(messages: readonly ViewPartsCarrier[]): TeachQu
 	for (const m of messages) {
 		for (const part of m.parts) {
 			const snapshot = posedPluginQuestionOfPart(part);
-			if (part.pluginQuestion !== undefined ? snapshot?.variant !== "teach" : part.type !== "tool-quiz" && part.type !== "tool-explain") continue;
+			if (part.pluginQuestion !== undefined ? snapshot?.variant !== "teach" : !part.type.startsWith("tool-") || !isTeachQuestionTool(part.type.slice(5))) continue;
 			const input = (snapshot?.input ?? part.input) as Record<string, unknown> | undefined;
 			const nodeId = typeof input?.nodeId === "string" ? input.nodeId : null;
 			if (!nodeId) continue;
@@ -721,6 +732,7 @@ function collectTeachSignalsView(messages: readonly ViewPartsCarrier[]): TeachQu
 					const verdict = part.toolCallId ? verdicts.get(part.toolCallId) : undefined;
 					if (verdict !== undefined) answeredCorrect = verdict === "correct";
 					else if (typeof out.correct === "boolean") answeredCorrect = out.correct;
+					else if (errorHuntCorrectOf(out) !== undefined) answeredCorrect = errorHuntCorrectOf(out);
 					else if (out.dontKnow === true) answeredCorrect = false;
 					else if (typeof out.text === "string" && out.text.trim().length > 0) answeredCorrect = true;
 				}

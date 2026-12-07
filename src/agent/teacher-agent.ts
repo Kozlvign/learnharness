@@ -35,6 +35,9 @@ import { RENAME_SESSION_TOOL, sessionTitleContextNote } from "../core/session-ti
 import { WORKED_EXAMPLE_TOOL } from "../core/worked-example.ts";
 // Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 import { EXPLAINER_TOOL } from "../core/explainer/contract.ts";
+// Fork, Wave 2: Protégé & Viva Voce invitation tool.
+import { PROTEGE_INVITE_TOOL } from "../core/protege/contract.ts";
+import { KST_INIT_TOOL, KST_UPDATE_TOOL, kstFrontierNote, kstFrontierOfMessages } from "../core/prober/kst-context.ts";
 // Fork: reading flow (docs/reading-flow.md).
 import { teachingPaceContextNote } from "./reading-prefs.ts";
 import { quizInputObject, quizInputProblems, quizOptionExplanationProblems } from "../core/question-core.ts";
@@ -85,6 +88,10 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	GLOSSARY_TOOL,
 	// Fork: silent explain verdict recorder (docs/questions-and-mastery.md — M5).
 	CHECK_VERDICT_TOOL,
+	// Fork, Wave 2: the prober's adaptive KST pair (docs/deep-rigor.md).
+	KST_INIT_TOOL, KST_UPDATE_TOOL,
+	// Fork, Wave 2: Protégé & Viva Voce invitation card.
+	PROTEGE_INVITE_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -483,7 +490,10 @@ export function teacherTutorState(
 ): string | undefined {
 	const record = ctx?.chatId && typeof ctx.chatStore?.getChat === "function" ? ctx.chatStore.getChat(ctx.chatId) : null;
 	const atlasNote = record ? atlasContextNote(record) : undefined;
-	return [atlasNote, masteryNote, supervisorNote].filter(Boolean).join("\n\n") || undefined;
+	// Fork, Wave 2 (docs/deep-rigor.md, KST): the probe's frontier map —
+	// whole before the first plan, then only what it left unverified (L2).
+	const kstNote = record ? kstFrontierNote(kstFrontierOfMessages(record.messages), Boolean(record.tree || record.atlas)) : undefined;
+	return [atlasNote, kstNote, masteryNote, supervisorNote].filter(Boolean).join("\n\n") || undefined;
 }
 
 /** The bare teach question set (tests, bare agents): quiz with the shared

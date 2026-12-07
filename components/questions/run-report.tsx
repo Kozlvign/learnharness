@@ -8,13 +8,14 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon, CircleHelpIcon, MinusIcon, XIcon } from "lucide-react";
-import type { MissClass, QuestionOutcome, QuestionRecord, TriageRunMetrics } from "@/src/core";
+import type { ErrorHuntPick, MissClass, QuestionOutcome, QuestionRecord, QuestionRunErrorHunts, TriageRunMetrics } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { QuestionSnippet } from "@/components/question-preview";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { createRunApi, gradeOpenApi, type QuestionRunView } from "./api";
 import { GateGapList } from "./gate-gap-list";
+import { ErrorHuntLinesReview, ErrorHuntReference } from "./error-hunt-reveal";
 import { TransitionList } from "./question-card";
 import { CONFIDENCE_LABEL, formatDuration, MISS_LABEL, MODE_LABEL, OUTCOME_LABEL, percent, TRIAGE_SUBTYPE_LABEL } from "./labels";
 import { formatTriageSeconds } from "./triage-runner-bar";
@@ -64,6 +65,7 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 			</div>
 
 			{report.triage && <TriageMetrics metrics={report.triage} />}
+			{report.errorHunts && <ErrorHuntMetrics metrics={report.errorHunts} />}
 
 			{pending.length > 0 && (
 				<section className="flex flex-col gap-3">
@@ -73,7 +75,12 @@ export function RunReport({ view, onReload }: { view: QuestionRunView; onReload(
 						<PendingOpen
 							key={questionId}
 							question={byId.get(questionId)!}
-							text={draft.answer.kind === "open" ? draft.answer.text : ""}
+							text={draft.answer.kind === "open"
+								? draft.answer.text
+								: draft.answer.kind === "error_hunt"
+									? [draft.answer.counterexample, draft.answer.repair].filter(Boolean).join("\n\n")
+									: ""}
+							{...(draft.answer.kind === "error_hunt" ? { huntPick: draft.answer.pick } : {})}
 							onGrade={async (selfGrade) => {
 								try {
 									await gradeOpenApi(run.id, { questionId, selfGrade });
@@ -186,6 +193,26 @@ function TriageMetrics({ metrics }: { metrics: TriageRunMetrics }) {
 	);
 }
 
+/** Fork, Wave 2: the run's error hunts (docs/deep-rigor.md, EH1). */
+function ErrorHuntMetrics({ metrics }: { metrics: QuestionRunErrorHunts }) {
+	return (
+		<section data-testid="error-hunt-metrics" className="flex flex-col gap-3">
+			<div className="flex flex-col gap-0.5">
+				<h3 className="text-sm font-semibold">Error hunts</h3>
+				<p className="text-xs text-muted-foreground">Rigor is also knowing when a solution holds: a false alarm on a solid proof counts against you.</p>
+			</div>
+			<div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+				<Tile label="First break found" value={percent(metrics.located, metrics.answered)} detail={`${metrics.located} of ${metrics.answered} hunts`} />
+				<Tile
+					label="False-positive rate on solid proofs"
+					value={metrics.solid > 0 ? percent(metrics.falsePositives, metrics.solid) : "—"}
+					detail={metrics.solid > 0 ? `${metrics.falsePositives} of ${metrics.solid} solid solutions flagged` : "no solid solutions in this run"}
+				/>
+			</div>
+		</section>
+	);
+}
+
 function Tile({ label, value, detail }: { label: string; value: string; detail: string }) {
 	return (
 		<div className="flex flex-col gap-0.5 rounded-md border border-border px-3 py-2">
@@ -204,7 +231,9 @@ function OutcomeIcon({ outcome, dontKnow }: { outcome?: QuestionOutcome; dontKno
 	return <XIcon aria-label={OUTCOME_LABEL.incorrect} className="mt-0.5 size-4 shrink-0 text-destructive" />;
 }
 
-function PendingOpen({ question, text, onGrade }: { question: QuestionRecord; text: string; onGrade(grade: { outcome: QuestionOutcome; missClass?: MissClass }): Promise<void> }) {
+const bankMarkdown = (text: string) => <HostMarkdown text={text} />;
+
+function PendingOpen({ question, text, huntPick, onGrade }: { question: QuestionRecord; text: string; huntPick?: ErrorHuntPick; onGrade(grade: { outcome: QuestionOutcome; missClass?: MissClass }): Promise<void> }) {
 	const [busy, setBusy] = useState(false);
 	const grade = async (outcome: QuestionOutcome) => {
 		setBusy(true);
@@ -221,6 +250,12 @@ function PendingOpen({ question, text, onGrade }: { question: QuestionRecord; te
 				<p className="mb-1 text-xs uppercase tracking-wide text-muted-foreground">Your answer</p>
 				<div data-lh-i18n="off" className="whitespace-pre-wrap text-sm">{text || "—"}</div>
 			</div>
+			{question.errorHunt && (
+				<div className="flex flex-col gap-2">
+					<ErrorHuntLinesReview spec={question.errorHunt} pick={huntPick ?? null} md={bankMarkdown} />
+					<ErrorHuntReference spec={question.errorHunt} md={bankMarkdown} />
+				</div>
+			)}
 			<div className="flex flex-col gap-2">
 				<p className="text-xs uppercase tracking-wide text-muted-foreground">Solution</p>
 				{question.answer && <div data-lh-i18n="off"><HostMarkdown text={question.answer} /></div>}

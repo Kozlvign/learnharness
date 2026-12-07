@@ -5,6 +5,7 @@ import { hasUnresolvedQuestion, hasProbeDone, type LhMessage } from "../../core/
 import type { ChatStore } from "../../core/ports.ts";
 import { buildProbeHandoffSteer, type SteerMessage } from "../../core/contracts.ts";
 import { needsSessionTitle, SESSION_TITLE_REQUIRED } from "../../core/session-title.ts";
+import type { KstFrontierSummary } from "../../core/prober/kst-context.ts";
 
 /** What the probe_done tool closes over. */
 export interface ProbeDoneContext {
@@ -47,7 +48,12 @@ function probeConcluded(messages: readonly LhMessage[]): boolean {
  * result) is also the construction seam: from that result on, every request
  * builds the TEACHER agent. Bare calls and refused results keep probing.
  */
-export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<any>> {
+export function probeDoneTool(
+	ctx: ProbeDoneContext,
+	// Fork, Wave 2 (docs/deep-rigor.md, KST): the adaptive probe's live
+	// frontier — attached to details when kst_init ran (model-invisible).
+	extras: { kstFrontier?: () => KstFrontierSummary | null } = {},
+): Record<string, AgentTool<any>> {
 	return {
 		probe_done: {
 			name: "probe_done",
@@ -97,9 +103,10 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 				// this call's arguments. content is the fixed ack (the agent never
 				// sees an echo); details = {ok:true} for the record/UI — the
 				// probe-done card reads the call's input, which it always preferred.
+				const kstFrontier = extras.kstFrontier?.() ?? null;
 				return {
 					text: PROBE_DONE_ACK_TEXT,
-					details: { ok: true },
+					details: kstFrontier ? { ok: true, kstFrontier } : { ok: true },
 				};
 			}),
 		},

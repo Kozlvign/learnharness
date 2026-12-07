@@ -394,7 +394,26 @@ export function QuestionGenerateDialog({
 							{KIND_LABEL[k]}
 						</button>
 					))}
+					<button
+						type="button"
+						data-testid="generate-preset-error-hunt"
+						onClick={() => {
+							setKinds(["error_hunt"]);
+							setRungMin(4);
+							setRungMax(6);
+							setCount((prev) => Math.max(4, prev));
+							setPreflight(null);
+						}}
+						className="ml-auto rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
+					>
+						Error hunt preset (R4–6 · ~25% solid)
+					</button>
 				</div>
+				{kinds.includes("error_hunt") && (
+					<p className="text-xs text-muted-foreground">
+						Error hunts target rungs 4–6; batches of 4+ automatically include at least 20% completely solid solutions to train verification rigor.
+					</p>
+				)}
 
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<label className="flex flex-col gap-1 text-xs text-muted-foreground">

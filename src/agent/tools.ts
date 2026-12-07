@@ -23,6 +23,9 @@ import { planTools, type PlanToolContext } from "./tools/plan.ts";
 import { atlasTools } from "./tools/atlas.ts";
 import { activeAtlasPlan, atlasNodeIndex } from "../core/atlas.ts";
 import { probeDoneTool, type ProbeDoneContext } from "./tools/probe.ts";
+import { errorHuntToolFor } from "./tools/error-hunt.ts";
+import type { MasteryStage } from "../core/mastery/contract.ts";
+import { kstProbeTools } from "./tools/kst-probe.ts";
 import { proberGraphTools, type GraphToolContext } from "./tools/graph.ts";
 import { readTool } from "./tools/read.ts";
 import { lsTool } from "./tools/ls.ts";
@@ -37,6 +40,8 @@ import { healToolRecord } from "./tools/heal.ts";
 import { sessionTitleTools } from "./tools/session-title.ts";
 // Fork: silent verdict tool for free-response teach checks (docs/questions-and-mastery.md — M5).
 import { checkVerdictTools } from "./tools/check-verdict.ts";
+// Fork, Wave 2: Protégé & Viva Voce invitation card (Pillar 2.2).
+import { protegeInviteTool } from "./tools/protege-invite.ts";
 import type { GraphStore } from "../core/ports.ts";
 
 export { jobTools };
@@ -348,7 +353,15 @@ export function createProberTools(
 ): Record<string, AgentTool<any>> {
 	// probe_done is re-added AFTER the filter, always-on by construction — it
 	// is how the phase ENDS; a prober that can never conclude is a lockout.
-	const done = probeDoneTool(ctx);
+	// Fork, Wave 2 (docs/deep-rigor.md, KST): adaptive probing; probe_done
+	// attaches the frontier the pair has mapped.
+	const kst = kstProbeTools({
+		chatId: ctx.chatId,
+		chatStore: ctx.chatStore,
+		...(ctx.graphStore ? { graphStore: ctx.graphStore } : {}),
+		...(ctx.graphMastery ? { graphMastery: ctx.graphMastery } : {}),
+	});
+	const done = probeDoneTool(ctx, { kstFrontier: kst.frontier });
 	// Fork (docs/session-titles.md): rename_session is always on too —
 	// probe_done refuses until the session is named.
 	const title = sessionTitleTools(ctx);
@@ -402,6 +415,7 @@ export function createProberTools(
 				...(ctx.graphStore
 					? proberGraphTools({ chatStore: ctx.chatStore, graphStore: ctx.graphStore, ...(ctx.graphMastery ? { mastery: ctx.graphMastery } : {}) })
 					: {}),
+				...kst.tools,
 				...done,
 			},
 				withoutMechanics(enabled),
@@ -481,6 +495,9 @@ export interface TeacherToolContext extends PlanToolContext {
 	 *  learner's mastery prescribes for a node, kept in the worked_example
 	 *  record for the audit. Absent in tests. */
 	workedExampleScaffoldOf?: WorkedExampleScaffoldReader;
+	/** Fork, Wave 2 (docs/deep-rigor.md, EH1): a plan node's mastery stage,
+	 *  for the error hunt's negative-suggestion gate. Absent in tests. */
+	errorHuntStageOf?: (nodeId: string) => MasteryStage | undefined;
 }
 
 /**
@@ -550,8 +567,16 @@ export function createTeacherTools(
 			worked_example: ctx.workedExampleScaffoldOf ? createWorkedExampleTool({ scaffoldOf: ctx.workedExampleScaffoldOf }) : workedExampleTool,
 			// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 			explainer: explainerTool,
+			// Fork, Wave 2: adversarial error hunts (docs/deep-rigor.md, EH1).
+			error_hunt: errorHuntToolFor({
+				chatId: ctx.chatId,
+				chatStore: ctx.chatStore,
+				nodeIdProblem: (nodeId, intent) => nodeIdProblem(ctx, nodeId, intent),
+				...(ctx.errorHuntStageOf ? { stageOf: ctx.errorHuntStageOf } : {}),
+			}),
 			...planTools(ctx),
 			...atlasTools(ctx),
+			...protegeInviteTool(ctx),
 			...jobTools({ chatId: ctx.chatId, jobStore: ctx.jobStore, spawn: ctx.spawn, searchAvailable: ctx.searchAvailable }),
 		},
 		withoutMechanics(enabled),

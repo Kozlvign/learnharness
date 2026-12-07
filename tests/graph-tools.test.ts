@@ -94,6 +94,8 @@ describe("prober graph tools — registration", () => {
 			"ask_user_question",
 			"find",
 			"grep",
+			"kst_init",
+			"kst_update",
 			"list_propositions",
 			"list_sessions",
 			"ls",

@@ -64,7 +64,7 @@ import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
 // Fork: compaction-proof `<learner_mastery>` context digest (docs/questions-and-mastery.md — M5).
-import { readMasteryContextNote, readPropositionMastery, readWorkedExampleScaffold } from "./mastery/store.ts";
+import { readMasteryContextNote, readPlanNodeStage, readPropositionMastery, readWorkedExampleScaffold } from "./mastery/store.ts";
 import { superviseTeachingTurn } from "./pedagogical-supervisor.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
@@ -88,6 +88,9 @@ import { glossaryLookupUpdates, glossaryTutorTools } from "./glossary/tutor.ts";
 // Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 import { explainerSignalUpdates } from "./explainers/tutor.ts";
 import { EXPLAINER_SIGNAL_CUSTOM_TYPE } from "../core/explainer/signals.ts";
+// Fork, Wave 2: Protégé & Viva Voce quiet summary signals.
+import { protegeSignalUpdates } from "./protege/store.ts";
+import { PROTEGE_SIGNAL_CUSTOM_TYPE } from "../core/protege/contract.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -738,7 +741,10 @@ export async function handleChatInput(
 			const explainerHistory = [...current.messages, ...live.filter((message) => message.role === "custom" && message.customType === EXPLAINER_SIGNAL_CUSTOM_TYPE && !saved.has(message.id))];
 			const explainerSignals = explainerSignalUpdates(chatId, explainerHistory);
 			for (const update of explainerSignals) tentativeGlossaryIds.add(update.id);
-			return asAgentMessages([...updates, ...lookups, ...explainerSignals]);
+			const protegeHistory = [...current.messages, ...live.filter((message) => message.role === "custom" && message.customType === PROTEGE_SIGNAL_CUSTOM_TYPE && !saved.has(message.id))];
+			const protegeSignals = protegeSignalUpdates(chatId, protegeHistory);
+			for (const update of protegeSignals) tentativeGlossaryIds.add(update.id);
+			return asAgentMessages([...updates, ...lookups, ...explainerSignals, ...protegeSignals]);
 		},
 		onUsage: collectUsage,
 		toolToggles: effective.agent.tools,
@@ -805,6 +811,8 @@ export async function handleChatInput(
 						// Fork (docs/worked-examples.md, "Fading and subgoals"): the
 						// scaffold in force, kept in each worked_example record.
 						workedExampleScaffoldOf: (nodeId) => readWorkedExampleScaffold(record, nodeId),
+						// Fork, Wave 2 (docs/deep-rigor.md, EH1): the error hunt's gate.
+						errorHuntStageOf: (nodeId) => readPlanNodeStage(record, nodeId),
 					},
 					// Fork: Anki cards (docs/anki.md) and new courses (docs/rigor.md).
 					// Fork: living glossary (docs/glossary.md).

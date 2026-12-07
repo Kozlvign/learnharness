@@ -24,6 +24,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { dispatchOpenProtege } from "@/components/artifacts/protege-invite-card";
 import {
 	PLAN_DEPTHS,
 	computeAtlasEtaForDailyMinutes,
@@ -1161,6 +1162,17 @@ function MicroPlanView({
 								</button>
 							))}
 						</div>
+
+						{!isSeed && (
+							<button
+								type="button"
+								data-testid="atlas-oral-defense-button"
+								onClick={() => dispatchOpenProtege({ mode: "viva-voce", planId: plan.id, title: plan.title })}
+								className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15"
+							>
+								<span>Oral defense (3m)</span>
+							</button>
+						)}
 
 						{(!isActive || isSeed) && (
 							<button

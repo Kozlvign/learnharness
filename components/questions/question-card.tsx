@@ -10,6 +10,8 @@
  *  - True/false: two buttons.
  *  - Open: a draft, then the solution (answer, steps one at a time,
  *    commentary), then the learner's honest grade.
+ *  - Error hunt (fork, Wave 2 — docs/deep-rigor.md): pick the first broken
+ *    line and its fault, or declare the solution solid (error-hunt-solver).
  *  - Glossary terms hide their definitions until the question is graded;
  *    each reveal before that is counted with the answer.
  */
@@ -36,6 +38,8 @@ import {
 	OPTION_LETTERS,
 	questionEntityKeys,
 	type ConfidenceBand,
+	type ErrorHuntPick,
+	type MasteryStage,
 	type MissClass,
 	type QuestionAttempt,
 	type QuestionOutcome,
@@ -52,6 +56,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { AutopsyInput, QuestionAnswerTransition } from "./api";
 import { HypercorrectionAutopsyCard } from "./hypercorrection-autopsy";
+import { ErrorHuntSolver, errorHuntNextStep } from "./error-hunt-solver";
 import {
 	CATEGORY_LABEL,
 	CONFIDENCE_LABEL,
@@ -82,6 +87,10 @@ export interface CardState {
 	selfGrade?: { outcome: QuestionOutcome; missClass?: MissClass };
 	/** Open questions: optional attached images of handwritten/notebook work. */
 	attachments?: string[];
+	/** Fork, Wave 2: an error hunt's pick and, from rung 5, its prose. */
+	huntPick?: ErrorHuntPick;
+	huntCounterexample?: string;
+	huntRepair?: string;
 }
 
 export function emptyCardState(): CardState {
@@ -93,6 +102,10 @@ export function cardHasAnswer(question: QuestionRecord, state: CardState): boole
 	if (state.dontKnow) return true;
 	if (question.kind === "mcq") return Boolean(state.optionId);
 	if (question.kind === "tf") return state.tf !== undefined;
+	if (question.kind === "error_hunt") {
+		const step = errorHuntNextStep(question, state);
+		return step === "submit" || (step === "compare" && state.solutionShown && Boolean(state.selfGrade));
+	}
 	return state.solutionShown ? Boolean(state.selfGrade) : false;
 }
 
@@ -136,6 +149,8 @@ export interface QuestionCardProps {
 	bugSlugs?: readonly string[];
 	/** Titles of mastery keys (the autopsy's saved confusion). */
 	keyTitles?: Readonly<Record<string, string>>;
+	/** Fork, Wave 2: the question's entity stage (an error hunt's "familiar first" note). */
+	stage?: MasteryStage;
 }
 
 export function QuestionCard(props: QuestionCardProps) {
@@ -171,6 +186,12 @@ export function QuestionCard(props: QuestionCardProps) {
 			{question.kind === "mcq" && <McqOptions {...props} />}
 			{question.kind === "tf" && <TrueFalse {...props} />}
 			{question.kind === "open" && <OpenAnswer {...props} />}
+			{question.kind === "error_hunt" && (
+				<ErrorHuntSolver question={question} state={state} onChange={onChange} attempt={attempt} examPending={examPending} stage={props.stage} />
+			)}
+			{question.kind === "error_hunt" && state.solutionShown && !attempt && (
+				<SelfGrade value={state.selfGrade} onChange={(selfGrade) => onChange({ selfGrade })} />
+			)}
 			{!graded && question.hints.length > 0 && (
 				<QuestionHints
 					items={question.hints}
@@ -179,7 +200,7 @@ export function QuestionCard(props: QuestionCardProps) {
 					testId="bank-hints"
 				/>
 			)}
-			{!graded && !(question.kind === "open" && state.solutionShown) && (
+			{!graded && !((question.kind === "open" || question.kind === "error_hunt") && state.solutionShown) && (
 				<ConfidenceRow value={state.confidence} required={props.requireConfidence} onChange={(confidence) => onChange({ confidence })} />
 			)}
 			{!graded && <AnswerActions {...props} />}
@@ -624,7 +645,35 @@ function ConfidenceRow({ value, required, onChange }: { value?: ConfidenceBand; 
 
 function AnswerActions({ question, state, onChange, examPending, requireConfidence, busy, onSubmit, onDontKnow, aiGrading, onAiGrade, sideChatOpen, onToggleSideChat }: QuestionCardProps) {
 	const needsConfidence = requireConfidence && !state.confidence;
-	const hasOpenWork = state.text.trim().length > 0 || (state.attachments?.length ?? 0) > 0;
+	const isHunt = question.kind === "error_hunt";
+	const hasOpenWork = isHunt
+		? Boolean(state.huntCounterexample?.trim() || state.huntRepair?.trim())
+		: state.text.trim().length > 0 || (state.attachments?.length ?? 0) > 0;
+	if (isHunt && !examPending && !state.solutionShown) {
+		// Fork, Wave 2: one button grades Acts 1–2a, or opens the reference
+		// when they are right at an open rung (error-hunt-solver.tsx).
+		const step = errorHuntNextStep(question, state);
+		return (
+			<div className="flex flex-wrap items-center gap-2">
+				<Button
+					data-testid="check-hunt"
+					disabled={busy || aiGrading || needsConfidence || step === null}
+					onClick={() => (step === "compare" ? onChange({ solutionShown: true, stepsShown: 0 }) : onSubmit())}
+				>
+					Check my pick <kbd className="text-[10px] opacity-70">Enter</kbd>
+				</Button>
+				<Button variant="ghost" disabled={busy || aiGrading} onClick={onDontKnow} data-testid="dont-know">
+					<CircleHelpIcon aria-hidden className="size-4" /> {"I don't know"} <kbd className="text-[10px] text-muted-foreground">0</kbd>
+				</Button>
+				{onToggleSideChat && (
+					<Button variant="ghost" size="sm" aria-pressed={sideChatOpen} onClick={onToggleSideChat}>
+						<MessageCircleQuestionIcon aria-hidden className="size-4" /> Ask for a nudge
+					</Button>
+				)}
+				{needsConfidence && <span className="text-xs text-muted-foreground">Say how sure you are first.</span>}
+			</div>
+		);
+	}
 	if (question.kind === "open" && !examPending && !state.solutionShown) {
 		return (
 			<div className="flex flex-wrap items-center gap-2">
@@ -655,19 +704,21 @@ function AnswerActions({ question, state, onChange, examPending, requireConfiden
 			</div>
 		);
 	}
-	const ready = cardHasAnswer(question, state) || (question.kind === "open" && examPending && state.text.trim().length > 0);
+	const ready = cardHasAnswer(question, state)
+		|| (question.kind === "open" && examPending && state.text.trim().length > 0)
+		|| (isHunt && examPending && errorHuntNextStep(question, state) !== null);
 	return (
 		<div className="flex flex-wrap items-center gap-2">
 			<Button data-testid="confirm-answer" disabled={busy || aiGrading || !ready || (needsConfidence && !state.dontKnow)} onClick={onSubmit}>
 				{examPending ? "Save answer" : "Confirm"} <kbd className="text-[10px] opacity-70">Enter</kbd>
 			</Button>
-			{question.kind === "open" && !examPending && onAiGrade && hasOpenWork && (
+			{(question.kind === "open" || isHunt) && !examPending && onAiGrade && hasOpenWork && (
 				<Button variant="outline" data-testid="ai-grade-open" disabled={busy || aiGrading || needsConfidence} onClick={onAiGrade}>
 					{aiGrading ? <Loader2Icon aria-hidden className="size-4 animate-spin" /> : <SparklesIcon aria-hidden className="size-4" />}
 					{aiGrading ? "Grading…" : "Grade with AI"}
 				</Button>
 			)}
-			{!(question.kind === "open" && state.solutionShown) && (
+			{!((question.kind === "open" || isHunt) && state.solutionShown) && (
 				<Button variant="ghost" disabled={busy || aiGrading} onClick={onDontKnow} data-testid="dont-know">
 					<CircleHelpIcon aria-hidden className="size-4" /> {"I don't know"} <kbd className="text-[10px] text-muted-foreground">0</kbd>
 				</Button>
