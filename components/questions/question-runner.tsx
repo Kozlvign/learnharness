@@ -29,6 +29,8 @@ import {
 	type QuestionRunDraft,
 } from "@/src/core";
 import { useServerEvent } from "@/components/server-events";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): a finished run is a natural boundary.
+import { useStudyBoundaryOnEdge } from "@/components/neuro-pacing/boundary";
 import { useGlossary, type GlossarySurfaceValue } from "@/components/glossary/glossary-context";
 import { NotebookDrawer, type NotebookPeek, type NotebookPeekOptions } from "@/components/notebook/notebook-drawer";
 import { useNotebookDock } from "@/components/notebook/use-notebook";
@@ -185,6 +187,7 @@ export function QuestionRunner({
 	const question = questions[index] ?? null;
 	const exam = run?.feedback === "end";
 	const finished = Boolean(run?.finishedAt);
+	useStudyBoundaryOnEdge(finished && run ? run.id : null, "questions-run", "set", runId);
 	const examPending = exam && !finished;
 	const attempt: QuestionAttempt | undefined = question ? view?.attempts[question.id] : undefined;
 	const state = (question && cards[question.id]) || emptyCardState();

@@ -26,7 +26,8 @@ import type { ChatSettings } from "@/src/core";
  */
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	if (!getChat(id)) return Response.json({ error: "Not found" }, { status: 404 });
+	const existing = getChat(id);
+	if (!existing) return Response.json({ error: "Not found" }, { status: 404 });
 
 	const body = await req.json().catch(() => null);
 	const parsed = parseSettingsBody(body);
@@ -43,6 +44,35 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	// level never rejects — it clamps to the named model's nearest
 	// supported (body model, else the record's strong slot).
 	const settings = clampChatLevel(parsed.settings, effectiveSettings().models.strong);
+	// Preserve per-session Wild Mode when the model picker sends model/thinkingLevel without mentioning wildMode.
+	const rawObj = body as Record<string, unknown>;
+	if (
+		existing.settings?.wildMode &&
+		rawObj.wildMode === undefined &&
+		(rawObj.model !== undefined || rawObj.thinkingLevel !== undefined)
+	) {
+		settings.wildMode = true;
+	}
 	stores.chatStore.saveSettings(id, settings);
 	return Response.json({ settings });
+}
+
+/** Partial toggle for non-model session flags (e.g. Wave 3 Wild Mode). */
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const existing = getChat(id);
+	if (!existing) return Response.json({ error: "Not found" }, { status: 404 });
+
+	const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!body || typeof body !== "object" || Array.isArray(body)) {
+		return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+	}
+	if (typeof body.wildMode !== "boolean") {
+		return Response.json({ error: "wildMode must be a boolean" }, { status: 400 });
+	}
+	const next: ChatSettings = { ...(existing.settings ?? {}) };
+	if (body.wildMode) next.wildMode = true;
+	else delete next.wildMode;
+	stores.chatStore.saveSettings(id, next);
+	return Response.json({ settings: next });
 }

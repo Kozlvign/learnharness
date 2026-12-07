@@ -19,6 +19,7 @@ import {
 	ExternalLinkIcon,
 	GaugeIcon,
 	GitForkIcon,
+	HammerIcon,
 	ListChecksIcon,
 	Loader2Icon,
 	RefreshCwIcon,
@@ -455,6 +456,14 @@ export function MasteryEntityDrawer({
 								<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onGenerateForEntity(entity.key, entity.title)}>
 									<SparklesIcon className="size-3.5" /> Generate questions
 								</Button>
+								{/* Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): author at Rung 6 from proficient on. */}
+								{!entity.missing && stageRank(entity.stage) >= stageRank("proficient") && (
+									<Button size="sm" variant="outline" asChild>
+										<Link href={`/questions?forge=${encodeURIComponent(entity.key)}`} data-testid="mastery-forge-problem">
+											<HammerIcon className="size-3.5" /> Forge problem
+										</Link>
+									</Button>
+								)}
 								{detail.rootCause && (
 									<Button size="sm" variant="outline" disabled={busyAction} onClick={() => onCheckPrerequisites(entity.key)}>
 										<GitForkIcon className="size-3.5" /> Check prerequisites

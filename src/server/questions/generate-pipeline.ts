@@ -26,7 +26,10 @@ import {
 	type BankQuestionKind,
 	type QuestionDifficulty,
 	type QuestionGateSpec,
+	type QuestionWildKind,
 } from "../../core/questions/contract.ts";
+import { isWildEligibleStage, isWildProblemKind } from "../../core/wild-mode/contract.ts";
+import { masterySnapshot } from "../mastery/store.ts";
 import {
 	estimateFullRequestTokens,
 	QUESTION_GENERATE_BATCH_MAX,
@@ -60,14 +63,23 @@ export interface GenerationSourcesCatalog {
 		plans: Array<{
 			planId: string;
 			title: string;
-			nodes: Array<{ id: string; title: string; entityKey: string }>;
+			nodes: Array<{ id: string; title: string; entityKey: string; stage?: MasteryStage }>;
 		}>;
 	}>;
-	propositions: Array<{ id: string; name: string; statement: string; entityKey: string }>;
+	propositions: Array<{ id: string; name: string; statement: string; entityKey: string; stage?: MasteryStage }>;
 }
 
 /** Courses/plans/nodes and graph propositions available as generation sources. */
 export function listGenerationSources(): GenerationSourcesCatalog {
+	const stageByKey = new Map<string, MasteryStage>();
+	try {
+		for (const [key, state] of masterySnapshot().states) {
+			stageByKey.set(key, state.stage);
+		}
+	} catch {
+		/* keep sources usable if mastery snapshot is unavailable */
+	}
+
 	const courses: GenerationSourcesCatalog["courses"] = [];
 	for (const meta of stores.chatStore.listChats()) {
 		const record = stores.chatStore.getChat(meta.id);
@@ -79,22 +91,22 @@ export function listGenerationSources(): GenerationSourcesCatalog {
 				plans.push({
 					planId: plan.id,
 					title: plan.title,
-					nodes: plan.tree.nodes.map((node) => ({
-						id: node.id,
-						title: node.title,
-						entityKey: planEntityKey(record.id, node.id),
-					})),
+					nodes: plan.tree.nodes.map((node) => {
+						const entityKey = planEntityKey(record.id, node.id);
+						const stage = stageByKey.get(entityKey);
+						return { id: node.id, title: node.title, entityKey, ...(stage ? { stage } : {}) };
+					}),
 				});
 			}
 		} else if (record.tree && record.tree.nodes.length > 0) {
 			plans.push({
 				planId: "main",
 				title: record.title || "Main plan",
-				nodes: record.tree.nodes.map((node) => ({
-					id: node.id,
-					title: node.title,
-					entityKey: planEntityKey(record.id, node.id),
-				})),
+				nodes: record.tree.nodes.map((node) => {
+					const entityKey = planEntityKey(record.id, node.id);
+					const stage = stageByKey.get(entityKey);
+					return { id: node.id, title: node.title, entityKey, ...(stage ? { stage } : {}) };
+				}),
 			});
 		}
 		if (plans.length > 0) {
@@ -104,12 +116,17 @@ export function listGenerationSources(): GenerationSourcesCatalog {
 
 	const propositions = stores.graphStore
 		.readNodes()
-		.map((node) => ({
-			id: node.id,
-			name: node.name,
-			statement: node.statement,
-			entityKey: graphEntityKey(node.id),
-		}))
+		.map((node) => {
+			const entityKey = graphEntityKey(node.id);
+			const stage = stageByKey.get(entityKey);
+			return {
+				id: node.id,
+				name: node.name,
+				statement: node.statement,
+				entityKey,
+				...(stage ? { stage } : {}),
+			};
+		})
 		.sort((a, b) => a.name.localeCompare(b.name));
 
 	return { courses, propositions };
@@ -176,6 +193,14 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 	const triageSprint = r.triageSprint === true;
 	const reconsolidationTwin = r.reconsolidationTwin === true;
 	const discriminationVaccine = r.discriminationVaccine === true;
+	let wildMode: { enabled: true; subtype?: QuestionWildKind } | undefined;
+	if (r.wildMode && typeof r.wildMode === "object" && !Array.isArray(r.wildMode)) {
+		const wm = r.wildMode as Record<string, unknown>;
+		if (wm.enabled === true) {
+			const subtype = isWildProblemKind(wm.subtype) ? wm.subtype : undefined;
+			wildMode = subtype ? { enabled: true, subtype } : { enabled: true };
+		}
+	}
 
 	if (topicId && !readBank().topics.some((t) => t.id === topicId)) throw new QuestionBankError("Selected topic does not exist.", 400);
 	if (notebookId && !readBank().notebooks.some((n) => n.id === notebookId)) throw new QuestionBankError("Selected notebook does not exist.", 400);
@@ -196,6 +221,7 @@ function parseGenerateInput(raw: unknown): QuestionGenerateParams {
 		...(triageSprint ? { triageSprint: true } : {}),
 		...(reconsolidationTwin ? { reconsolidationTwin: true } : {}),
 		...(discriminationVaccine ? { discriminationVaccine: true } : {}),
+		...(wildMode ? { wildMode } : {}),
 	};
 }
 
@@ -257,6 +283,18 @@ const DISCRIMINATION_VACCINE_GUIDANCE = [
 	"- In commentary, name the one feature that tells the two ideas apart.",
 ].join("\n");
 
+function wildModeGuidance(subtype?: QuestionWildKind): string {
+	return [
+		"",
+		"WILD MODE (ill-structured real-world framing for proficient+ concepts):",
+		"- Every item MUST set `wildKind` (one of: `distractors`, `missing_premise`, `rival_tradeoffs`).",
+		...(subtype ? [`- Use subtype \`${subtype}\` for every item in this batch.`] : ["- Vary subtypes across the batch unless only 1 item is requested."]),
+		"- `distractors`: embed 2–3 plausible, domain-authentic irrelevant givens or metrics that must be ignored; commentary explicitly notes which givens were red herrings.",
+		"- `missing_premise`: omit one crucial hypothesis, boundary condition, or datum so the problem cannot be solved cleanly as stated. NEVER silently assume the missing condition in the answer key: the correct answer (and commentary/steps) MUST explicitly demand identifying the missing premise first, then show how the solution depends on it.",
+		"- `rival_tradeoffs`: present a scenario where two valid approaches compete on distinct constraints (e.g., latency vs consistency, bias vs variance, rigor vs tractability); the correct answer justifies the choice under the stated constraint and notes when the rival approach wins.",
+	].join("\n");
+}
+
 /** The title prefix of a drill preset, if any. */
 function drillTitlePrefix(params: QuestionGenerateParams): string | null {
 	if (params.executionDrill) return "Execution drill";
@@ -264,12 +302,25 @@ function drillTitlePrefix(params: QuestionGenerateParams): string | null {
 	if (params.triageSprint) return "Triage sprint";
 	if (params.reconsolidationTwin) return "Reconsolidation twin";
 	if (params.discriminationVaccine) return "Discrimination vaccine";
+	if (params.wildMode?.enabled) return "Wild Mode";
 	return null;
+}
+
+function assertWildModeGate(derivedLinks: readonly string[]): void {
+	if (derivedLinks.length === 0) return;
+	const snap = masterySnapshot();
+	const hasProficient = derivedLinks.some((key) => isWildEligibleStage(snap.states.get(key)?.stage));
+	if (!hasProficient) {
+		throw new QuestionBankError(
+			"Wild Mode unlocks once at least one target concept reaches Proficient.",
+			400,
+		);
+	}
 }
 
 /** Resolve the full grounding context for prompt / Atlas / Graph generation. */
 function buildGenerationContext(params: QuestionGenerateParams): BuiltGenerationContext {
-	const suffix = params.executionDrill
+	const baseSuffix = params.executionDrill
 		? EXECUTION_DRILL_GUIDANCE
 		: params.fluencyDrill
 			? FLUENCY_DRILL_GUIDANCE
@@ -280,6 +331,7 @@ function buildGenerationContext(params: QuestionGenerateParams): BuiltGeneration
 					: params.discriminationVaccine
 						? DISCRIMINATION_VACCINE_GUIDANCE
 						: "";
+	const suffix = params.wildMode?.enabled ? `${baseSuffix}${wildModeGuidance(params.wildMode.subtype)}` : baseSuffix;
 	const drillPrefix = drillTitlePrefix(params);
 	const src = params.source;
 	if (src.mode === "prompt") {
@@ -394,6 +446,7 @@ function splitBatchCounts(total: number): number[] {
 export function preflightGenerate(raw: unknown): QuestionPreflightGenerate {
 	const params = parseGenerateInput(raw);
 	const ctx = buildGenerationContext(params);
+	if (params.wildMode?.enabled) assertWildModeGate(ctx.derivedLinks);
 	const batches = splitBatchCounts(params.count);
 	const perBatchTokens = estimateFullRequestTokens(ctx.contextBody, 1_100);
 	return {
@@ -469,6 +522,7 @@ async function executeGenerateBatches(jobId: string, engine: PiEngine, deps: Gen
 						tags: params.tags,
 						existingStems,
 						...(params.triageSprint ? { triageSprint: true } : {}),
+						...(params.wildMode?.enabled ? { wildMode: params.wildMode } : {}),
 					},
 					engine,
 					signal: controller.signal,
@@ -540,6 +594,7 @@ async function executeGenerateBatches(jobId: string, engine: PiEngine, deps: Gen
 export async function startGenerateJob(raw: unknown, deps: GenerateRunnerDeps = {}): Promise<QuestionJobView> {
 	const params = parseGenerateInput(raw);
 	const ctx = buildGenerationContext(params);
+	if (params.wildMode?.enabled) assertWildModeGate(ctx.derivedLinks);
 
 	const resolved = await (deps.resolveEngine ?? defaultResolveEngine)();
 	if ("error" in resolved) throw new QuestionBankError(resolved.error, 409);

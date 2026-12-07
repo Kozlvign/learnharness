@@ -151,6 +151,11 @@ export function KeyboardShortcuts() {
 					e.preventDefault();
 					handlersRef.current.router.push("/mastery");
 					break;
+				// Fork (Wave 3): synthesis & recall hub.
+				case "jump-synthesis":
+					e.preventDefault();
+					handlersRef.current.router.push("/synthesis");
+					break;
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);
 					break;

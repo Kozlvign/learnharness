@@ -104,13 +104,17 @@ export function activate(ctx) {
     } }, { signal: parentSignal });
     return widget(handle, parentSignal);
   }
-  async function confirmGeneration(propositionIds, signal, showError) {
+  async function confirmGeneration(propositionIds, signal, showError, mode) {
     try {
-      const preflight = await ctx.call('preflight', { propositionIds: [...propositionIds] });
+      const preflight = await ctx.call('preflight', { propositionIds: [...propositionIds], ...(mode ? { mode } : {}) });
       if (signal.aborted) return;
       const requestId = uuid();
-      dialog('Generate flashcards', signal, ({ root, actions, signal: ds, run, close }) => {
+      const title = mode === 'anti-rote' ? 'Generate fresh cues (anti-rote)' : 'Generate flashcards';
+      dialog(title, signal, ({ root, actions, signal: ds, run, close }) => {
         root.append(el('p', 'fc-muted', generationSummary(`${preflight.propositionCount} propositions`, preflight.estimatedTokens)));
+        if (mode === 'anti-rote') {
+          root.append(el('p', 'fc-muted', 'Adds distinct cues to mature propositions while keeping existing cards and FSRS scheduling intact.'));
+        }
         button(actions, 'Start', run(async () => { if (await mutate('start-generation', { preflightId: preflight.id, requestId }, ds)) close(); }), ds, { variant: 'default' });
       });
     } catch (error) { if (!signal.aborted) showError(message(error)); }
@@ -255,7 +259,7 @@ export function activate(ctx) {
     deckPanel.setAttribute('aria-label', 'Decks');
     const searchLabel = el('label', 'fc-search'), search = el('input', 'fc-input');
     search.type = 'search'; search.placeholder = 'Search decks, propositions, and cues'; search.setAttribute('aria-label', 'Search flashcards'); searchLabel.append(search);
-    const batchArea = el('div'), selectionActions = el('div', 'fc-actions fc-selection-actions'), selectionCount = el('span', 'fc-muted'), treeSlot = el('div', 'fc-tree');
+    const batchArea = el('div'), antiRoteArea = el('div'), selectionActions = el('div', 'fc-actions fc-selection-actions'), selectionCount = el('span', 'fc-muted'), treeSlot = el('div', 'fc-tree');
     const scopeActions = el('div', 'fc-actions fc-scope-actions'), selectionSummary = el('div', 'fc-selection-summary');
     selectionSummary.append(selectionCount); selectionActions.append(scopeActions, selectionSummary);
     let selection = { cueIds: [], propositionIds: [], count: 0 }, tree, hasPracticeCards = false;
@@ -280,7 +284,7 @@ export function activate(ctx) {
     button(deckToolbar, 'Create deck', () => editDeck(null, signal), signal);
     deckPanel.append(deckToolbar, selectionActions, treeSlot);
     const dashboardSlot = el('div', 'fc-dashboard-slot');
-    root.append(toolbar, fileStatus, error, batchArea, deckPanel, dashboardSlot); container.append(root);
+    root.append(toolbar, fileStatus, error, batchArea, antiRoteArea, deckPanel, dashboardSlot); container.append(root);
     const dashboard = mountDashboard({ container: dashboardSlot, signal });
     tree = mountLibraryTree({ ctx, container: treeSlot, signal, button,
       onReview: scope => review.open(scope), onPreview: (p, cue, archive) => previewCue(p, cue, archive, signal),
@@ -342,16 +346,31 @@ export function activate(ctx) {
       if (!activeBatch(batch) && (batch.kind === 'file' ? batch.failedChunkIds?.length : batch.failedTargetIds?.length)) button(controls, 'Retry failed…', () => batch.kind === 'file' ? retryFileGeneration(batch.id) : confirmGeneration(batch.failedTargetIds, signal, showError), bs);
       if (batch.error) button(controls, 'Retry saving', guarded(() => mutate('resume-results', {}, signal)), bs);
     }
+    let antiRoteScope = new AbortController();
+    function renderAntiRote(candidates, batch) {
+      antiRoteScope.abort(); antiRoteScope = new AbortController(); antiRoteArea.replaceChildren();
+      const list = Array.isArray(candidates) ? candidates : [];
+      if (!list.length) return;
+      const scope = lifetime(signal, antiRoteScope.signal);
+      const panel = el('div', 'fc-panel');
+      const ids = list.slice(0, 12).map(c => c.propositionId);
+      const maxM = list.some(c => c.milestone === 45) ? 45 : 14;
+      panel.append(el('p', 'fc-muted', `Mature · Fresh cue suggested (${list.length} ${list.length === 1 ? 'proposition' : 'propositions'} at S ≥ ${maxM}d)`));
+      const actions = el('div', 'fc-actions');
+      button(actions, 'Generate fresh cues', () => confirmGeneration(ids, signal, showError, 'anti-rote'), scope.signal, { disabled: !!activeBatch(batch), variant: 'outline' });
+      panel.append(actions);
+      antiRoteArea.append(panel);
+    }
     search.addEventListener('input', () => { if (snapshot) tree.update(snapshot, search.value); }, { signal });
     observe((state, loadError) => {
       if (signal.aborted) return; if (loadError) { showError(loadError); return; }
       if (state.cleanupError) { cleanupMessage = state.cleanupError; showError(cleanupMessage); }
       else if (cleanupMessage && error.textContent === cleanupMessage) { error.textContent = ''; cleanupMessage = null; }
-      updateGenerationButtons(); renderBatch(state.batch); tree.update(state, search.value);
+      updateGenerationButtons(); renderBatch(state.batch); renderAntiRote(state.antiRoteCandidates, state.batch); tree.update(state, search.value);
       hasPracticeCards = state.propositions.some(p => !p.archived && p.cues.some(c => !c.deleted)); updateSelection();
       dashboard.update(state.statistics);
     }, signal);
-    return () => { view.abort(); review.dispose(); tree.dispose(); dashboard.dispose(); root.remove(); };
+    return () => { antiRoteScope.abort(); view.abort(); review.dispose(); tree.dispose(); dashboard.dispose(); root.remove(); };
   }
 
   function mountSettings(container, hostSignal) {

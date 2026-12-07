@@ -6,6 +6,7 @@
  */
 import {
 	QUESTIONS_HEADER,
+	type AntiRoteMilestone,
 	type BankQuestionDraft,
 	type BankQuestionKind,
 	type ConfidenceBand,
@@ -36,6 +37,7 @@ import {
 	type QuestionSourceSummary,
 	type QuestionStats,
 	type QuestionTopic,
+	type QuestionWildKind,
 	type ReconsolidationTask,
 	type SmartNotebookId,
 	type TriageSubtype,
@@ -72,6 +74,7 @@ export interface QuestionListItem {
 	stats: QuestionStats;
 	topicPath: string[];
 	linkTitles: Record<string, string>;
+	roteRisk?: { milestone: AntiRoteMilestone; stabilityDays: number; correctCount: number };
 }
 
 export interface QuestionQueryResult {
@@ -241,10 +244,10 @@ export interface GenerationSourcesCatalog {
 		plans: Array<{
 			planId: string;
 			title: string;
-			nodes: Array<{ id: string; title: string; entityKey: string }>;
+			nodes: Array<{ id: string; title: string; entityKey: string; stage?: MasteryStage }>;
 		}>;
 	}>;
-	propositions: Array<{ id: string; name: string; statement: string; entityKey: string }>;
+	propositions: Array<{ id: string; name: string; statement: string; entityKey: string; stage?: MasteryStage }>;
 }
 
 export async function uploadQuestionSourceApi(file: File, signal?: AbortSignal): Promise<QuestionSourceSummary> {
@@ -307,6 +310,7 @@ export interface GenerateRequestBody {
 	links?: string[];
 	notebookId?: string;
 	tags?: string[];
+	wildMode?: { enabled: true; subtype?: QuestionWildKind };
 }
 
 export const preflightGenerateApi = (body: GenerateRequestBody) =>
@@ -314,6 +318,35 @@ export const preflightGenerateApi = (body: GenerateRequestBody) =>
 
 export const startGenerateJobApi = (body: GenerateRequestBody) =>
 	write<{ job: QuestionJobView }>("POST", "/api/questions/generate", body, "Could not start generation.");
+
+export interface MorphQuestionPreflightResponse {
+	questionId: string;
+	milestone: AntiRoteMilestone;
+	inputTokensEst: number;
+	parentStemPreview: string;
+}
+
+export interface MorphQuestionResultResponse {
+	question: QuestionRecord;
+	parentId: string;
+	milestone: AntiRoteMilestone;
+}
+
+export const preflightMorphQuestionApi = (questionId: string, milestone?: AntiRoteMilestone) =>
+	write<MorphQuestionPreflightResponse>(
+		"POST",
+		"/api/questions/morph",
+		{ action: "preflight", questionId, ...(milestone ? { milestone } : {}) },
+		"Could not estimate variant morphing.",
+	);
+
+export const morphQuestionApi = (questionId: string, milestone?: AntiRoteMilestone) =>
+	write<MorphQuestionResultResponse>(
+		"POST",
+		"/api/questions/morph",
+		{ action: "morph", questionId, ...(milestone ? { milestone } : {}) },
+		"Could not morph an isomorphic variant.",
+	);
 
 export const fetchQuestionJobsApi = () =>
 	get<{ jobs: QuestionJobView[] }>("/api/questions/jobs", "Could not load jobs.").then((r) => r.jobs);

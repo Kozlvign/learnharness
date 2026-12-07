@@ -82,6 +82,9 @@ export interface ChatSettings {
 	/** pi thinking level — must be in the chosen model's supported list
 	 *  (getSupportedThinkingLevels; enforced by the settings route). */
 	thinkingLevel?: ThinkingLevel;
+	/** Fork, Wave 3 (Pillar 3.4a): explicit opt-in for Wild Mode (messy
+	 *  real-world framing on proficient/mastered concepts only). */
+	wildMode?: boolean;
 }
 
 

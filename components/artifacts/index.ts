@@ -17,6 +17,8 @@ import { WorkedExampleCard } from "@/components/artifacts/worked-example-card";
 import { ExplainerCard } from "@/components/explainers/explainer-card";
 // Fork, Wave 2: Protégé & Viva Voce invitation card.
 import { ProtegeInviteCard } from "@/components/artifacts/protege-invite-card";
+// Fork, Wave 3: the problem-posing card (docs/wave3-synthesis-and-transfer.md).
+import { PosingChatCard } from "@/components/problem-posing/posing-chat-card";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -72,4 +74,6 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	explainer: ExplainerCard,
 	// Fork, Wave 2: Protégé & Viva Voce invitation card.
 	protege_invite: ProtegeInviteCard,
+	// Fork, Wave 3: the problem-posing card (PP1).
+	problem_posing_challenge: PosingChatCard,
 };

@@ -186,3 +186,48 @@ export {
 	protegeSessionsResponse,
 	protegeTurnResponse,
 } from "./protege/http.ts";
+// Fork, Wave 3: blank-canvas recall (docs/wave3-synthesis-and-transfer.md).
+export {
+	graphRecallPrepareResponse,
+	graphRecallSemanticGradeResponse,
+	graphRecallSemanticPreflightResponse,
+	graphRecallSessionResponse,
+	graphRecallSubmitResponse,
+	graphRecallTargetsResponse,
+} from "./graph-recall/http.ts";
+export type { RecallTargetOption, RecallTargetsView } from "./graph-recall/service.ts";
+// Fork, Wave 3: neuro-pacing (docs/wave3-synthesis-and-transfer.md).
+export {
+	neuroPacingEventsResponse,
+	neuroPacingNightlyResponse,
+	neuroPacingSettingsResponse,
+	neuroPacingStatusResponse,
+} from "./neuro-pacing/http.ts";
+// Fork, Wave 3: problem posing (docs/wave3-synthesis-and-transfer.md).
+export {
+	problemPosingGenerateResponse,
+	problemPosingPreflightResponse,
+	problemPosingResponse,
+	problemPosingSaveResponse,
+	problemPosingSubmitResponse,
+} from "./problem-posing/http.ts";
+// Fork, Wave 3: cross-course synthesis (docs/wave3-synthesis-and-transfer.md).
+export {
+	bridgeAttemptResponse,
+	bridgeResponse,
+	capstoneEvaluateResponse,
+	capstonePreflightResponse,
+	capstoneProposeResponse,
+	capstoneResponse,
+	chimeraAttemptResponse,
+	chimeraGenerateResponse,
+	chimeraPreflightResponse,
+	chimeraSaveResponse,
+	isomorphismPreflightResponse,
+	isomorphismScanResponse,
+	synthesisOverviewResponse,
+	synthesisSettingsResponse,
+} from "./cross-course/http.ts";
+// Fork, Wave 3: anti-rote question morphing (docs/wave3-synthesis-and-transfer.md).
+export { questionMorphResponse } from "./anti-rote/morph.ts";
+export type { IsomorphismPreflight, SynthesisCourseSummary, SynthesisOverview } from "./cross-course/service.ts";

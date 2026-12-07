@@ -186,6 +186,8 @@ import { defineGlossarySelectionApi } from "@/components/glossary/api";
 import type { GlossaryPhase, GlossaryResolvedEntry } from "@/src/core";
 import { revealSessionElement } from "@/components/session-navigation";
 import { PanelRightIcon } from "lucide-react";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): a concluded problem is a natural boundary.
+import { useStudyBoundaryOnEdge } from "@/components/neuro-pacing/boundary";
 
 /**
  * Width tokens (wave-5 reskin, owner decision): the teaching PROSE spans the
@@ -688,6 +690,7 @@ export function Chat({
 	const activeProblemOccurrence = useMemo(() => activeProblemOccurrenceOf(nativeMessages), [nativeMessages]);
 	const activeProblemRef = useRef(activeProblem);
 	activeProblemRef.current = activeProblem;
+	useStudyBoundaryOnEdge(activeProblem?.toolCallId ?? null, "practice-problem", "cleared", chatId);
 
 	const localStream = status === "submitted" || status === "streaming";
 	const busy = localStream || turnInFlight || reconciliation !== "ready";
@@ -3247,6 +3250,30 @@ export function DockOverlay({
 	sideHint?: { ask(request: NotebookHintRequest): Promise<string | null>; open(anchor: HTMLElement): void } | null;
 }) {
 	const controller = useOptionalInteractionLayers();
+	// Fork, Wave 3 (Pillar 3.4a): per-session Wild Mode opt-in (proficient+ concepts only).
+	const [wildMode, setWildMode] = useState(Boolean(initialSettings?.wildMode));
+	const [wildSaving, setWildSaving] = useState(false);
+	useEffect(() => {
+		setWildMode(Boolean(initialSettings?.wildMode));
+	}, [chatId, initialSettings?.wildMode]);
+	const toggleWildMode = useCallback(async () => {
+		if (wildSaving) return;
+		const next = !wildMode;
+		setWildMode(next);
+		setWildSaving(true);
+		try {
+			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/settings`, {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ wildMode: next }),
+			});
+			if (!res.ok) setWildMode(!next);
+		} catch {
+			setWildMode(!next);
+		} finally {
+			setWildSaving(false);
+		}
+	}, [chatId, wildMode, wildSaving]);
 	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
 	// Render-fresh bottom state (flicker round): the arrival block below reads
 	// it DURING RENDER — the same value the after-paint effect used to read a
@@ -4011,6 +4038,24 @@ export function DockOverlay({
 						pricing={pricing}
 						dictationSlot={dictationSlot}
 						notebookSlot={<NotebookDockButton store={notebook.store} open={notebookOpen} onToggle={notebook.toggle} />}
+						leadingSlot={
+							<button
+								type="button"
+								aria-pressed={wildMode}
+								disabled={wildSaving}
+								data-testid="chat-wild-mode-toggle"
+								title="Wild Mode (proficient+): messy real-world framing with distractors, missing premises, or rival tradeoffs"
+								onClick={() => void toggleWildMode()}
+								className={
+									"rounded border px-1.5 py-0.5 text-[10px] uppercase tracking-wider transition-colors " +
+									(wildMode
+										? "border-[color:var(--lh-warning)]/60 bg-[color:var(--lh-warning)]/15 text-[color:var(--lh-warning)]"
+										: "border-border/60 text-muted-foreground hover:text-foreground")
+								}
+							>
+								Wild
+							</button>
+						}
 						chatId={chatId}
 						onModelChange={onModelChange}
 						initialSettings={initialSettings}

@@ -11,6 +11,7 @@
 import type { MasteryDeadline, MasteryEvent, MasteryEventDraft, MasteryEntity, MasteryStage } from "../../core/mastery/contract.ts";
 import { parseEntityKey, parseMasteryAutopsy } from "../../core/mastery/contract.ts";
 import { MISS_CLASSES } from "../../core/evidence.ts";
+import { detectBankRoteRisk, type AntiRoteMilestone } from "../../core/anti-rote/detector.ts";
 import { graphMasteryEntity, type MasteryEntityDraft } from "../../core/mastery/backfill.ts";
 import type { MasteryLedgerView } from "../../core/mastery/views.ts";
 import { defaultDayKeyOf } from "../../core/mastery/freshness.ts";
@@ -441,6 +442,8 @@ export interface QuestionListItem {
 	stats: QuestionStats;
 	topicPath: string[];
 	linkTitles: Record<string, string>;
+	/** Fork, Wave 3 (Pillar 3.4c): flagged when mature (S >= 14d/45d) with repeated correct answers and no fresh variant. */
+	roteRisk?: { milestone: AntiRoteMilestone; stabilityDays: number; correctCount: number };
 }
 
 export interface QuestionQueryResult {
@@ -461,20 +464,48 @@ export function queryQuestions(raw: unknown, deps: QuestionBankDeps): QuestionQu
 	const context = filterContext(deps, stats, filter.smart === "ready" || filter.smart === "aging");
 	const matched = sortQuestions(filterQuestions(bank.questions, filter, context), sort, stats);
 	const titleOf = titleResolver(deps);
+	const roteByQuestion = new Map<string, { milestone: AntiRoteMilestone; stabilityDays: number; correctCount: number }>();
+	try {
+		const view = deps.masteryView();
+		const stability = new Map<string, number>();
+		for (const [key, state] of view.states) {
+			if (state.stabilityDays !== null && state.stabilityDays >= 14) {
+				stability.set(key, state.stabilityDays);
+			}
+		}
+		if (stability.size > 0) {
+			for (const c of detectBankRoteRisk(bank.questions, readAttempts(), stability)) {
+				roteByQuestion.set(c.questionId, {
+					milestone: c.milestone,
+					stabilityDays: c.stabilityDays,
+					correctCount: c.correctCount,
+				});
+			}
+		}
+	} catch {
+		/* rote risk hint is optional */
+	}
 	return {
-		items: matched.slice(offset, offset + limit).map((question) => listItem(question, stats, bank.topics, titleOf)),
+		items: matched.slice(offset, offset + limit).map((question) => listItem(question, stats, bank.topics, titleOf, roteByQuestion.get(question.id))),
 		total: matched.length,
 		counts: questionCounts(matched, stats),
 		offset,
 	};
 }
 
-function listItem(question: QuestionRecord, stats: ReadonlyMap<string, QuestionStats>, topics: readonly QuestionTopic[], titleOf: (key: string) => string): QuestionListItem {
+function listItem(
+	question: QuestionRecord,
+	stats: ReadonlyMap<string, QuestionStats>,
+	topics: readonly QuestionTopic[],
+	titleOf: (key: string) => string,
+	roteRisk?: { milestone: AntiRoteMilestone; stabilityDays: number; correctCount: number },
+): QuestionListItem {
 	return {
 		question,
 		stats: stats.get(question.id) ?? { attempts: 0, correct: 0, partial: 0, incorrect: 0, lucky: false, overconfident: false },
 		topicPath: question.topicId ? topicPath(topics, question.topicId) : [],
 		linkTitles: Object.fromEntries(question.links.map((key) => [key, titleOf(key)])),
+		...(roteRisk ? { roteRisk } : {}),
 	};
 }
 

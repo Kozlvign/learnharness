@@ -71,7 +71,7 @@ import { NOTES_IMPORT_HINT, NotesImportControl, NotesImportErrors, NotesImportNo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { BookOpenTextIcon, EllipsisIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, ThermometerIcon, WaypointsIcon } from "lucide-react";
+import { BookOpenTextIcon, BrainCircuitIcon, EllipsisIcon, FileTextIcon, ListChecksIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, ThermometerIcon, WaypointsIcon } from "lucide-react";
 import { graphEntityKey, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, isImpNodeId, type GraphRenderSettings } from "./graph-canvas.ts";
@@ -264,6 +264,13 @@ function tokenHex(cssVar: string): string {
 }
 
 // ---- Component ------------------------------------------------------------
+
+/** Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): the blank-canvas
+ *  recall deep link — the selected node's cluster, else the studio's list. */
+export function recallHrefFor(snapshot: Pick<GraphSnapshot, "clusters"> | null, nodeId: string | undefined): string {
+	const cluster = nodeId ? snapshot?.clusters.find((candidate) => candidate.members.includes(nodeId)) : undefined;
+	return cluster ? `/recall?source=${encodeURIComponent(cluster.id)}` : "/recall";
+}
 
 interface Selection {
 	node: GraphNode;
@@ -857,7 +864,7 @@ const CHROME_BUTTON = "flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs";
 
 /** Fork: the row's action buttons, in row order — the "⋯" menu takes them
  *  from the right (owner, 2026-12-06). */
-export type GraphChromeActionKey = "chains" | "heatmap" | "sheets" | "extract";
+export type GraphChromeActionKey = "chains" | "heatmap" | "sheets" | "recall" | "extract";
 
 /** Fork: the search's floor — 9rem, enough for its placeholder. It holds
  *  while any action can still give up room (owner, 2026-12-06). */
@@ -987,6 +994,7 @@ function GraphChromeMore({
 	onOpenChains,
 	heatmap,
 	studySheets,
+	recallHref,
 	importing,
 	onImportFiles,
 }: {
@@ -994,6 +1002,8 @@ function GraphChromeMore({
 	onOpenChains: () => void;
 	heatmap?: { on: boolean; onToggle: () => void };
 	studySheets?: { missing: number; pending: number; onGenerate: () => void };
+	/** Fork, Wave 3: blank-canvas recall (docs/wave3-synthesis-and-transfer.md). */
+	recallHref?: string;
 	importing: boolean;
 	onImportFiles: (files: FileList | null) => void;
 }) {
@@ -1082,6 +1092,12 @@ function GraphChromeMore({
 								{sheetsLabel(studySheets)}
 							</button>
 						)}
+						{has("recall") && recallHref && (
+							<Link href={recallHref} role="menuitem" data-testid="graph-chrome-more-recall" onClick={() => setOpen(false)} className={item}>
+								<BrainCircuitIcon className="size-3 shrink-0" />
+								Blank recall
+							</Link>
+						)}
 						{has("extract") && (
 							<>
 								{overflow.length > 1 && <div role="separator" className="my-1 h-px bg-border" />}
@@ -1137,6 +1153,7 @@ export function GraphChromeRow({
 	onOpenChains,
 	studySheets,
 	heatmap,
+	recallHref,
 	fit = { compact: false, visible: Number.POSITIVE_INFINITY },
 }: {
 	isEmpty: boolean;
@@ -1159,6 +1176,9 @@ export function GraphChromeRow({
 	/** Fork: memory heatmap (docs/questions-and-mastery.md) — colors the
 	 *  nodes by their continuous retrievability R(t). */
 	heatmap?: { on: boolean; onToggle: () => void };
+	/** Fork, Wave 3: blank-canvas recall (docs/wave3-synthesis-and-transfer.md)
+	 *  — rebuild the selected node's cluster (or pick one) from memory. */
+	recallHref?: string;
 	/** Fork: how the row fits its room (fitGraphChrome). `compact`: the
 	 *  actions' text turns sr-only (still their accessible name) and the
 	 *  tooltips show those names. `visible`: how many actions stay in the
@@ -1173,6 +1193,7 @@ export function GraphChromeRow({
 		{ key: "chains", text: "Chains" },
 		...(!isEmpty && heatmap ? [{ key: "heatmap" as const, text: "Memory heatmap" }] : []),
 		...(showSheets && studySheets ? [{ key: "sheets" as const, text: sheetsLabel(studySheets) }] : []),
+		...(!isEmpty && recallHref ? [{ key: "recall" as const, text: "Blank recall" }] : []),
 		{ key: "extract", text: importing ? "Extracting…" : "Extract files…" },
 	];
 	const inRow = new Set(actions.slice(0, fit.visible).map((action) => action.key));
@@ -1284,6 +1305,17 @@ export function GraphChromeRow({
 					</Hint>
 				</div>
 			)}
+			{/* Fork, Wave 3: blank-canvas recall. */}
+			{inRow.has("recall") && recallHref && (
+				<div data-graph-chrome-action="recall" className={`graph-chrome-fade-in shrink-0 ${CHROME_PILL}`}>
+					<Hint label={compact ? "Blank recall" : "Rebuild a cluster from memory, then see what you missed"} side="bottom">
+						<Link href={recallHref} data-testid="open-blank-recall" className={`${CHROME_BUTTON} text-muted-foreground transition-colors hover:bg-accent`}>
+							<BrainCircuitIcon className="size-3" />
+							<span data-graph-chrome-label="" className={label}>Blank recall</span>
+						</Link>
+					</Hint>
+				</div>
+			)}
 			{/* Import notes — its own container (36px, header band); ALWAYS
 			    rendered (the empty-graph ruling above — the entry point),
 			    in the row or, when it no longer fits, in the "⋯" menu. */}
@@ -1294,6 +1326,7 @@ export function GraphChromeRow({
 					onOpenChains={onOpenChains}
 					heatmap={heatmap}
 					studySheets={studySheets}
+					recallHref={recallHref}
 					importing={importing}
 					onImportFiles={onImportFiles}
 				/>
@@ -2269,6 +2302,7 @@ export function GraphView({
 					fit={chromeFit}
 					studySheets={sheetOverview ? { missing: sheetOverview.missingCount, pending: sheetsPending, onGenerate: generateMissingSheets } : undefined}
 					heatmap={{ on: heatmapOn, onToggle: toggleHeatmap }}
+					recallHref={recallHrefFor(snapshot, selected?.node.id)}
 				/>
 			</div>
 			{heatmapOn && !isEmpty && <MemoryHeatmapLegend />}

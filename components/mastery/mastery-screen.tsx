@@ -12,6 +12,7 @@
  *    profile, and spaced retention × study time.
  */
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
 	ActivityIcon,
@@ -21,6 +22,7 @@ import {
 	Settings2Icon,
 	SparklesIcon,
 	Trash2Icon,
+	WaypointsIcon,
 } from "lucide-react";
 import {
 	parseEntityKey,
@@ -284,6 +286,11 @@ export function MasteryScreen({
 				<div className="min-w-4 flex-1" aria-hidden="true" />
 				<Button size="sm" variant="outline" disabled={busyAction} onClick={() => void startChallenge()}>
 					<SparklesIcon aria-hidden className="size-4" /> Mastery challenge
+				</Button>
+				<Button size="sm" variant="ghost" asChild>
+					<Link href="/synthesis" data-testid="mastery-open-synthesis">
+						<WaypointsIcon aria-hidden className="size-4" /> Synthesis
+					</Link>
 				</Button>
 				<Button size="sm" variant="ghost" disabled={syncing} onClick={() => void syncNow({ force: false })} title="Sync sessions into mastery ledger">
 					<RefreshCwIcon aria-hidden className={cn("size-4", syncing && "animate-spin")} /> Sync

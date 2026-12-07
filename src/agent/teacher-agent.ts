@@ -37,6 +37,8 @@ import { WORKED_EXAMPLE_TOOL } from "../core/worked-example.ts";
 import { EXPLAINER_TOOL } from "../core/explainer/contract.ts";
 // Fork, Wave 2: Protégé & Viva Voce invitation tool.
 import { PROTEGE_INVITE_TOOL } from "../core/protege/contract.ts";
+// Fork, Wave 3: the problem-posing card (docs/wave3-synthesis-and-transfer.md).
+import { PROBLEM_POSING_TOOL } from "../core/problem-posing/contract.ts";
 import { KST_INIT_TOOL, KST_UPDATE_TOOL, kstFrontierNote, kstFrontierOfMessages } from "../core/prober/kst-context.ts";
 // Fork: reading flow (docs/reading-flow.md).
 import { teachingPaceContextNote } from "./reading-prefs.ts";
@@ -92,6 +94,8 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	KST_INIT_TOOL, KST_UPDATE_TOOL,
 	// Fork, Wave 2: Protégé & Viva Voce invitation card.
 	PROTEGE_INVITE_TOOL,
+	// Fork, Wave 3: the problem-posing card.
+	PROBLEM_POSING_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE

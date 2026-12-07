@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { graphlib } from "dagre-d3-es";
 import { layout as dagreLayout } from "dagre-d3-es/src/dagre/index.js";
 import { curveBasis, line } from "d3-shape";
@@ -21,17 +22,20 @@ import {
 	PlusIcon,
 	SparklesIcon,
 	ThermometerIcon,
+	WaypointsIcon,
 	XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { dispatchOpenProtege } from "@/components/artifacts/protege-invite-card";
 import {
+	CAPSTONE_SPINE_PROGRESS_MIN,
 	PLAN_DEPTHS,
 	computeAtlasEtaForDailyMinutes,
 	derivedNodeStatus,
 	deriveAtlasProgress,
 	derivePlanStatuses,
 	planEntityKey,
+	spineProgress,
 	unmetPrerequisitesOf,
 	type AtlasEdge,
 	type AtlasEdgeRelation,
@@ -225,6 +229,10 @@ export function AtlasPopupView({
 	);
 
 	const progressMap = useMemo(() => deriveAtlasProgress(atlas, messages), [atlas, messages]);
+	const capstoneReady = useMemo(() => {
+		const ratio = spineProgress(atlas, progressMap);
+		return ratio !== null && ratio >= CAPSTONE_SPINE_PROGRESS_MIN;
+	}, [atlas, progressMap]);
 	const selectedPlan = useMemo(
 		() => (selectedPlanId ? atlas.plans.find((p) => p.id === selectedPlanId) ?? null : null),
 		[atlas.plans, selectedPlanId],
@@ -370,6 +378,21 @@ export function AtlasPopupView({
 								<ArrowLeftIcon className="size-3.5" aria-hidden="true" />
 								<span>Back to Atlas</span>
 							</button>
+						)}
+						{!selectedPlan && (
+							<Link
+								href={`/synthesis?tab=${capstoneReady ? "capstones" : "bridges"}&chatId=${encodeURIComponent(chatId)}`}
+								data-testid="atlas-synthesis-link"
+								className={cn(
+									"inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+									capstoneReady
+										? "border-primary/60 bg-primary/10 font-medium text-foreground hover:bg-primary/20"
+										: "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+								)}
+							>
+								<WaypointsIcon className="size-3.5" aria-hidden="true" />
+								<span>{capstoneReady ? "Propose Capstone" : "Synthesis"}</span>
+							</Link>
 						)}
 						{((atlas.symbols?.length ?? 0) > 0 || allOpenGaps.length > 0) && (
 							<button
@@ -1172,6 +1195,18 @@ function MicroPlanView({
 							>
 								<span>Oral defense (3m)</span>
 							</button>
+						)}
+
+						{/* Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): rebuild this plan's DAG from memory. */}
+						{!isSeed && (
+							<Link
+								href={`/recall?chatId=${encodeURIComponent(chatId)}&planId=${encodeURIComponent(plan.id)}`}
+								data-testid="atlas-blank-recall-button"
+								title="Rebuild this plan's dependency map from memory, then see what you missed"
+								className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+							>
+								<span>Blank recall</span>
+							</Link>
 						)}
 
 						{(!isActive || isSeed) && (

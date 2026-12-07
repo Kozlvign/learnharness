@@ -50,6 +50,7 @@ import {
 	confidenceBandOf,
 	FLUENCY_RECENT_MAX,
 	MASTERY_RECENT_MAX,
+	MASTERY_SOURCES_WITHOUT_CONFIDENCE,
 	stageAt,
 	stageRank,
 	type ConfidenceBand,
@@ -267,6 +268,12 @@ function isTransfer(event: MasteryEvent): boolean {
 export function itemKeyOf(event: Pick<MasteryEvent, "id" | "ref">): string {
 	if (event.ref?.questionId) return `q:${event.ref.questionId}`;
 	if (event.ref?.callId) return `c:${event.ref.chatId ?? ""}:${event.ref.callId}`;
+	// Wave 3 (docs/wave3-synthesis-and-transfer.md): one recall session,
+	// bridge, posing challenge or capstone is one item.
+	if (event.ref?.recallSessionId) return `r:${event.ref.recallSessionId}`;
+	if (event.ref?.bridgeId) return `b:${event.ref.bridgeId}`;
+	if (event.ref?.posingId) return `p:${event.ref.posingId}`;
+	if (event.ref?.capstoneId) return `k:${event.ref.capstoneId}`;
 	return `e:${event.id}`;
 }
 
@@ -327,10 +334,11 @@ export function evidenceWeightOf(
 
 	// Practice has no confidence control by design (docs/evidence.md), so absent
 	// confidence on practice should not be penalized like an uncalibrated bank answer.
+	// Neither do Wave 3's blank-canvas recall, problem posing and capstones.
 	const confMult =
 		band === "unsure"
 			? 0.55
-			: band === "certain" || (band === undefined && event.source === "practice")
+			: band === "certain" || (band === undefined && MASTERY_SOURCES_WITHOUT_CONFIDENCE.includes(event.source))
 				? 1.0
 				: 0.85;
 	const weighted = base * confMult * entityWeight;

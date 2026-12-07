@@ -45,8 +45,18 @@ export const QUESTIONS_STORE_VERSION = 1;
 export const QUESTION_KINDS = ["mcq", "tf", "open", "error_hunt"] as const;
 export type BankQuestionKind = (typeof QUESTION_KINDS)[number];
 
-export const QUESTION_ORIGINS = ["extracted", "generated", "captured", "manual"] as const;
+/** `authored`: the learner's own creation that survived a refutation
+ *  attempt (Wave 3 problem posing, docs/wave3-synthesis-and-transfer.md). */
+export const QUESTION_ORIGINS = ["extracted", "generated", "captured", "manual", "authored"] as const;
 export type QuestionOrigin = (typeof QUESTION_ORIGINS)[number];
+
+/** Wave 3.3: the three problem-posing formats a learner can author. */
+export const QUESTION_POSING_KINDS = ["counterexample", "distractor", "break_system"] as const;
+export type QuestionPosingKind = (typeof QUESTION_POSING_KINDS)[number];
+
+/** Wave 3.4a: the three "wild world" (messy problem) subtypes. */
+export const QUESTION_WILD_KINDS = ["distractors", "missing_premise", "rival_tradeoffs"] as const;
+export type QuestionWildKind = (typeof QUESTION_WILD_KINDS)[number];
 
 export const QUESTION_DIFFICULTIES = ["easy", "medium", "hard"] as const;
 export type QuestionDifficulty = (typeof QUESTION_DIFFICULTIES)[number];
@@ -153,6 +163,12 @@ export interface QuestionRecord {
 	triage?: QuestionTriageMeta;
 	/** The hunt (error hunts only; error-hunt.ts). */
 	errorHunt?: ErrorHuntSpec;
+	/** Wave 3.3: the learner's authoring format (problem posing). */
+	posingKind?: QuestionPosingKind;
+	/** Wave 3.4a: a "wild world" item's subtype (Wild Mode). */
+	wildKind?: QuestionWildKind;
+	/** Wave 3.4c: the parent question an anti-rote variant was morphed from. */
+	variantOf?: string;
 	archived: boolean;
 	createdAt: string;
 	updatedAt: string;
@@ -608,6 +624,12 @@ export function parseQuestionDraft(raw: unknown): Parsed<BankQuestionDraft> {
 	}
 	const note = text(raw.note, QUESTION_NOTE_MAX);
 	if (note) draft.note = note;
+	// Wave 3: optional metadata, ignored when malformed (never a refusal).
+	const posingKind = member(QUESTION_POSING_KINDS, raw.posingKind);
+	if (posingKind) draft.posingKind = posingKind;
+	const wildKind = member(QUESTION_WILD_KINDS, raw.wildKind);
+	if (wildKind) draft.wildKind = wildKind;
+	if (isQuestionId(raw.variantOf)) draft.variantOf = raw.variantOf;
 	return { ok: true, value: draft };
 }
 

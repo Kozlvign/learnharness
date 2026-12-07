@@ -9,7 +9,8 @@
  *  - lucky: the last answer was right, but a guess;
  *  - ready: a linked topic is proficient and spaced from the answer that
  *    made it so (one more mixed success makes it mastered);
- *  - aging: a linked topic's freshness is aging or due.
+ *  - aging: a linked topic's freshness is aging or due;
+ *  - authored: the learner's own creations (Wave 3 problem posing).
  */
 
 import { computeFreshness, isMasterySpaced, type FreshnessCalibration } from "../mastery/freshness.ts";
@@ -36,7 +37,7 @@ import {
 export const QUESTION_STATUSES = ["unsolved", "wrong", "right", "flagged", "overconfident", "lucky", "commented", "noted"] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
-export const SMART_NOTEBOOKS = ["unrecovered", "overconfident", "lucky", "ready", "aging"] as const;
+export const SMART_NOTEBOOKS = ["unrecovered", "overconfident", "lucky", "ready", "aging", "authored"] as const;
 export type SmartNotebookId = (typeof SMART_NOTEBOOKS)[number];
 
 export const QUESTION_SORTS = ["newest", "oldest", "most-missed", "stale", "rung"] as const;
@@ -111,6 +112,10 @@ export interface QuestionFilter {
 	smart?: SmartNotebookId;
 	/** Archived questions only (default: never archived ones). */
 	archived?: boolean;
+	/** Wave 3.4a: Wild Mode items only. */
+	wildOnly?: boolean;
+	/** Wave 3.4c: anti-rote variants only (`variantOf` set). */
+	hasVariantOf?: boolean;
 }
 
 /** What filtering needs beyond the questions. */
@@ -221,6 +226,8 @@ export function inSmartNotebook(question: QuestionRecord, id: SmartNotebookId, c
 			return stats.overconfident;
 		case "lucky":
 			return stats.lucky;
+		case "authored":
+			return question.origin === "authored";
 		case "ready":
 		case "aging": {
 			const mastery = context.mastery;
@@ -263,6 +270,8 @@ export function filterQuestions(questions: readonly QuestionRecord[], filter: Qu
 		if (chatPrefix && !question.links.some((key) => key.startsWith(chatPrefix))) return false;
 		if (filter.kinds && filter.kinds.length > 0 && !filter.kinds.includes(question.kind)) return false;
 		if (filter.origins && filter.origins.length > 0 && !filter.origins.includes(question.origin)) return false;
+		if (filter.wildOnly && !question.wildKind) return false;
+		if (filter.hasVariantOf && !question.variantOf) return false;
 		if (filter.difficulties && filter.difficulties.length > 0 && (!question.difficulty || !filter.difficulties.includes(question.difficulty))) return false;
 		if (filter.rungMin !== undefined && (question.rung ?? 0) < filter.rungMin) return false;
 		if (filter.rungMax !== undefined && (question.rung === undefined || question.rung > filter.rungMax)) return false;
@@ -363,6 +372,8 @@ export function parseQuestionFilter(raw: unknown): QuestionFilter {
 	if (typeof r.notebookId === "string" && r.notebookId) filter.notebookId = r.notebookId;
 	if (typeof r.smart === "string" && (SMART_NOTEBOOKS as readonly string[]).includes(r.smart)) filter.smart = r.smart as SmartNotebookId;
 	if (r.archived === true) filter.archived = true;
+	if (r.wildOnly === true) filter.wildOnly = true;
+	if (r.hasVariantOf === true) filter.hasVariantOf = true;
 	return filter;
 }
 

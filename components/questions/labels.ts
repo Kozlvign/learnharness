@@ -15,6 +15,7 @@ import type {
 	QuestionRunMode,
 	QuestionSort,
 	QuestionStatus,
+	QuestionWildKind,
 	SmartNotebookId,
 	TriageSubtype,
 } from "@/src/core";
@@ -26,11 +27,19 @@ export const KIND_LABEL: Record<BankQuestionKind, string> = {
 	error_hunt: "Error hunt",
 };
 
+/** Fork, Wave 3 (Pillar 3.4a): Wild Mode subtypes. */
+export const WILD_KIND_LABEL: Record<QuestionWildKind, string> = {
+	distractors: "Irrelevant data",
+	missing_premise: "Missing premise",
+	rival_tradeoffs: "Rival tradeoffs",
+};
+
 export const ORIGIN_LABEL: Record<QuestionOrigin, string> = {
 	extracted: "From material",
 	generated: "Generated",
 	captured: "From a session",
 	manual: "Written by me",
+	authored: "Authored by me",
 };
 
 export const DIFFICULTY_LABEL: Record<QuestionDifficulty, string> = {
@@ -66,6 +75,7 @@ export const SMART_LABEL: Record<SmartNotebookId, string> = {
 	lucky: "Right by guessing",
 	ready: "Ready to consolidate",
 	aging: "Fading",
+	authored: "My creations",
 };
 
 export const SMART_DETAIL: Record<SmartNotebookId, string> = {
@@ -74,6 +84,7 @@ export const SMART_DETAIL: Record<SmartNotebookId, string> = {
 	lucky: "Last answer was right, but a guess.",
 	ready: "Its topic is proficient and spaced: one more right answer can make it mastered.",
 	aging: "Its topic is fading or due for review.",
+	authored: "Problems you authored that survived a refutation attempt.",
 };
 
 export const SORT_LABEL: Record<QuestionSort, string> = {

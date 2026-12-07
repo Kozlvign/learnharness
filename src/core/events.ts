@@ -74,6 +74,14 @@ export interface ServerEvents {
 	/** Fork: question bank (docs/questions-and-mastery.md). Questions,
 	 *  topics, notebooks, runs, answers or settings changed. */
 	"questions-changed": Record<string, never>;
+	/** Fork (Wave 3, docs/wave3-synthesis-and-transfer.md): blank-canvas
+	 *  recall sessions, cross-course bridges, chimeras, capstones or
+	 *  problem-posing challenges changed; `scope` narrows which (absent =
+	 *  any). Open views re-read. */
+	"synthesis-changed": { scope?: "bridges" | "capstones" | "recall" | "posing" };
+	/** Fork (Wave 3): neuro-pacing settings, rests or nightly replays
+	 *  changed; open views re-read. */
+	"neuro-pacing-changed": Record<string, never>;
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -109,6 +117,9 @@ export const SERVER_EVENT_TYPES = [
 	"mastery-changed",
 	// Fork: question bank (docs/questions-and-mastery.md).
 	"questions-changed",
+	// Fork (Wave 3): synthesis, recall, posing and neuro-pacing.
+	"synthesis-changed",
+	"neuro-pacing-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`
