@@ -25,6 +25,8 @@ import { AttachImagesButton, ComposerImageTray } from "@/components/attachments/
 import { useComposerImages } from "@/components/attachments/use-composer-images";
 // Fork: study time (docs/study-time.md).
 import { StudyTimerPill } from "@/components/study-time/timer-pill";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): the nightly replay's door.
+import { NightlyReplayHomeButton } from "@/components/neuro-pacing/nightly-home-button";
 // Fork: living glossary (docs/glossary.md).
 import { GlobalGlossaryPanel } from "@/components/glossary/global-glossary-panel";
 
@@ -150,6 +152,7 @@ export function Home({
 		},
 	});
 	const [busy, setBusy] = useState(false);
+	const [wildMode, setWildMode] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
 	const [startError, setStartError] = useState(false);
@@ -249,6 +252,7 @@ export function Home({
 				// Fork: a session may start from images alone (docs/images.md).
 				title: t || imagesLabel(attached.length),
 				...(mode === "practice" ? { kind: "practice" } : {}),
+				...(wildMode ? { wildMode: true } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
 			}, fetch, JSON.stringify(catalog?.slots.strong), { text: t, images: attached });
 			router.push(target);
@@ -415,24 +419,41 @@ export function Home({
 						dictationSlot={<DictationBar dictation={dictation} />}
 						turns={[] as TurnUsage[]}
 						leadingSlot={
-							<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
-								{(["teach", "practice"] as const).map((m) => (
-									<button
-										key={m}
-										type="button"
-										data-testid={`home-mode-${m}`}
-										onClick={() => setMode(m)}
-										className={
-											"flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
-											(mode === m
-												? "bg-accent text-foreground"
-												: "text-muted-foreground hover:text-foreground")
-										}
-									>
-										{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
-										{m === "teach" ? "Teach" : "Practice"}
-									</button>
-								))}
+							<div className="flex items-center gap-1.5">
+								<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
+									{(["teach", "practice"] as const).map((m) => (
+										<button
+											key={m}
+											type="button"
+											data-testid={`home-mode-${m}`}
+											onClick={() => setMode(m)}
+											className={
+												"flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
+												(mode === m
+													? "bg-accent text-foreground"
+													: "text-muted-foreground hover:text-foreground")
+											}
+										>
+											{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
+											{m === "teach" ? "Teach" : "Practice"}
+										</button>
+									))}
+								</div>
+								<button
+									type="button"
+									aria-pressed={wildMode}
+									data-testid="home-wild-mode-toggle"
+									title="Wild Mode (proficient+): messy real-world framing with distractors, missing premises, or rival tradeoffs"
+									onClick={() => setWildMode((v) => !v)}
+									className={
+										"rounded-md border px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
+										(wildMode
+											? "border-[color:var(--lh-warning)]/60 bg-[color:var(--lh-warning)]/15 text-[color:var(--lh-warning)]"
+											: "border-border/60 bg-background text-muted-foreground hover:text-foreground")
+									}
+								>
+									Wild
+								</button>
 							</div>
 						}
 					/>
@@ -495,6 +516,7 @@ export function Home({
 						<BookMarkedIcon aria-hidden className="size-3.5" />
 						Glossary
 					</button>
+					<NightlyReplayHomeButton />
 				</div>
 			</header>
 

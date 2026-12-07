@@ -66,6 +66,7 @@ import {
 	OUTCOME_LABEL,
 	RUNG_LABEL,
 	STAGE_LABEL,
+	WILD_KIND_LABEL,
 } from "./labels";
 import type { ChallengeCategory } from "@/src/core";
 
@@ -176,6 +177,7 @@ export function QuestionCard(props: QuestionCardProps) {
 				question={question}
 				topicPath={props.topicPath}
 				reason={props.reason}
+				graded={graded}
 				blind={Boolean(props.blindContext && !graded && !state.topicRevealed)}
 				topicRevealed={Boolean(state.topicRevealed || attempt?.topicRevealed)}
 				onRevealTopic={() => onChange({ topicRevealed: true })}
@@ -218,10 +220,12 @@ function QuestionMeta({
 	question,
 	topicPath,
 	reason,
+	graded,
 	blind,
 	topicRevealed,
 	onRevealTopic,
 }: Pick<QuestionCardProps, "question" | "topicPath" | "reason"> & {
+	graded: boolean;
 	blind: boolean;
 	topicRevealed: boolean;
 	onRevealTopic(): void;
@@ -269,6 +273,19 @@ function QuestionMeta({
 			{topicRevealed && (
 				<span className="rounded-full border border-[color:var(--lh-warning)]/50 px-2 py-0.5 text-[color:var(--lh-warning)]">
 					Topic revealed
+				</span>
+			)}
+			{question.wildKind && (
+				<span
+					data-testid="question-card-wild-badge"
+					className="rounded-full border border-[color:var(--lh-warning)]/40 px-2 py-0.5 text-[color:var(--lh-warning)]"
+				>
+					{graded ? `Wild · ${WILD_KIND_LABEL[question.wildKind]}` : "Wild Mode"}
+				</span>
+			)}
+			{question.variantOf && (
+				<span className="rounded-full border border-border px-2 py-0.5 text-muted-foreground">
+					Anti-rote variant
 				</span>
 			)}
 			{question.flagged && (

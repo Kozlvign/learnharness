@@ -52,6 +52,10 @@ export const SOURCE_LABEL: Record<MasterySource, string> = {
 	practice: "Practice",
 	questions: "Question bank",
 	flashcards: "Flashcards",
+	graph_recall: "Blank-canvas recall",
+	synthesis: "Cross-course synthesis",
+	problem_posing: "Problem posing",
+	capstone: "Capstone",
 };
 
 export const DIRECTION_LABEL: Record<MasteryDirection, string> = {

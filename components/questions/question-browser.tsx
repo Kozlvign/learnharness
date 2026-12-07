@@ -15,6 +15,7 @@ import {
 	PencilIcon,
 	PlayIcon,
 	SearchIcon,
+	SparklesIcon,
 	Trash2Icon,
 	XIcon,
 } from "lucide-react";
@@ -35,8 +36,15 @@ import { useCoalescedRefresh } from "@/components/use-coalesced-refresh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { queryQuestionsApi, type QuestionBankOverview, type QuestionListItem } from "./api";
-import { DIFFICULTY_LABEL, KIND_LABEL, ORIGIN_LABEL, OUTCOME_LABEL, SMART_LABEL, SORT_LABEL, STATUS_LABEL } from "./labels";
+import {
+	morphQuestionApi,
+	preflightMorphQuestionApi,
+	queryQuestionsApi,
+	type MorphQuestionPreflightResponse,
+	type QuestionBankOverview,
+	type QuestionListItem,
+} from "./api";
+import { DIFFICULTY_LABEL, KIND_LABEL, ORIGIN_LABEL, OUTCOME_LABEL, SMART_LABEL, SORT_LABEL, STATUS_LABEL, WILD_KIND_LABEL } from "./labels";
 
 const PAGE = 50;
 
@@ -207,6 +215,7 @@ export function QuestionBrowser(props: QuestionBrowserProps) {
 							onDelete={() => props.onDelete(item.question.id)}
 							onAddToNotebook={(notebookId) => props.onAddToNotebook(notebookId, item.question.id)}
 							onRemoveFromNotebook={(notebookId) => props.onRemoveFromNotebook(notebookId, item.question.id)}
+							onMorphed={() => void fetchPage(0, PAGE)}
 						/>
 					))}
 				</ol>
@@ -379,7 +388,7 @@ function EmptyState({ hasQuestions, onNew }: { hasQuestions: boolean; onNew(): v
 	);
 }
 
-function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, onEdit, onDelete, onAddToNotebook, onRemoveFromNotebook }: {
+function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, onEdit, onDelete, onAddToNotebook, onRemoveFromNotebook, onMorphed }: {
 	item: QuestionListItem;
 	position: number;
 	notebooks: QuestionBankOverview["notebooks"];
@@ -389,18 +398,78 @@ function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, on
 	onDelete(): Promise<void>;
 	onAddToNotebook(notebookId: string): Promise<void>;
 	onRemoveFromNotebook(notebookId: string): Promise<void>;
+	onMorphed(): void;
 }) {
-	const { question, stats, topicPath } = item;
+	const { question, stats, topicPath, roteRisk } = item;
 	const [menu, setMenu] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
+	const [morphPreflight, setMorphPreflight] = useState<MorphQuestionPreflightResponse | null>(null);
+	const [morphBusy, setMorphBusy] = useState(false);
+	const [morphError, setMorphError] = useState<string | null>(null);
 	const last = stats.lastOutcome;
+
+	const startMorphPreflight = async () => {
+		setMenu(false);
+		setMorphBusy(true);
+		setMorphError(null);
+		try {
+			const pf = await preflightMorphQuestionApi(question.id, roteRisk?.milestone);
+			setMorphPreflight(pf);
+		} catch (err) {
+			setMorphError(err instanceof Error ? err.message : "Could not estimate variant morphing.");
+		} finally {
+			setMorphBusy(false);
+		}
+	};
+
+	const confirmMorph = async () => {
+		if (!morphPreflight) return;
+		setMorphBusy(true);
+		setMorphError(null);
+		try {
+			await morphQuestionApi(question.id, morphPreflight.milestone);
+			setMorphPreflight(null);
+			onMorphed();
+		} catch (err) {
+			setMorphError(err instanceof Error ? err.message : "Could not morph an isomorphic variant.");
+		} finally {
+			setMorphBusy(false);
+		}
+	};
+
 	return (
-		<li data-testid="question-row" data-question-id={question.id} className="group flex items-start gap-3 border-b border-border/60 px-5 py-3 hover:bg-accent/30">
+		<li data-testid="question-row" data-question-id={question.id} className="group flex flex-col gap-2 border-b border-border/60 px-5 py-3 hover:bg-accent/30">
+			<div className="flex items-start gap-3">
 			<span className="w-8 shrink-0 pt-0.5 text-right text-xs tabular-nums text-muted-foreground">{position + 1}</span>
 			<button type="button" onClick={onSolve} className="flex min-w-0 flex-1 flex-col items-start gap-1 text-left" data-testid="solve-question">
 				<span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
 					{topicPath.length > 0 && <span data-lh-i18n="off" className="text-foreground/80">{topicPath.join(" › ")}</span>}
 					<span>{KIND_LABEL[question.kind]}</span>
+					{/* Fork, Wave 3: the learner's own creation (problem posing). */}
+					{question.origin === "authored" && (
+						<span data-testid="question-authored-badge" className="rounded border border-primary/40 px-1 text-primary">
+							{ORIGIN_LABEL.authored}
+						</span>
+					)}
+					{question.wildKind && (
+						<span data-testid="question-wild-badge" className="rounded border border-[color:var(--lh-warning)]/40 px-1 text-[color:var(--lh-warning)]">
+							Wild · {WILD_KIND_LABEL[question.wildKind]}
+						</span>
+					)}
+					{question.variantOf && (
+						<span data-testid="question-variant-badge" className="rounded border border-border px-1 text-muted-foreground">
+							Variant
+						</span>
+					)}
+					{roteRisk && (
+						<span
+							data-testid="question-rote-risk-badge"
+							title={`Stability ${roteRisk.stabilityDays}d · answered right ${roteRisk.correctCount}×`}
+							className="rounded border border-[color:var(--lh-warning)]/50 bg-[color:var(--lh-warning)]/10 px-1 text-[color:var(--lh-warning)]"
+						>
+							Rote risk (S ≥ {roteRisk.milestone}d)
+						</span>
+					)}
 					{question.rung && <span>Rung {question.rung}</span>}
 					{question.difficulty && <span>{DIFFICULTY_LABEL[question.difficulty]}</span>}
 					{question.source && <span data-lh-i18n="off">{question.source.label}{question.source.year ? ` · ${question.source.year}` : ""}</span>}
@@ -409,6 +478,18 @@ function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, on
 				<span data-lh-i18n="off" className="block w-full min-w-0 text-sm"><QuestionSnippet lines={2}>{question.stem}</QuestionSnippet></span>
 			</button>
 			<div className="flex shrink-0 items-center gap-2 pt-0.5">
+				{roteRisk && !morphPreflight && (
+					<Button
+						size="xs"
+						variant="outline"
+						disabled={morphBusy}
+						data-testid="question-morph-button"
+						onClick={() => void startMorphPreflight()}
+					>
+						<SparklesIcon aria-hidden className="size-3" />
+						Morph variant
+					</Button>
+				)}
 				{question.flagged && <FlagIcon aria-label="Flagged" className="size-3.5 text-[color:var(--lh-warning)]" />}
 				{question.note && <MessageSquareTextIcon aria-label="Has my note" className="size-3.5 text-muted-foreground" />}
 				{stats.attempts > 0 && (
@@ -427,6 +508,7 @@ function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, on
 						<div className="absolute right-0 top-7 z-20 flex w-56 flex-col rounded-md border border-border bg-popover py-1 text-sm shadow-lg" onMouseLeave={() => setMenu(false)}>
 							<MenuItem onClick={() => { setMenu(false); onSolve(); }}><PlayIcon className="size-3.5" /> Practice from here</MenuItem>
 							<MenuItem onClick={() => { setMenu(false); onEdit(); }}><PencilIcon className="size-3.5" /> Edit</MenuItem>
+							<MenuItem onClick={() => void startMorphPreflight()}><SparklesIcon className="size-3.5" /> Morph variant</MenuItem>
 							{currentNotebookId && (
 								<MenuItem onClick={() => { setMenu(false); void onRemoveFromNotebook(currentNotebookId); }}>Remove from this notebook</MenuItem>
 							)}
@@ -444,6 +526,26 @@ function QuestionRow({ item, position, notebooks, currentNotebookId, onSolve, on
 					)}
 				</div>
 			</div>
+			</div>
+			{(morphPreflight || morphError) && (
+				<div className="ml-11 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+					{morphPreflight && (
+						<>
+							<span>
+								Isomorphic variant ({morphPreflight.milestone}d): about{" "}
+								<strong className="tabular-nums">{morphPreflight.inputTokensEst.toLocaleString()}</strong> input tokens.
+							</span>
+							<Button size="xs" disabled={morphBusy} onClick={() => void confirmMorph()} data-testid="question-morph-confirm">
+								{morphBusy ? "Morphing…" : "Generate variant"}
+							</Button>
+							<Button size="xs" variant="ghost" disabled={morphBusy} onClick={() => setMorphPreflight(null)}>
+								Cancel
+							</Button>
+						</>
+					)}
+					{morphError && <span role="alert" className="text-destructive">{morphError}</span>}
+				</div>
+			)}
 		</li>
 	);
 }

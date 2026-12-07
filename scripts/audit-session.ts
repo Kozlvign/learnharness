@@ -13,6 +13,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditChat, renderAuditMarkdown, type AuditRecord } from "../src/core/teaching-audit.ts";
+// Fork, Wave 3 (PP1): the problem-posing cards' outcomes.
+import { latestPosingAttempt, parsePosingChallengeRecord, type PosingVerdictKind } from "../src/core/problem-posing/contract.ts";
 
 function desktopDataDir(): string | null {
 	const candidates =
@@ -30,6 +32,25 @@ function dataDir(explicit: string | undefined): string {
 	const desktop = desktopDataDir();
 	if (desktop) return desktop;
 	return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "data");
+}
+
+/** Fork, Wave 3 (PP1): each problem-posing card's latest verdict for the
+ *  session, by tool call id, from <data>/problem-posing/challenges.jsonl. */
+function posingOutcomes(dir: string, chatId: string): Record<string, PosingVerdictKind | null> | undefined {
+	const file = path.join(dir, "problem-posing", "challenges.jsonl");
+	if (!fs.existsSync(file)) return undefined;
+	const latest = new Map<string, { toolCallId: string; verdict: PosingVerdictKind | null }>();
+	for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		try {
+			const challenge = parsePosingChallengeRecord(JSON.parse(line));
+			if (!challenge || challenge.chat?.chatId !== chatId || !challenge.chat.toolCallId) continue;
+			latest.set(challenge.id, { toolCallId: challenge.chat.toolCallId, verdict: latestPosingAttempt(challenge)?.verdict.verdict ?? null });
+		} catch {
+			/* a torn line is skipped */
+		}
+	}
+	return Object.fromEntries([...latest.values()].map((entry) => [entry.toolCallId, entry.verdict]));
 }
 
 function main(argv: string[]): number {
@@ -59,7 +80,9 @@ function main(argv: string[]): number {
 		console.error(`Not a chat record: ${file}`);
 		return 1;
 	}
-	const markdown = renderAuditMarkdown(auditChat(record), record, { transcript });
+	const outcomes = posingOutcomes(dataDir(data), record.id);
+	const audited: AuditRecord = outcomes ? { ...record, posingOutcomes: outcomes } : record;
+	const markdown = renderAuditMarkdown(auditChat(audited), audited, { transcript });
 	if (out) {
 		fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
 		fs.writeFileSync(out, markdown);

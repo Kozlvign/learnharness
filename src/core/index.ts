@@ -192,3 +192,15 @@ export { kstNodesWith, parseKstFrontier, type KstFrontierNode, type KstFrontierS
 export type { KstStatus } from "./prober/kst.ts";
 // Fork, Wave 2: Protégé ("Skeptical Learner") + Viva Voce + Taboo Mode.
 export * from "./protege/index.ts";
+// Fork, Wave 3: blank-canvas recall (docs/wave3-synthesis-and-transfer.md).
+export * from "./graph-recall/index.ts";
+// Fork, Wave 3: neuro-pacing (docs/wave3-synthesis-and-transfer.md).
+export * from "./neuro-pacing/index.ts";
+// Fork, Wave 3: problem posing (docs/wave3-synthesis-and-transfer.md).
+export * from "./problem-posing/index.ts";
+// Fork, Wave 3: cross-course synthesis (docs/wave3-synthesis-and-transfer.md).
+export * from "./cross-course/index.ts";
+// Fork, Wave 3: wild mode (docs/wave3-synthesis-and-transfer.md).
+export * from "./wild-mode/index.ts";
+// Fork, Wave 3: anti-rote morphing (docs/wave3-synthesis-and-transfer.md).
+export * from "./anti-rote/index.ts";

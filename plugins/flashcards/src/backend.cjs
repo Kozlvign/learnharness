@@ -6,7 +6,7 @@ const scheduler = require('./scheduler.cjs');
 const { statistics } = require('./statistics.cjs');
 const fileGeneration = require('./file-generation.cjs');
 
-const { graphInstructions: instructions, graphPromptFor: promptFor } = require('./generation-prompts.cjs');
+const { graphInstructions: instructions, graphPromptFor: promptFor, antiRoteGraphPromptFor: antiRotePromptFor } = require('./generation-prompts.cjs');
 const resultSchema = {
   type: 'object', additionalProperties: false, required: ['propositions'], properties: {
     propositions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['propositionId', 'cards'], properties: {
@@ -14,7 +14,43 @@ const resultSchema = {
     } } },
   },
 };
-const estimate = (input) => Math.ceil(Buffer.byteLength(instructions + JSON.stringify(resultSchema) + promptFor(input), 'utf8') / 3) + 256;
+const estimate = (input, prompt = promptFor(input)) => Math.ceil(Buffer.byteLength(instructions + JSON.stringify(resultSchema) + prompt, 'utf8') / 3) + 256;
+
+// Wave 3 (Pillar 3.4c): detect mature graph propositions (Review state = 2,
+// S >= 14d or 45d, >= 3 Good/Easy reviews) with cue saturation so the learner
+// can opt into additive fresh cues without mutating existing cards or FSRS-6 state.
+function detectAntiRoteCandidates(s, liveGraphIds) {
+  const goodByProp = new Map(), countByCue = new Map();
+  for (const r of s.reviews) {
+    if (r.rating >= 3) goodByProp.set(r.propositionId, (goodByProp.get(r.propositionId) || 0) + 1);
+    countByCue.set(r.cueId, (countByCue.get(r.cueId) || 0) + 1);
+  }
+  const out = [];
+  for (const p of Object.values(s.propositions)) {
+    if (isLocal(p) || !liveGraphIds.has(p.id)) continue;
+    if (p.schedule?.state !== 2) continue;
+    const stabilityDays = Number(p.schedule.stability);
+    if (!Number.isFinite(stabilityDays) || stabilityDays < 14) continue;
+    const goodOrEasyCount = goodByProp.get(p.id) || 0;
+    if (goodOrEasyCount < 3) continue;
+    const activeCues = (p.cues || []).filter(c => !c.deleted);
+    if (!activeCues.length) continue;
+    const milestone = stabilityDays >= 45 ? 45 : 14;
+    const cueTarget = milestone === 45 ? 4 : 3;
+    const maxCueReviews = activeCues.reduce((max, c) => Math.max(max, countByCue.get(c.id) || 0), 0);
+    if (activeCues.length >= cueTarget && maxCueReviews < 4) continue;
+    out.push({
+      propositionId: p.id,
+      name: p.name,
+      stabilityDays: Math.round(stabilityDays * 10) / 10,
+      milestone,
+      activeCueCount: activeCues.length,
+      goodOrEasyCount,
+      maxCueReviews,
+    });
+  }
+  return out.sort((a, b) => b.stabilityDays - a.stabilityDays);
+}
 const fingerprint = (input) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const activeBatch = (s) => s.batches.findLast(b => ['running', 'cancelling'].includes(b.status));
 const memberships = (s, id) => s.decks.filter(d => d.propositionIds.includes(id)).map(d => d.id);
@@ -148,7 +184,9 @@ function activate(ctx) {
       ...(b.kind === 'file' ? { failedChunkIds: b.chunks.filter(c => ['failed', 'cancelled', 'interrupted'].includes(c.status)).map(c => c.id) } : {}),
       error: b.chunks.map(c => applicationErrors.get(c.id)).find(Boolean),
     } : null;
-    return { revision: s.revision, settings: s.settings, decks, propositions, batch, statistics: statistics(s, live, now), ...(sourceCleanupError ? { cleanupError: sourceCleanupError } : {}) };
+    const liveGraphIds = new Set(graphNow().propositions.map(p => p.id));
+    const antiRoteCandidates = detectAntiRoteCandidates(s, liveGraphIds);
+    return { revision: s.revision, settings: s.settings, decks, propositions, batch, statistics: statistics(s, live, now), antiRoteCandidates, ...(sourceCleanupError ? { cleanupError: sourceCleanupError } : {}) };
   }
   function finishBatch(s, b) {
     if (b.chunks.some(c => !['applied', 'failed', 'cancelled', 'interrupted'].includes(c.status))) return;
@@ -367,16 +405,25 @@ function activate(ctx) {
       if (other >= 0 && other < positions.length) { const a = positions[index], b = positions[other]; [list[a], list[b]] = [list[b], list[a]]; }
     }); return view();
   });
-  register('preflight', async ({ propositionIds }) => {
+  register('anti-rote-candidates', () => {
+    const s = store.get();
+    const liveGraphIds = new Set(graphNow().propositions.map(p => p.id));
+    return { candidates: detectAntiRoteCandidates(s, liveGraphIds) };
+  });
+  register('preflight', async ({ propositionIds, mode } = {}) => {
     if (!Array.isArray(propositionIds) || propositionIds.some(id => typeof id !== 'string')) fail('Select proposition IDs.');
     if (activeBatch(store.get())) fail('A generation batch is already active.');
     const resolved = await resolveModel(store.get().settings);
     const state = store.get(), chunks = pack(graphNow(), propositionIds, state);
-    const plans = chunks.map(input => ({ input, prompt: promptFor(input), tokens: estimate(input) }));
+    const antiRote = mode === 'anti-rote';
+    const plans = chunks.map(input => {
+      const prompt = antiRote ? antiRotePromptFor(input) : promptFor(input);
+      return { input, prompt, tokens: estimate(input, prompt) };
+    });
     const id = randomUUID();
-    preflights.set(id, { kind: 'graph', revision: state.revision, settingsHash: fingerprint(state.settings), model: resolved.spec, plans, createdAt: Date.now() });
+    preflights.set(id, { kind: 'graph', ...(antiRote ? { mode: 'anti-rote' } : {}), revision: state.revision, settingsHash: fingerprint(state.settings), model: resolved.spec, plans, createdAt: Date.now() });
     for (const [key, value] of preflights) if (Date.now() - value.createdAt > 600000) preflights.delete(key);
-    return { id, chunkCount: plans.length, propositionCount: new Set(propositionIds).size, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name };
+    return { id, ...(antiRote ? { mode: 'anti-rote' } : {}), chunkCount: plans.length, propositionCount: new Set(propositionIds).size, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name };
   });
   function rememberFilePlan(file, resolved, state, source, ranges, retryOf) {
     const plans = fileGeneration.prepareFileChunks({ name: file.name, markdown: file.markdown, chunkBudget: state.settings.chunkBudget, ...(ranges ? { ranges } : {}) });

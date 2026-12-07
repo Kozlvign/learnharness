@@ -3,7 +3,7 @@
  * (fork feature, docs/questions-and-mastery.md — M3). Pure and browser-safe.
  */
 
-import type { BankQuestionKind, QuestionDifficulty } from "./contract.ts";
+import type { BankQuestionKind, QuestionDifficulty, QuestionWildKind } from "./contract.ts";
 
 export const QUESTION_CHUNK_BUDGET_DEFAULT = 4_000;
 export const QUESTION_CHUNK_BUDGET_MIN = 1_000;
@@ -77,6 +77,8 @@ export interface QuestionGenerateParams {
 	reconsolidationTwin?: boolean;
 	/** Contrastive items for a confusable pair (mastery/bugs.ts). */
 	discriminationVaccine?: boolean;
+	/** Fork, Wave 3 (Pillar 3.4a): messy real-world framing for proficient+ concepts. */
+	wildMode?: { enabled: true; subtype?: QuestionWildKind };
 }
 
 export interface QuestionJobChunk {

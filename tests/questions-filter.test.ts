@@ -289,7 +289,8 @@ describe("filters", () => {
 		assert.deepEqual(ids("lucky"), ["q2"]);
 		assert.deepEqual(ids("ready"), ["q1"]);
 		assert.deepEqual(ids("aging"), ["q3"]);
-		assert.deepEqual(smartNotebookCounts(bank, ctx), { unrecovered: 1, overconfident: 1, lucky: 1, ready: 1, aging: 1 });
+		// Fork, Wave 3: the learner's authored creations (none here).
+		assert.deepEqual(smartNotebookCounts(bank, ctx), { unrecovered: 1, overconfident: 1, lucky: 1, ready: 1, aging: 1, authored: 0 });
 		// Without the ledger, the mastery notebooks are empty.
 		assert.deepEqual(filterQuestions(bank, { smart: "ready" }, context(attempts)), []);
 	});

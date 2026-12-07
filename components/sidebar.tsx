@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { AwardIcon, DumbbellIcon, FolderPlusIcon, ListChecksIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { AwardIcon, DumbbellIcon, FolderPlusIcon, ListChecksIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -65,6 +65,8 @@ import { ForkUpdateButton, type ForkUpdateBridge } from "@/components/fork-updat
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
 // Fork: study time (docs/study-time.md).
 import { StudyTimeProvider, type StudyGuardBridge } from "@/components/study-time/study-time-provider";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): neuro-pacing.
+import { NeuroPacingProvider } from "@/components/neuro-pacing/neuro-pacing-provider";
 import { StudyStatsDialog } from "@/components/study-time/stats-dialog";
 const SIDEBAR_AUTOCLOSE = 928;
 
@@ -928,6 +930,19 @@ function SessionsSidebar() {
 						<span className="min-w-0 truncate">Mastery</span>
 						<span className="sr-only">open mastery and evolution</span>
 					</button>
+					{/* Fork (Wave 3): synthesis, capstones & blank-canvas recall
+					    (docs/wave3-synthesis-and-transfer.md). */}
+					<button
+						type="button"
+						data-testid="open-synthesis"
+						title="Synthesis"
+						onClick={() => router.push("/synthesis")}
+						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<WaypointsIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Synthesis</span>
+						<span className="sr-only">open cross-course synthesis and blank-canvas recall</span>
+					</button>
 				</PluginSidebarActions>
 
 				<div className="mx-3 mb-2 flex items-center gap-2">
@@ -1232,7 +1247,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider><SettingsDialogProvider><StudyTimeProvider>
+			<InteractionLayersProvider><SettingsDialogProvider><StudyTimeProvider><NeuroPacingProvider>
 				<SessionsSidebar />
 				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —
@@ -1242,7 +1257,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				<PluginWidgets />
 				<StudyStatsDialog />
 				<StartupMessage />
-			</StudyTimeProvider></SettingsDialogProvider></InteractionLayersProvider>
+			</NeuroPacingProvider></StudyTimeProvider></SettingsDialogProvider></InteractionLayersProvider>
 		</HostContentRootContext.Provider>
 		</HostRouteLifetimeProvider>
 	);

@@ -220,8 +220,23 @@ export interface MasteryEntity {
 // ─── events ─────────────────────────────────────────────────────────────────
 
 /** Where a piece of evidence came from. */
-export const MASTERY_SOURCES = ["teach", "practice", "questions", "flashcards"] as const;
+export const MASTERY_SOURCES = [
+	"teach",
+	"practice",
+	"questions",
+	"flashcards",
+	// Fork (Wave 3, docs/wave3-synthesis-and-transfer.md): systemic
+	// consolidation and far transfer.
+	"graph_recall",
+	"synthesis",
+	"problem_posing",
+	"capstone",
+] as const;
 export type MasterySource = (typeof MASTERY_SOURCES)[number];
+
+/** Wave 3 sources with no confidence control by design (like practice):
+ *  an absent confidence is not penalized like an uncalibrated bank answer. */
+export const MASTERY_SOURCES_WITHOUT_CONFIDENCE: readonly MasterySource[] = ["practice", "graph_recall", "problem_posing", "capstone"];
 
 /** Format of the answered question: shapes epistemic weight (TF 50% chance,
  *  MCQ 25% chance, open/explain/practice active production). */
@@ -262,7 +277,30 @@ export interface MasteryEventRef {
 	runId?: string;
 	/** The flashcard cue reviewed (flashcards). */
 	cueId?: string;
+	/** Wave 3: a blank-canvas recall session (graph-recall). */
+	recallSessionId?: string;
+	/** Wave 3: a cross-course bridge attempt (synthesis). */
+	bridgeId?: string;
+	/** Wave 3: a problem-posing challenge (problem-posing). */
+	posingId?: string;
+	/** Wave 3: a Rung 6+ capstone (synthesis). */
+	capstoneId?: string;
 }
+
+/** The ref fields the ledger keeps, in parse order. */
+export const MASTERY_EVENT_REF_FIELDS = [
+	"chatId",
+	"callId",
+	"concludeCallId",
+	"questionId",
+	"attemptId",
+	"runId",
+	"cueId",
+	"recallSessionId",
+	"bridgeId",
+	"posingId",
+	"capstoneId",
+] as const satisfies readonly (keyof MasteryEventRef)[];
 
 /** One piece of evidence, as the ledger stores it (one JSON line). */
 export interface MasteryEvent {
@@ -405,7 +443,7 @@ export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
 	if (gap) event.gap = gap;
 	if (r.ref && typeof r.ref === "object" && !Array.isArray(r.ref)) {
 		const ref: MasteryEventRef = {};
-		for (const field of ["chatId", "callId", "concludeCallId", "questionId", "attemptId", "runId", "cueId"] as const) {
+		for (const field of MASTERY_EVENT_REF_FIELDS) {
 			const value = shortString((r.ref as Record<string, unknown>)[field]);
 			if (value) ref[field] = value;
 		}

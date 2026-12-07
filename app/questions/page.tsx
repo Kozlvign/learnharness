@@ -19,6 +19,8 @@ export default async function QuestionsPage({ searchParams }: { searchParams: Pr
 	const generateRung = Number.isInteger(rung) && rung >= QUESTION_RUNG_MIN && rung <= QUESTION_RUNG_MAX ? rung : null;
 	const kind = typeof params.generateKind === "string" ? params.generateKind : "";
 	const generateKind = (QUESTION_KINDS as readonly string[]).includes(kind) ? (kind as BankQuestionKind) : null;
+	// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): `?forge=<mastery key>` opens the problem-posing lab.
+	const forge = typeof params.forge === "string" && params.forge ? params.forge : null;
 	return (
 		<QuestionsScreen
 			runId={run}
@@ -29,6 +31,7 @@ export default async function QuestionsPage({ searchParams }: { searchParams: Pr
 			initialGenerateTitle={generateTitle}
 			initialGenerateRung={generateRung}
 			initialGenerateKind={generateKind}
+			initialForgeKey={forge}
 		/>
 	);
 }

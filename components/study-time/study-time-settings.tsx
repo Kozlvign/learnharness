@@ -20,6 +20,8 @@ import { SettingsGroup, SettingsRow, SettingsSegmentedControl, ThinSelect, Toggl
 import { fetchStudyTimeStatus, saveStudyTimeSettingsApi } from "./api";
 import { playGentleStudyTone } from "./sound";
 import { useOptionalStudyTime } from "./study-time-provider";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): neuro-pacing.
+import { NeuroPacingSettingsSection } from "@/components/neuro-pacing/neuro-pacing-settings";
 
 export interface StudyTimeSettingsViewProps {
 	settings: StudyTimeSettings;
@@ -308,5 +310,10 @@ export function StudyTimeSettings() {
 		}
 	};
 
-	return <StudyTimeSettingsView settings={localSettings} error={error} onPatch={(p) => void handlePatch(p)} />;
+	return (
+		<>
+			<StudyTimeSettingsView settings={localSettings} error={error} onPatch={(p) => void handlePatch(p)} />
+			<NeuroPacingSettingsSection />
+		</>
+	);
 }

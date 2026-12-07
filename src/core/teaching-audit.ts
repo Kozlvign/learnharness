@@ -32,6 +32,9 @@ import { CHECK_VERDICT_TOOL, CONFIDENCE_CERTAIN_FROM, parseCheckVerdictDetails }
 import { kstFrontierOfMessages, kstNodesWith } from "./prober/kst-context.ts";
 import { ERROR_HUNT_TOOL } from "./questions/error-hunt-core.ts";
 import { PROTEGE_INVITE_TOOL, PROTEGE_SIGNAL_CUSTOM_TYPE, type ProtegeSignalDetails } from "./protege/contract.ts";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): problem posing (PP1) & wild mode (W1).
+import { PROBLEM_POSING_TOOL, type PosingVerdictKind } from "./problem-posing/contract.ts";
+import { namesMissingPremise } from "./wild-mode/contract.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
 type ToolResult = Extract<LhMessage, { role: "toolResult" }>;
@@ -45,6 +48,12 @@ export interface AuditRecord {
 	kind?: string;
 	atlas?: CourseAtlas;
 	messages: readonly LhMessage[];
+	/** Fork, Wave 3 (PP1): each problem-posing card's latest verdict, by tool
+	 *  call id (null = never tested), when the audit CLI reads the challenge
+	 *  store; absent from a bare chat file. */
+	posingOutcomes?: Readonly<Record<string, PosingVerdictKind | null>>;
+	/** Fork, Wave 3 (W1): per-session settings (wildMode opt-in). */
+	settings?: { wildMode?: boolean };
 }
 
 export interface AuditQuestion {
@@ -215,6 +224,45 @@ export interface AuditReport {
 	errorHunts?: AuditErrorHunts;
 	/** VV1 (fork, Wave 2): Protégé / Viva Voce invites and completed defenses. */
 	protege?: AuditProtege;
+	/** PP1 (fork, Wave 3): the problem-posing cards; absent when none was shown. */
+	posing?: AuditPosing;
+	/** W1 (fork, Wave 3): Wild Mode checks (missing-premise rigor). */
+	wildMode?: AuditWildMode;
+}
+
+/** W1 (fork, Wave 3 — docs/wave3-synthesis-and-transfer.md): Wild Mode checks
+ *  and whether `missing_premise` checks actually required identifying the
+ *  missing condition rather than silently assuming it. */
+export interface AuditWildMode {
+	enabled: boolean;
+	missingPremiseChecks: number;
+	missingPremiseViolations: number;
+	items: Array<{
+		index: number;
+		tool: string;
+		stem: string;
+		demandedMissingPremise: boolean;
+	}>;
+}
+
+/** PP1 (fork, Wave 3 — docs/wave3-synthesis-and-transfer.md): the session's
+ *  problem-posing cards and whether the tutor's reply to the learner's next
+ *  message tried to validate or refute. */
+export interface AuditPosing {
+	calls: number;
+	/** With the challenge store's outcomes: the cards tested, and survived. */
+	tested?: number;
+	survived?: number;
+	items: Array<{
+		index: number;
+		kind: string;
+		title: string;
+		/** The latest verdict (store), null when never tested, absent when unknown. */
+		verdict?: PosingVerdictKind | null;
+		/** The tutor's reply after the learner's next message: tried to
+		 *  validate or refute it (yes), did not (no), not reached (pending). */
+		refutation: "yes" | "no" | "pending";
+	}>;
 }
 
 export interface AuditKst {
@@ -774,6 +822,10 @@ export function auditChat(record: AuditRecord): AuditReport {
 	const errorHunts = errorHuntAudit(messages, results, questions, workedExamples, flags);
 	// VV1 (fork, Wave 2): Protégé / 3-min Oral Defense invitations and outcomes.
 	const protege = protegeAudit(messages, results);
+	// PP1 (fork, Wave 3): problem posing, refuted honestly before any praise.
+	const posing = posingAudit(messages, results, record.posingOutcomes, flags);
+	// W1 (fork, Wave 3): Wild Mode missing-premise checks must demand naming the missing premise.
+	const wildMode = wildModeAudit(record, messages, results, flags);
 
 	// V1 — every delivered visual/demo/shown image/inline Mermaid diagram is
 	// accompanied by verbal-anchoring prose (review lead; quality of V1–V4 is
@@ -863,6 +915,115 @@ export function auditChat(record: AuditRecord): AuditReport {
 		...(kst ? { kst } : {}),
 		...(errorHunts ? { errorHunts } : {}),
 		...(protege ? { protege } : {}),
+		...(posing ? { posing } : {}),
+		...(wildMode ? { wildMode } : {}),
+	};
+}
+
+/** PP1's reading of a reply: does it try to validate or refute? */
+const POSING_REFUTATION_RE =
+	/(contra-?exemplo|counter-?example|refut|quebr|\bbreak|falh|\bfails?\b|\bviol|verific|confer|\bcheck|\btest|suponh|suppose|caso[- ]limite|edge case|hip[óo]tese|hypothes|condi[çc][ãa]o|\bcondition|n[ãa]o vale|doesn'?t hold|does not hold)/i;
+
+function assistantText(message: LhMessage): string {
+	if (message.role !== "assistant" || !Array.isArray(message.content)) return "";
+	return message.content.map((block) => (block.type === "text" ? block.text : "")).join("\n").trim();
+}
+
+/** PP1: every accepted problem_posing_challenge call, its outcome when the
+ *  store supplied it, and whether the tutor's reply to the learner's next
+ *  message tried to validate or refute (a review lead: the learner may
+ *  have answered only in the card). */
+function posingAudit(
+	messages: readonly LhMessage[],
+	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
+	outcomes: AuditRecord["posingOutcomes"],
+	flags: AuditFlag[],
+): AuditPosing | undefined {
+	const items: AuditPosing["items"] = [];
+	messages.forEach((message, index) => {
+		if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+		for (const block of message.content) {
+			if (block.type !== "toolCall" || block.name !== PROBLEM_POSING_TOOL) continue;
+			const result = results.get(block.id);
+			if (!result || result.message.isError || (result.message.details as { ok?: unknown } | undefined)?.ok === false) continue;
+			const args = (block.arguments ?? {}) as { kind?: unknown; title?: unknown };
+			const kind = typeof args.kind === "string" ? args.kind : "?";
+			const title = typeof args.title === "string" ? args.title : "";
+			let refutation: "yes" | "no" | "pending" = "pending";
+			const learner = messages.findIndex((entry, at) => at > result.index && isLearnerInput(entry));
+			const reply = learner < 0 ? -1 : messages.findIndex((entry, at) => at > learner && assistantText(entry) !== "");
+			if (reply >= 0) {
+				refutation = POSING_REFUTATION_RE.test(assistantText(messages[reply]!)) ? "yes" : "no";
+				if (refutation === "no") {
+					flags.push({
+						rule: "PP1",
+						index: reply,
+						message: `Depois do desafio de problem posing «${clip(title, 60)}» (msg ${index}), a resposta do tutor à mensagem seguinte do aluno não tentou validar nem refutar a criação; conferir na transcrição (o aluno pode ter respondido só no card).`,
+					});
+				}
+			}
+			const verdict = outcomes ? (outcomes[block.id] ?? null) : undefined;
+			items.push({ index, kind, title, ...(verdict !== undefined ? { verdict } : {}), refutation });
+		}
+	});
+	if (items.length === 0) return undefined;
+	const known = items.filter((item) => item.verdict !== undefined);
+	return {
+		calls: items.length,
+		...(outcomes ? { tested: known.filter((item) => item.verdict !== null).length, survived: known.filter((item) => item.verdict === "survived").length } : {}),
+		items,
+	};
+}
+
+const WILD_CHECK_TOOLS = new Set(["explain", "multiple_choice", "true_false", "problem"]);
+
+/** W1: when Wild Mode is active on the session, inspect checks framed around
+ *  missing premises/insufficient data and flag any committed answer/reply that
+ *  silently solves without demanding identification of the missing premise. */
+function wildModeAudit(
+	record: AuditRecord,
+	messages: readonly LhMessage[],
+	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
+	flags: AuditFlag[],
+): AuditWildMode | undefined {
+	if (record.settings?.wildMode !== true) return undefined;
+	const items: AuditWildMode["items"] = [];
+	messages.forEach((message, index) => {
+		if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+		for (const block of message.content) {
+			if (block.type !== "toolCall" || !WILD_CHECK_TOOLS.has(block.name)) continue;
+			const args = healedQuestionArgs(block.arguments);
+			const stem = str(args.question) || str(args.statement) || str(args.prompt) || "";
+			const explicitMissing = args.wildKind === "missing_premise" || namesMissingPremise(stem);
+			if (!explicitMissing) continue;
+
+			const result = results.get(block.id);
+			const replyIdx = result
+				? messages.findIndex((entry, at) => at > result.index && assistantText(entry) !== "")
+				: -1;
+			const optionTexts = Array.isArray(args.options)
+				? args.options.map((o) => (typeof o === "string" ? o : typeof o === "object" && o ? str((o as Record<string, unknown>).text) : "")).join("\n")
+				: "";
+			const replyText = replyIdx >= 0 ? assistantText(messages[replyIdx]!) : "";
+			const evaluationSpace = [optionTexts, replyText].filter(Boolean).join("\n");
+			if (!evaluationSpace) continue;
+
+			const demandedMissingPremise = namesMissingPremise(evaluationSpace);
+			if (!demandedMissingPremise) {
+				flags.push({
+					rule: "W1",
+					index: replyIdx >= 0 ? replyIdx : index,
+					message: `Verificação em Wild Mode (missing_premise) «${clip(stem, 60)}» (msg ${index}) não exigiu identificar a premissa faltante nas opções ou na correção do tutor.`,
+				});
+			}
+			items.push({ index, tool: block.name, stem: clip(stem, 80), demandedMissingPremise });
+		}
+	});
+	return {
+		enabled: true,
+		missingPremiseChecks: items.length,
+		missingPremiseViolations: items.filter((item) => !item.demandedMissingPremise).length,
+		items,
 	};
 }
 
@@ -1533,6 +1694,28 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 		L.push(`- Convites: ${pr.invites} · sessões concluídas: ${pr.completed} (aprovado: ${pr.passed}, parcial: ${pr.partial}, reparar: ${pr.needsRepair}) · violações de Tabu: ${pr.totalTabooViolations} · aplicadas ao handover: ${pr.handoversApplied}`);
 		for (const e of pr.entries) {
 			L.push(`- ${e.mode === "viva-voce" ? "Defesa Oral 3m" : "Aprendiz Cético"} — ${clip(e.title, 80)}: **${e.verdict}** (degrau ${e.creditedRung}${e.tabooViolations > 0 ? `, ${e.tabooViolations} tabu` : ""}${e.handoverApplied ? ", handover atualizado" : ""})`);
+		}
+		L.push("");
+	}
+	if (report.posing || report.wildMode) {
+		L.push("## Consolidação Rung 6+ (Onda 3)", "");
+		if (report.posing) {
+			const pp = report.posing;
+			L.push(
+				`- Desafios de problem posing: ${pp.calls}${pp.tested !== undefined ? ` · testados no refutador: ${pp.tested} · sobreviveram: ${pct(pp.survived ?? 0, pp.tested)}` : " · resultados do refutador indisponíveis (rode a auditoria pelo id da sessão)"}`,
+			);
+			const VERDICT_PT: Record<PosingVerdictKind, string> = { survived: "sobreviveu", partial: "parcial", refuted: "refutada" };
+			for (const item of pp.items) {
+				const verdict = item.verdict === undefined ? "" : item.verdict === null ? " · não testada" : ` · ${VERDICT_PT[item.verdict]}`;
+				const reply = item.refutation === "yes" ? "tutor tentou validar/refutar" : item.refutation === "no" ? "**tutor não tentou validar/refutar**" : "sem resposta do aluno no chat";
+				L.push(`- msg ${item.index} · ${item.kind} — ${clip(item.title, 80)}${verdict} · ${reply}`);
+			}
+		}
+		if (report.wildMode) {
+			const wm = report.wildMode;
+			L.push(
+				`- Wild Mode ativo: ${wm.missingPremiseChecks} verificações de premissa faltante · violações W1: ${wm.missingPremiseViolations}`,
+			);
 		}
 		L.push("");
 	}

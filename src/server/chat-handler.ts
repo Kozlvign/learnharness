@@ -91,6 +91,10 @@ import { EXPLAINER_SIGNAL_CUSTOM_TYPE } from "../core/explainer/signals.ts";
 // Fork, Wave 2: Protégé & Viva Voce quiet summary signals.
 import { protegeSignalUpdates } from "./protege/store.ts";
 import { PROTEGE_SIGNAL_CUSTOM_TYPE } from "../core/protege/contract.ts";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): live tutor notes.
+import { joinTutorNotes, wave3TutorNotes } from "./wave3/tutor-notes.ts";
+// Fork, Wave 3: the tutor's problem-posing card (PP1).
+import { problemPosingTutorTools } from "./problem-posing/tutor.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -447,6 +451,10 @@ export async function handleChatInput(
 			console.error("[plugins] Agent contributions unavailable:", error);
 		}
 	}
+	// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): the turn's live
+	// notes (<neuro_pacing_state>, …) ride the tutor state with the mastery
+	// digest. Read here: no await may follow the admission seam below.
+	const wave3Note = buildAgent ? undefined : await wave3TutorNotes(chatId);
 	const compactedRecord = stores.chatStore.getChat(chatId);
 	if (!compactedRecord) return Response.json({ error: "Unknown chat" }, { status: 404 });
 	record = compactedRecord;
@@ -758,7 +766,7 @@ export async function handleChatInput(
 		// Fork (docs/questions-and-mastery.md — M5): compaction-proof mastery digest
 		// for Teacher and Practice turns, with the entities linked to the
 		// session's; the prober gets the global digest of what to re-probe.
-		masteryNote: record.kind === "practice" || teaching ? readMasteryContextNote(record) : readMasteryContextNote(record, undefined, "probe"),
+		masteryNote: joinTutorNotes(record.kind === "practice" || teaching ? readMasteryContextNote(record) : readMasteryContextNote(record, undefined, "probe"), wave3Note),
 		// Fork (docs/rigor.md, "The supervisor"): the teacher's read of the
 		// current class — its gates (C3, E7) and the turn's directive.
 		...(teaching && record.kind !== "practice" && effective.agent.pedagogicalSupervisor
@@ -796,7 +804,8 @@ export async function handleChatInput(
 					},
 					// Fork: Anki cards (docs/anki.md).
 					// Fork: living glossary (docs/glossary.md).
-					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "practice"), ...glossaryTutorTools(chatId) } },
+					// Fork, Wave 3: problem posing (docs/wave3-synthesis-and-transfer.md).
+					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "practice"), ...glossaryTutorTools(chatId), ...problemPosingTutorTools(chatId) } },
 				)
 			: teaching
 			? createTeacherAgent(
@@ -816,7 +825,8 @@ export async function handleChatInput(
 					},
 					// Fork: Anki cards (docs/anki.md) and new courses (docs/rigor.md).
 					// Fork: living glossary (docs/glossary.md).
-					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "teach"), ...courseTutorTools(chatId), ...glossaryTutorTools(chatId) } },
+					// Fork, Wave 3: problem posing (docs/wave3-synthesis-and-transfer.md).
+					{ ...agentOpts, extraTools: { ...ankiTutorTools(chatId, "teach"), ...courseTutorTools(chatId), ...glossaryTutorTools(chatId), ...problemPosingTutorTools(chatId) } },
 				)
 			: createProberAgent(
 					{

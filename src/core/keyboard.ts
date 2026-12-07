@@ -49,7 +49,9 @@ export type KeyAction =
 	| "toggle-focus-mode"
 	// Fork: question bank & mastery (docs/questions-and-mastery.md — M5).
 	| "jump-questions"
-	| "jump-mastery";
+	| "jump-mastery"
+	// Fork (Wave 3): synthesis & recall hub.
+	| "jump-synthesis";
 
 /** Where the cheat sheet groups an action (display only — dispatch is
  *  global; a seam that isn't mounted simply no-ops). */
@@ -97,6 +99,7 @@ export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	// Fork: question bank & mastery (docs/questions-and-mastery.md — M5).
 	{ id: "jump-questions", label: "Question bank", scope: "global", binding: "mod+shift+q" },
 	{ id: "jump-mastery", label: "Mastery & evolution", scope: "global", binding: "mod+shift+m" },
+	{ id: "jump-synthesis", label: "Synthesis & recall", scope: "global", binding: "mod+shift+y" },
 	// Mod+F is surface-scoped: graph node search and session text Find share
 	// one action/binding. Only the currently mounted surface listens.
 	{ id: "find", label: "Find", scope: "global", binding: "mod+f" },

@@ -23,6 +23,7 @@ import {
 	formatStudyMinutes,
 	formatTimerPillElapsed,
 	type ActiveStudyTimer,
+	type FatigueSnapshot,
 	type StudyContext,
 	type StudyTimeSettings,
 } from "@/src/core";
@@ -31,6 +32,19 @@ import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { Hint } from "@/components/ui/hint";
 import { useOptionalStudyTime } from "./study-time-provider";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): neuro-pacing.
+import { useOptionalNeuroPacing } from "@/components/neuro-pacing/neuro-pacing-provider";
+
+/** Fork, Wave 3: the pill's neuro-pacing read (fatigue, rest, tonight's replay). */
+export interface TimerPillNeuroPacing {
+	fatigue: FatigueSnapshot | null;
+	restSeconds: number;
+	restEnabled: boolean;
+	nightlyAvailable: number;
+	nightlyCompletedToday: boolean;
+	onRest: () => void;
+	onNightly: () => void;
+}
 
 export interface StudyTimerPillViewProps {
 	variant?: "topbar" | "floating";
@@ -55,6 +69,8 @@ export interface StudyTimerPillViewProps {
 	onReconcileAway: (resolution: "discard" | "keep" | "adjust", minutes?: number) => void;
 	onSwitchFolder: (folderId: string | null) => void;
 	onOpenStats: () => void;
+	/** Fork, Wave 3: neuro-pacing (absent without its provider). */
+	neuroPacing?: TimerPillNeuroPacing;
 }
 
 function awayHeading(reason: "away" | "idle" | "sleep" | "recovery", minutesLabel: string): string {
@@ -105,6 +121,7 @@ export function StudyTimerPillView({
 	onReconcileAway,
 	onSwitchFolder,
 	onOpenStats,
+	neuroPacing,
 }: StudyTimerPillViewProps) {
 	const rootRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
@@ -147,6 +164,7 @@ export function StudyTimerPillView({
 	const canPickFolder = activeContext.chatId === null && activeContext.kind !== "flashcards" && activeContext.kind !== "questions" && folders.length > 0;
 
 	const alignRight = variant === "topbar";
+	const tiring = neuroPacing?.fatigue && (neuroPacing.fatigue.level === "elevated" || neuroPacing.fatigue.level === "saturated") ? neuroPacing.fatigue : null;
 
 	return (
 		<div ref={rootRef} className="lh-no-drag relative shrink-0" data-testid="study-timer-root">
@@ -191,6 +209,15 @@ export function StudyTimerPillView({
 							className="size-3 shrink-0 text-muted-foreground"
 							aria-label="Off-screen study"
 							data-testid="study-timer-offscreen-badge"
+						/>
+					)}
+
+					{tiring && (
+						<span
+							aria-label={`Tiring: ${tiring.summary}`}
+							title={tiring.summary}
+							className="size-1.5 shrink-0 rounded-full bg-(--lh-warning)/70"
+							data-testid="study-timer-fatigue-dot"
 						/>
 					)}
 
@@ -553,6 +580,45 @@ export function StudyTimerPillView({
 						</div>
 					)}
 
+					{/* Fork, Wave 3: neuro-pacing — the fatigue read, a wakeful rest, tonight's replay. */}
+					{neuroPacing && (tiring || neuroPacing.restEnabled || (neuroPacing.nightlyAvailable > 0 && !neuroPacing.nightlyCompletedToday)) && (
+						<div className="mt-2.5 space-y-1.5 border-t border-border/50 pt-2.5" data-testid="study-timer-neuro-pacing">
+							{tiring && (
+								<p className="text-muted-foreground">
+									<span className="font-medium text-(--lh-warning)">{tiring.level === "saturated" ? "Saturated" : "Tiring"}</span> · {tiring.summary}
+								</p>
+							)}
+							<div className="flex flex-wrap gap-1.5">
+								{neuroPacing.restEnabled && (
+									<button
+										type="button"
+										data-testid="study-timer-wakeful-rest"
+										onClick={() => {
+											onClosePopover();
+											neuroPacing.onRest();
+										}}
+										className="rounded-sm border border-border/60 px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+									>
+										{neuroPacing.restSeconds}s wakeful rest
+									</button>
+								)}
+								{neuroPacing.nightlyAvailable > 0 && !neuroPacing.nightlyCompletedToday && (
+									<button
+										type="button"
+										data-testid="study-timer-nightly-replay"
+										onClick={() => {
+											onClosePopover();
+											neuroPacing.onNightly();
+										}}
+										className="rounded-sm border border-border/60 px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+									>
+										Nightly 3-min replay ({neuroPacing.nightlyAvailable})
+									</button>
+								)}
+							</div>
+						</div>
+					)}
+
 					{/* Footer: today total + open stats modal */}
 					<div className="mt-2.5 flex items-center justify-between border-t border-border/50 pt-2.5">
 						<span className="text-muted-foreground tabular-nums">
@@ -579,9 +645,11 @@ export function StudyTimerPillView({
 
 export function StudyTimerPill({ variant = "topbar" }: { variant?: "topbar" | "floating" }) {
 	const ctx = useOptionalStudyTime();
+	const neuro = useOptionalNeuroPacing();
 	const [open, setOpen] = useState(false);
 
 	if (!ctx) return null;
+	const neuroStatus = neuro?.status ?? null;
 
 	return (
 		<StudyTimerPillView
@@ -621,6 +689,19 @@ export function StudyTimerPill({ variant = "topbar" }: { variant?: "topbar" | "f
 				else void ctx.switchContext(nextContext);
 			}}
 			onOpenStats={ctx.openStats}
+			{...(neuro && neuroStatus
+				? {
+						neuroPacing: {
+							fatigue: neuroStatus.fatigue,
+							restSeconds: neuroStatus.settings.wakefulRestSeconds,
+							restEnabled: neuroStatus.settings.wakefulRestEnabled,
+							nightlyAvailable: neuroStatus.nightlyAvailableCount,
+							nightlyCompletedToday: neuroStatus.nightlyCompletedToday,
+							onRest: neuro.startRest,
+							onNightly: neuro.openNightly,
+						},
+					}
+				: {})}
 		/>
 	);
 }

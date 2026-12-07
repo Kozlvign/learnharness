@@ -10,6 +10,7 @@ import {
 	BookOpenCheckIcon,
 	FileUpIcon,
 	FolderTreeIcon,
+	HammerIcon,
 	PanelLeftIcon,
 	PencilIcon,
 	PlusIcon,
@@ -57,6 +58,8 @@ import { QuestionGenerateDialog, type GenerateDialogInitial } from "./question-g
 import { QuestionJobsBar } from "./question-jobs-bar";
 import { QuestionRunner } from "./question-runner";
 import { ReconsolidationBanner } from "./reconsolidation-banner";
+// Fork, Wave 3 (docs/wave3-synthesis-and-transfer.md): the problem-posing lab.
+import { PosingLabDialog } from "@/components/problem-posing/posing-lab-dialog";
 import { MODE_LABEL, SMART_DETAIL, SMART_LABEL } from "./labels";
 import { flattenTopics } from "./topics";
 
@@ -102,6 +105,7 @@ export function QuestionsScreen({
 	initialGenerateTitle = null,
 	initialGenerateRung = null,
 	initialGenerateKind = null,
+	initialForgeKey = null,
 }: {
 	runId: string | null;
 	startAt: string | null;
@@ -112,6 +116,8 @@ export function QuestionsScreen({
 	/** The rung and kind the topic's gate needs (from the Mastery drawer). */
 	initialGenerateRung?: number | null;
 	initialGenerateKind?: BankQuestionKind | null;
+	/** Open the problem-posing lab on this mastery key (Wave 3). */
+	initialForgeKey?: string | null;
 }) {
 	const router = useRouter();
 	const [overview, setOverview] = useState<QuestionBankOverview | null>(null);
@@ -122,6 +128,8 @@ export function QuestionsScreen({
 	const [editing, setEditing] = useState<{ question: QuestionRecord | null; linkTitles?: Record<string, string> } | null>(null);
 	const [extracting, setExtracting] = useState(false);
 	const [generating, setGenerating] = useState<GenerateDialogInitial | null>(null);
+	// Fork, Wave 3: the problem-posing lab (null = closed; "" = no preselected target).
+	const [forging, setForging] = useState<string | null>(initialForgeKey);
 	const [jobs, setJobs] = useState<QuestionJobView[]>([]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -255,6 +263,9 @@ export function QuestionsScreen({
 						<Button size="sm" variant="outline" disabled={busy} data-testid="generate-questions" onClick={() => setGenerating({ topicId: filter.topicIds?.length === 1 ? filter.topicIds[0] : undefined })} title="Generate Commit & Check questions from a request, Atlas or Knowledge Graph.">
 							<WandSparklesIcon aria-hidden className="size-4" /> Generate
 						</Button>
+						<Button size="sm" variant="outline" disabled={busy} data-testid="forge-problem" onClick={() => setForging("")} title="Author a counterexample, a distractor or a breaking case, test it against a refuter, and save what survives.">
+							<HammerIcon aria-hidden className="size-4" /> Forge problem
+						</Button>
 						<Button size="sm" variant="outline" disabled={busy} data-testid="start-challenge" onClick={() => void startRun({ mode: "challenge" })} title="The questions that most move your mastery now: slipped topics, fragile ones, ones ready to master and fading ones.">
 							<SparklesIcon aria-hidden className="size-4" /> Mastery challenge
 						</Button>
@@ -365,6 +376,7 @@ export function QuestionsScreen({
 					}}
 				/>
 			)}
+			{forging !== null && <PosingLabDialog initialTarget={forging || null} onClose={() => setForging(null)} />}
 			{generating && (
 				<QuestionGenerateDialog
 					topics={overview?.topics ?? []}

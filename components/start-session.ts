@@ -10,6 +10,7 @@ interface OpeningMessage {
 interface SessionCreation {
 	title: string;
 	kind?: "practice";
+	wildMode?: boolean;
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
 }
 

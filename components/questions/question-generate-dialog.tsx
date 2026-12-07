@@ -7,16 +7,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { SparklesIcon } from "lucide-react";
 import {
+	isWildEligibleStage,
 	QUESTION_DIFFICULTIES,
 	QUESTION_KINDS,
 	QUESTION_RUNG_MAX,
 	QUESTION_RUNG_MIN,
+	QUESTION_WILD_KINDS,
 	type BankQuestionKind,
 	type QuestionDifficulty,
 	type QuestionGenerateSource,
 	type QuestionNotebook,
 	type QuestionPreflightGenerate,
 	type QuestionTopic,
+	type QuestionWildKind,
 } from "@/src/core";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
@@ -29,7 +32,7 @@ import {
 	startGenerateJobApi,
 	type GenerationSourcesCatalog,
 } from "./api";
-import { DIFFICULTY_LABEL, KIND_LABEL } from "./labels";
+import { DIFFICULTY_LABEL, KIND_LABEL, WILD_KIND_LABEL } from "./labels";
 import { flattenTopics } from "./topics";
 
 export interface GenerateDialogInitial {
@@ -75,6 +78,8 @@ export function QuestionGenerateDialog({
 	const [difficulty, setDifficulty] = useState<QuestionDifficulty | "">("");
 	const [topicId, setTopicId] = useState(initial?.topicId ?? "");
 	const [notebookId, setNotebookId] = useState("");
+	const [wildEnabled, setWildEnabled] = useState(false);
+	const [wildSubtype, setWildSubtype] = useState<QuestionWildKind | "">("");
 	const [preflight, setPreflight] = useState<QuestionPreflightGenerate | null>(null);
 	const [preflighting, setPreflighting] = useState(false);
 	const [starting, setStarting] = useState(false);
@@ -120,6 +125,19 @@ export function QuestionGenerateDialog({
 		return { mode: "graph", propositionIds, ...(focus.trim() ? { focus: focus.trim() } : {}) };
 	};
 
+	const wildTargetBlocked = useMemo(() => {
+		if (!wildEnabled) return false;
+		if (mode === "atlas" && nodeIds.length > 0 && activePlan) {
+			const pickedNodes = activePlan.nodes.filter((n) => nodeIds.includes(n.id));
+			return pickedNodes.length > 0 && !pickedNodes.some((n) => isWildEligibleStage(n.stage));
+		}
+		if (mode === "graph" && propositionIds.length > 0 && catalog) {
+			const pickedProps = catalog.propositions.filter((p) => propositionIds.includes(p.id));
+			return pickedProps.length > 0 && !pickedProps.some((p) => isWildEligibleStage(p.stage));
+		}
+		return false;
+	}, [wildEnabled, mode, nodeIds, activePlan, propositionIds, catalog]);
+
 	const buildBody = () => ({
 		source: buildSource(),
 		count,
@@ -130,6 +148,7 @@ export function QuestionGenerateDialog({
 		...(topicId ? { topicId } : {}),
 		...(initial?.links ? { links: initial.links } : {}),
 		...(notebookId ? { notebookId } : {}),
+		...(wildEnabled ? { wildMode: { enabled: true as const, ...(wildSubtype ? { subtype: wildSubtype } : {}) } } : {}),
 	});
 
 	const runPreflight = async () => {
@@ -414,6 +433,50 @@ export function QuestionGenerateDialog({
 						Error hunts target rungs 4–6; batches of 4+ automatically include at least 20% completely solid solutions to train verification rigor.
 					</p>
 				)}
+
+				<div className="flex flex-col gap-2 rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+							<input
+								type="checkbox"
+								checked={wildEnabled}
+								onChange={(e) => {
+									setWildEnabled(e.target.checked);
+									setPreflight(null);
+								}}
+								data-testid="generate-wild-mode-toggle"
+							/>
+							Wild Mode (proficient+)
+						</label>
+						{wildEnabled && (
+							<select
+								aria-label="Wild Mode subtype"
+								value={wildSubtype}
+								onChange={(e) => {
+									setWildSubtype(e.target.value as QuestionWildKind | "");
+									setPreflight(null);
+								}}
+								className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+								data-testid="generate-wild-subtype"
+							>
+								<option value="">Mixed subtypes</option>
+								{QUESTION_WILD_KINDS.map((wk) => (
+									<option key={wk} value={wk}>
+										{WILD_KIND_LABEL[wk]}
+									</option>
+								))}
+							</select>
+						)}
+					</div>
+					<p className="text-muted-foreground">
+						Real-world messy framing: irrelevant givens, missing premises to identify first, or rival tradeoffs. Unlocks once at least one target concept is Proficient.
+					</p>
+					{wildTargetBlocked && (
+						<p className="text-[color:var(--lh-warning)]">
+							None of the currently selected targets have reached Proficient yet. Pick a proficient concept or turn off Wild Mode.
+						</p>
+					)}
+				</div>
 
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<label className="flex flex-col gap-1 text-xs text-muted-foreground">

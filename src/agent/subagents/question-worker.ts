@@ -43,7 +43,9 @@ import {
 	type QuestionDifficulty,
 	type QuestionOutcome,
 	type QuestionRecord,
+	type QuestionWildKind,
 } from "../../core/questions/contract.ts";
+import { isWildProblemKind, namesMissingPremise, WILD_BANK_TAG } from "../../core/wild-mode/contract.ts";
 import { ModelsNotConfiguredError } from "../../core/settings.ts";
 import type { PiEngine } from "../models.ts";
 import { invalidInputResult, toToolResult } from "../tool-execute.ts";
@@ -104,6 +106,11 @@ const triageSchema = Type.Object(
 	{ description: "Only for structural triage items (mcq): what the learner must recognize, without solving." },
 );
 const difficultySchema = Type.Union([Type.Literal("easy"), Type.Literal("medium"), Type.Literal("hard")]);
+const wildKindSchema = Type.Union([
+	Type.Literal("distractors"),
+	Type.Literal("missing_premise"),
+	Type.Literal("rival_tradeoffs"),
+]);
 const outcomeSchema = Type.Union([Type.Literal("correct"), Type.Literal("partial"), Type.Literal("incorrect")]);
 
 const optionInputSchema = Type.Object({
@@ -161,6 +168,7 @@ const commitCheckQuestionSchema = Type.Object({
 		description: "Check step: for mcq/tf confirm unambiguous single answer key; for open confirm unambiguous grading criteria.",
 	}),
 	triage: Type.Optional(triageSchema),
+	wildKind: Type.Optional(wildKindSchema),
 	errorHuntAudit: Type.Optional(
 		Type.String({
 			description: "For error_hunt: flawed — prove every line before firstBreakIndex is valid and that firstBreakIndex is the only first real break; solid — check line by line that no hidden hypothesis is violated.",
@@ -215,7 +223,7 @@ function normalizeStemKey(stem: string): string {
 
 /** Convert one raw worker item into a validated `BankQuestionDraft`. */
 export function buildDraftFromWorkerItem(
-	item: RawQuestionItem & { triage?: Static<typeof triageSchema> },
+	item: RawQuestionItem & { triage?: Static<typeof triageSchema>; wildKind?: QuestionWildKind },
 	defaults: {
 		origin: "extracted" | "generated";
 		topicId?: string;
@@ -226,8 +234,11 @@ export function buildDraftFromWorkerItem(
 		board?: string;
 		year?: number;
 		verifiedNote?: string;
+		wildKind?: QuestionWildKind;
+		variantOf?: string;
 	},
 ): { ok: true; draft: BankQuestionDraft } | { ok: false; error: string } {
+	const resolvedWildKind = defaults.wildKind ?? item.wildKind;
 	const raw: Record<string, unknown> = {
 		kind: item.kind,
 		origin: defaults.origin,
@@ -243,6 +254,8 @@ export function buildDraftFromWorkerItem(
 		...(Array.isArray(item.steps) && item.steps.length > 0 ? { steps: item.steps } : {}),
 		...(item.kind === "mcq" && item.triage ? { triage: item.triage } : {}),
 		...(item.kind === "error_hunt" && item.errorHunt ? { errorHunt: item.errorHunt } : {}),
+		...(resolvedWildKind ? { wildKind: resolvedWildKind } : {}),
+		...(defaults.variantOf ? { variantOf: defaults.variantOf } : {}),
 		flagged: false,
 		archived: false,
 	};
@@ -435,6 +448,10 @@ export interface GenerateBatchInput {
 	existingStems?: readonly string[];
 	/** Structural triage items: every one multiple choice with `triage`. */
 	triageSprint?: boolean;
+	/** Fork, Wave 3 (Pillar 3.4a): messy real-world framing for proficient+ concepts. */
+	wildMode?: { enabled: true; subtype?: QuestionWildKind };
+	/** Fork, Wave 3 (Pillar 3.4c): parent question id when morphing an anti-rote variant. */
+	variantOf?: string;
 }
 
 export function validateGeneratedBatch(
@@ -474,18 +491,43 @@ export function validateGeneratedBatch(
 		if (input.triageSprint && (item.kind !== "mcq" || !item.triage?.subtype)) {
 			problems.push(`questions[${index}]: a triage item must be mcq with triage.subtype (first_move, surface_trap or dead_end).`);
 		}
+		let effectiveWildKind: QuestionWildKind | undefined;
+		if (input.wildMode?.enabled) {
+			effectiveWildKind = item.wildKind ?? input.wildMode.subtype;
+			if (!isWildProblemKind(effectiveWildKind)) {
+				problems.push(`questions[${index}]: wildMode item must set wildKind (distractors, missing_premise, or rival_tradeoffs).`);
+			} else if (input.wildMode.subtype && item.wildKind && item.wildKind !== input.wildMode.subtype) {
+				problems.push(`questions[${index}]: wildKind "${item.wildKind}" does not match requested "${input.wildMode.subtype}".`);
+			} else if (effectiveWildKind === "missing_premise") {
+				const keyText = [
+					item.answer ?? "",
+					item.commentary ?? "",
+					item.tfExplanation ?? "",
+					...(item.steps ?? []).map((s) => `${s.label} ${s.detail}`),
+					...(item.options ?? []).filter((o) => o.correct).map((o) => `${o.text} ${o.explanation ?? ""}`),
+				].join("\n");
+				if (!namesMissingPremise(keyText)) {
+					problems.push(
+						`questions[${index}]: missing_premise item must explicitly require identifying the missing premise/condition in the answer key or commentary.`,
+					);
+				}
+			}
+		}
 		const stemKey = normalizeStemKey(item.stem ?? "");
 		if (existing.has(stemKey)) problems.push(`questions[${index}]: duplicates an existing question in the bank; write a fresh variant.`);
 		if (seenInBatch.has(stemKey)) problems.push(`questions[${index}]: duplicates another question in this batch.`);
 		seenInBatch.add(stemKey);
 
+		const mergedTags = effectiveWildKind ? [...input.tags, WILD_BANK_TAG, effectiveWildKind] : input.tags;
 		const built = buildDraftFromWorkerItem(item, {
 			origin: "generated",
 			topicId: input.topicId,
 			links: input.links,
-			tags: input.tags,
+			tags: mergedTags,
 			sourceLabel: input.title,
 			verifiedNote: "Commit & check",
+			...(effectiveWildKind ? { wildKind: effectiveWildKind } : {}),
+			...(input.variantOf ? { variantOf: input.variantOf } : {}),
 		});
 		if (!built.ok) problems.push(`questions[${index}]: ${built.error}`);
 		else drafts.push(built.draft);
@@ -513,6 +555,11 @@ export async function generateQuestionsCommitCheck(opts: {
 		`ALLOWED KINDS: ${input.kinds.join(", ")}`,
 		`RUNG RANGE: ${input.rungMin} to ${input.rungMax}`,
 		...(input.triageSprint ? ["FORMAT: structural triage items — every question is mcq and carries `triage` (subtype, optional decisionAxis)."] : []),
+		...(input.wildMode?.enabled
+			? [
+					`WILD MODE: every question MUST set \`wildKind\` (${input.wildMode.subtype ? `must be "${input.wildMode.subtype}"` : "distractors | missing_premise | rival_tradeoffs"}).`,
+				]
+			: []),
 		...(input.difficulty ? [`DIFFICULTY: ${input.difficulty}`] : []),
 		...(input.style ? [`EXAM STYLE / BOARD: ${fence(input.style)}`] : []),
 		"",
