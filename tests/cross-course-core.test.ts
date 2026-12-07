@@ -27,6 +27,8 @@ import {
 	trimScanMaterial,
 } from "../src/core/cross-course/eligibility.ts";
 import { bridgeBreakDraft, bridgePairDrafts, gradeBridgeMapping, newBridgeBOrder } from "../src/core/cross-course/mapping-grader.ts";
+import { evidenceWeightOf } from "../src/core/mastery/engine.ts";
+import { parseMasteryEvent } from "../src/core/mastery/contract.ts";
 import { capstoneDefenseFromSessions, capstoneOralDefenses } from "../src/server/cross-course/oral-hook.ts";
 
 function prop(id: string, name: string, chatId: string): GraphNode {
@@ -215,6 +217,9 @@ describe("bridge contract, inverted mapping grader and chimera leak check", () =
 		assert.ok(breakDraft);
 		assert.equal(breakDraft.outcome, "correct");
 		assert.equal(breakDraft.rung, 5);
+		const breakEvent = parseMasteryEvent({ ...breakDraft, id: "me_synth_1", recordedAt: breakDraft.at });
+		assert.ok(breakEvent);
+		assert.equal(evidenceWeightOf(breakEvent, undefined, "none").independentWeight, 1.6);
 	});
 
 	it("detects leaked Course A vocabulary in chimera stems", () => {

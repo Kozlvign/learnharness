@@ -1247,7 +1247,13 @@ export function readPlanNodeMastery(chatId: string, sources: MasterySources = DE
 		const ledger = masterySnapshot(sources);
 		for (const entity of Object.values(ledger.entities)) {
 			if (entity.kind !== "plan" || entity.chatId !== chatId || !entity.nodeId) continue;
-			out.set(entity.nodeId, masteryEntityView(entity, ledger.states.get(entity.key), nowMs, ledger.dayKeyOf));
+			out.set(
+				entity.nodeId,
+				masteryEntityView(entity, ledger.states.get(entity.key), nowMs, ledger.dayKeyOf, {
+					calibration: ledger.calibration,
+					dag: ledger.dag,
+				}),
+			);
 		}
 	} catch (err) {
 		console.error("[mastery] could not read the plan nodes' mastery:", err);

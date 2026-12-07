@@ -236,7 +236,7 @@ export type MasterySource = (typeof MASTERY_SOURCES)[number];
 
 /** Wave 3 sources with no confidence control by design (like practice):
  *  an absent confidence is not penalized like an uncalibrated bank answer. */
-export const MASTERY_SOURCES_WITHOUT_CONFIDENCE: readonly MasterySource[] = ["practice", "graph_recall", "problem_posing", "capstone"];
+export const MASTERY_SOURCES_WITHOUT_CONFIDENCE: readonly MasterySource[] = ["practice", "graph_recall", "synthesis", "problem_posing", "capstone"];
 
 /** Format of the answered question: shapes epistemic weight (TF 50% chance,
  *  MCQ 25% chance, open/explain/practice active production). */

@@ -392,6 +392,16 @@ describe("mastery store: recorded evidence and the replay", () => {
 		assert.equal(result.added, 3);
 		assert.equal(store.masterySnapshot().states.get("graph:n_9b19474daaf7")?.stage, "attempted");
 	});
+
+	it("passes DAG centrality and calibration into readPlanNodeMastery", () => {
+		const fake = fakeSources([golden(TEACH_ID)], goldenNodes());
+		store.syncMastery({}, fake.sources);
+		const byNode = store.readPlanNodeMastery(TEACH_ID, fake.sources);
+		assert.ok(byNode.size > 0);
+		for (const view of byNode.values()) {
+			assert.ok(view.centrality, `expected centrality on ${view.key}`);
+		}
+	});
 });
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
