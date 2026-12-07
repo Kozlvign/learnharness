@@ -19,6 +19,7 @@ export type QuestionAnkiOutcome =
 
 /** Build a retrieval-oriented Anki draft from a bank question (plus optional missed distractor). */
 export function questionAnkiDraft(question: QuestionRecord, opts: { missedOptionId?: string } = {}): AnkiCardDraft {
+	if (question.kind === "error_hunt" && question.errorHunt) return errorHuntAnkiDraft(question, question.errorHunt);
 	const front = question.stem.slice(0, 1_500);
 	let back = "";
 	let pitfall = "";
@@ -49,6 +50,20 @@ export function questionAnkiDraft(question: QuestionRecord, opts: { missedOption
 		back: back.slice(0, 2_500),
 		why: (question.commentary ?? "").slice(0, 2_000),
 		pitfall: pitfall.slice(0, 1_000),
+	};
+}
+
+/** An error hunt's card: the solution to inspect on the front; the verdict
+ *  and the clean version on the back (never the flawed line alone). */
+function errorHuntAnkiDraft(question: QuestionRecord, hunt: NonNullable<QuestionRecord["errorHunt"]>): AnkiCardDraft {
+	const front = [question.stem, ...hunt.lines.map((line) => `${line.id}. ${line.content}`), "Where does it first break — or is it solid?"].join("\n\n");
+	const broken = hunt.isSolid ? undefined : hunt.lines[hunt.firstBreakIndex ?? 0];
+	const verdict = broken ? `**First break: ${broken.id}** (${hunt.faultCategory})` : "**Solid** — every line holds.";
+	return {
+		front: front.slice(0, 1_500),
+		back: `${verdict}\n\n${hunt.cleanVersion}`.slice(0, 2_500),
+		why: hunt.breakExplanation.slice(0, 2_000),
+		pitfall: (broken ? `${broken.content}${hunt.minimalCounterexample ? ` — ${hunt.minimalCounterexample}` : ""}` : "").slice(0, 1_000),
 	};
 }
 

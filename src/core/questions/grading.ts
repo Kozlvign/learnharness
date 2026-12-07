@@ -10,6 +10,9 @@
  *  - "I don't know" is a miss.
  *  - A triage item's answer (or any answer in a triage sprint) carries its
  *    subtype: the ledger takes it as light evidence (triage.ts).
+ *  - An error hunt grades its pick (the first broken line and the fault's
+ *    class, or "solid") itself; from rung 5 a located break's counterexample
+ *    and repair are graded like an open answer (error-hunt.ts).
  */
 
 import { clipMasteryLabel, MASTERY_ELAPSED_MS_MAX, type MasteryEventDraft } from "../mastery/contract.ts";
@@ -18,13 +21,15 @@ import {
 	questionEntityKeys,
 	type QuestionAnswer,
 	type QuestionAttempt,
+	type QuestionErrorHuntResult,
 	type QuestionOutcome,
 	type QuestionRecord,
 	type QuestionSelfGrade,
 } from "./contract.ts";
+import { gradeErrorHuntAnswer, type ErrorHuntGrade, type ErrorHuntSpec } from "./error-hunt.ts";
 
 export type GradeResult =
-	| { ok: true; outcome: QuestionOutcome; gradedBy: "auto" | "self"; missClass?: MissClass }
+	| { ok: true; outcome: QuestionOutcome; gradedBy: "auto" | "self"; missClass?: MissClass; errorHunt?: QuestionErrorHuntResult }
 	| { ok: false; error: string };
 
 /** The verdict on an answer; open answers need the learner's grade. */
@@ -42,12 +47,58 @@ export function gradeAnswer(question: QuestionRecord, answer: QuestionAnswer, se
 		if (answer.value === question.tf.answer) return { ok: true, outcome: "correct", gradedBy: "auto" };
 		return { ok: true, outcome: "incorrect", gradedBy: "auto", ...(question.tf.missClass ? { missClass: question.tf.missClass } : {}) };
 	}
+	if (answer.kind === "error_hunt") return gradeErrorHunt(question, answer, selfGrade);
 	if (!selfGrade) return { ok: false, error: "Grade your answer against the solution." };
 	return {
 		ok: true,
 		outcome: selfGrade.outcome,
 		gradedBy: "self",
 		...(selfGrade.missClass && selfGrade.outcome !== "correct" ? { missClass: selfGrade.missClass } : {}),
+	};
+}
+
+/** An error hunt: Acts 1–2a grade themselves; a located break at an open
+ *  rung waits for the grade of its counterexample and repair. */
+function gradeErrorHunt(
+	question: QuestionRecord,
+	answer: Extract<QuestionAnswer, { kind: "error_hunt" }>,
+	selfGrade: QuestionSelfGrade | undefined,
+): GradeResult {
+	const spec = question.errorHunt;
+	if (!spec) return { ok: false, error: "The question has no hunt." };
+	if (answer.pick.kind === "line" && answer.pick.index >= spec.lines.length) return { ok: false, error: "No such line." };
+	const grade = gradeErrorHuntAnswer(spec, answer.pick, question.rung);
+	const errorHunt = errorHuntResultOf(spec, grade);
+	if (grade.needsOpenGrade) {
+		if (!selfGrade) return { ok: false, error: "Compare your counterexample and repair with the reference." };
+		return {
+			ok: true,
+			outcome: selfGrade.outcome,
+			gradedBy: "self",
+			...(selfGrade.missClass && selfGrade.outcome !== "correct" ? { missClass: selfGrade.missClass } : {}),
+			errorHunt,
+		};
+	}
+	return {
+		ok: true,
+		outcome: grade.outcome,
+		gradedBy: "auto",
+		...(grade.missClass && grade.outcome !== "correct" ? { missClass: grade.missClass } : {}),
+		errorHunt,
+	};
+}
+
+/** What the attempt keeps of an error hunt's verdict. */
+export function errorHuntResultOf(spec: ErrorHuntSpec, grade: ErrorHuntGrade): QuestionErrorHuntResult {
+	const firstBreak = !spec.isSolid && spec.firstBreakIndex !== undefined ? spec.lines[spec.firstBreakIndex]?.id : undefined;
+	return {
+		isSolid: spec.isSolid,
+		located: grade.located,
+		...(grade.categoryCorrect !== undefined ? { categoryCorrect: grade.categoryCorrect } : {}),
+		...(grade.falsePositive ? { falsePositive: true } : {}),
+		...(grade.falseNegative ? { falseNegative: true } : {}),
+		...(firstBreak ? { firstBreak } : {}),
+		...(spec.bugSlug ? { bugSlug: spec.bugSlug } : {}),
 	};
 }
 
@@ -72,8 +123,8 @@ export function masteryDraftOfAttempt(question: QuestionRecord, attempt: Questio
 		entityKeys,
 		outcome: attempt.outcome,
 		mixedContext: attempt.mixedContext && !attempt.topicRevealed,
-		format: question.kind,
-		...(question.kind === "open" ? { reasoning: true } : {}),
+		format: question.kind === "error_hunt" ? "open" : question.kind,
+		...(question.kind === "open" || question.kind === "error_hunt" ? { reasoning: true } : {}),
 		...(question.rung ? { rung: question.rung } : {}),
 		...(attempt.hintsRevealed > 0 ? { hintsRevealed: attempt.hintsRevealed } : {}),
 		...(hintsTotal > 0 ? { hintsTotal } : {}),
@@ -87,6 +138,22 @@ export function masteryDraftOfAttempt(question: QuestionRecord, attempt: Questio
 		...(elapsedMsOfAttempt(attempt) !== undefined ? { elapsedMs: elapsedMsOfAttempt(attempt) } : {}),
 		...triageSubtypeOf(question, attempt),
 		...(attempt.autopsy && attempt.outcome !== "correct" ? { autopsy: attempt.autopsy } : {}),
+		...errorHuntEvidenceOf(attempt),
+	};
+}
+
+/** An error hunt's soft hooks on the evidence (docs/deep-rigor.md): the
+ *  activity, the planted first break, a false positive, and — on a miss
+ *  the learner gave no autopsy of — the planted bug for the Bug Library. */
+function errorHuntEvidenceOf(attempt: QuestionAttempt): Partial<MasteryEventDraft> {
+	if (attempt.answer.kind !== "error_hunt" && !attempt.errorHunt) return {};
+	const hunt = attempt.errorHunt;
+	const bugSlug = attempt.outcome !== "correct" && !attempt.autopsy ? hunt?.bugSlug : undefined;
+	return {
+		activityTag: "error_hunt",
+		...(hunt?.firstBreak ? { firstBreak: hunt.firstBreak } : {}),
+		...(hunt?.falsePositive ? { falsePositive: true } : {}),
+		...(bugSlug ? { autopsy: { bugSlug, recordedAt: attempt.at } } : {}),
 	};
 }
 

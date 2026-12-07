@@ -49,6 +49,7 @@ import {
 	type QuestionRunMode,
 } from "./contract.ts";
 import { emptyQuestionStats, type QuestionStats } from "./filter.ts";
+import { errorHuntBlockedByGate, errorHuntGateKinds } from "./error-hunt.ts";
 
 /** A repeat must be older than this to be used again (and, when it was
  *  answered right, older than the ledger's 14-day repeat window). */
@@ -343,7 +344,7 @@ export function deriveGateSpec(state: MasteryEntityState, nowMs: number, dayKeyO
 		...(minRung !== undefined ? { minRung } : {}),
 		...(openMinRung !== undefined && minRung !== undefined && openMinRung < minRung ? { openMinRung } : {}),
 		...(gate.nextStage === "familiar" ? { maxRung: 3 } : {}),
-		preferredKinds: needs.some((need) => need.strongKinds) || needs.length === 0 ? [...STRONG_KINDS] : [],
+		preferredKinds: needs.some((need) => need.strongKinds) || needs.length === 0 ? [...STRONG_KINDS, ...errorHuntGateKinds(state.stage, minRung)] : [],
 		...(excludeTf ? { excludeKinds: ["tf"] as BankQuestionKind[] } : {}),
 		...(credited.size > 0 ? { excludeQuestionIds: [...credited].sort() } : {}),
 	};
@@ -367,9 +368,9 @@ export function diagnosticGateSpec(state: MasteryEntityState, nowMs: number, day
  *  (a triage item moves nothing past familiar; triage.ts). */
 export function questionMatchesGate(question: Pick<QuestionRecord, "id" | "kind" | "rung"> & Partial<Pick<QuestionRecord, "triage">>, spec: QuestionGateSpec): boolean {
 	if (question.triage && spec.nextStage !== "attempted" && spec.nextStage !== "familiar") return false;
-	if (spec.excludeKinds?.includes(question.kind)) return false;
+	if (spec.excludeKinds?.includes(question.kind) || errorHuntBlockedByGate(question.kind, spec.nextStage)) return false;
 	if (spec.excludeQuestionIds?.includes(question.id)) return false;
-	const min = question.kind === "open" ? (spec.openMinRung ?? spec.minRung) : spec.minRung;
+	const min = question.kind === "open" || question.kind === "error_hunt" ? (spec.openMinRung ?? spec.minRung) : spec.minRung;
 	return min === undefined || (question.rung ?? 0) >= min;
 }
 
@@ -398,7 +399,7 @@ export function scoreQuestionForGate(
 	let score = matchesGate ? GATE_SCORE.gate : 0;
 	if (stats.attempts === 0) score += GATE_SCORE.unseen;
 	if (!spec.excludeQuestionIds?.includes(question.id)) score += GATE_SCORE.distinct;
-	const floor = (question.kind === "open" ? (spec.openMinRung ?? spec.minRung) : spec.minRung) ?? 1;
+	const floor = (question.kind === "open" || question.kind === "error_hunt" ? (spec.openMinRung ?? spec.minRung) : spec.minRung) ?? 1;
 	const ceiling = spec.maxRung ?? Math.max(floor, (state.highestRung ?? 2) + 1);
 	if (typeof question.rung === "number" && question.rung >= floor && question.rung <= ceiling) score += GATE_SCORE.rung;
 	if (spec.preferredKinds.includes(question.kind)) score += GATE_SCORE.format;

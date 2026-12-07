@@ -29,6 +29,9 @@ import { effectiveFadingMode, fadedStepIndexes, groupWorkedExampleSubgoals, pars
 import { EXPLAINER_SIGNAL_CUSTOM_TYPE } from "./explainer/signals.ts";
 import { EXPLAINER_TOOL, parseExplainer, type ExplainerKind } from "./explainer/contract.ts";
 import { CHECK_VERDICT_TOOL, CONFIDENCE_CERTAIN_FROM, parseCheckVerdictDetails } from "./mastery/contract.ts";
+import { kstFrontierOfMessages, kstNodesWith } from "./prober/kst-context.ts";
+import { ERROR_HUNT_TOOL } from "./questions/error-hunt-core.ts";
+import { PROTEGE_INVITE_TOOL, PROTEGE_SIGNAL_CUSTOM_TYPE, type ProtegeSignalDetails } from "./protege/contract.ts";
 
 type Assistant = Extract<LhMessage, { role: "assistant" }>;
 type ToolResult = Extract<LhMessage, { role: "toolResult" }>;
@@ -75,6 +78,10 @@ export interface AuditQuestion {
 	hintsTotal?: number;
 	/** How many of them the learner opened before answering; absent when none. */
 	hintsRevealed?: number;
+	/** Fork, Wave 2 (docs/deep-rigor.md): a productive-failure prediction. */
+	productiveFailure?: boolean;
+	/** Message index of the learner's answer, when answered. */
+	answerIndex?: number;
 }
 
 export interface AuditClass {
@@ -197,9 +204,61 @@ export interface AuditReport {
 	atlas?: AuditAtlasSummary;
 	/** Share of teach questions carrying an intent tag (0–1). */
 	tagCoverage: number;
+	/** Fork, Wave 2 (docs/deep-rigor.md, PF1): productive-failure attempts and
+	 *  how many the next teaching turn consolidated with a contrast. Absent
+	 *  when the session has none. */
+	productiveFailure?: { attempts: number; consolidated: number; pending: number };
+	/** Fork, Wave 2 (docs/deep-rigor.md, L2-KST): the adaptive probe's map and
+	 *  whether teaching checked what it left unverified. Absent without KST. */
+	kst?: AuditKst;
+	/** EH1 (fork, Wave 2): the error hunts; absent when none was posed. */
+	errorHunts?: AuditErrorHunts;
+	/** VV1 (fork, Wave 2): Protégé / Viva Voce invites and completed defenses. */
+	protege?: AuditProtege;
 }
 
-const QUESTION_TOOL_NAMES = new Set(["quiz", "explain", "probe", "recall", "ask_user_question"]);
+export interface AuditKst {
+	/** Message index of the probe_done result carrying the map. */
+	index: number;
+	questions: number;
+	entropyReductionPct: number;
+	inferenceMode: string;
+	stopReason?: string;
+	held: number;
+	outerFringe: number;
+	unverified: number;
+	notHeld: number;
+	/** Each unverified node and the first teach question that checked it. */
+	l2: Array<{ title: string; checkedAt?: number; correct?: boolean | null }>;
+}
+
+/** EH1 (fork, Wave 2 — docs/deep-rigor.md): the session's error hunts. */
+export interface AuditErrorHunts {
+	total: number;
+	answered: number;
+	solid: number;
+	/** Answered flawed hunts whose first break the learner found. */
+	located: number;
+	flawedAnswered: number;
+	/** Answered solid hunts the learner flagged as wrong. */
+	falsePositives: number;
+	solidAnswered: number;
+	items: Array<{ index: number; nodeId?: string; rung?: number; isSolid: boolean; pick?: string; outcome?: string; exposed: boolean }>;
+}
+
+/** VV1 (fork, Wave 2): Protégé ("Skeptical Learner") & 3-min Oral Defense activity. */
+export interface AuditProtege {
+	invites: number;
+	completed: number;
+	passed: number;
+	partial: number;
+	needsRepair: number;
+	totalTabooViolations: number;
+	handoversApplied: number;
+	entries: ProtegeSignalDetails["entries"];
+}
+
+const QUESTION_TOOL_NAMES = new Set(["quiz", "explain", "probe", "recall", "ask_user_question", ERROR_HUNT_TOOL]);
 const CONFIDENT = 70;
 const MERMAID_BLOCK_RE = /```mermaid\b[^\n]*\n[\s\S]*?```/gi;
 
@@ -297,6 +356,7 @@ const AUDIT_QUESTION_HEAL_SCHEMA = {
 		options: { type: "array" },
 		multiSelect: { type: "boolean" },
 		correctAnswer: { type: "array" },
+		productiveFailure: { type: "boolean" },
 	},
 };
 
@@ -495,7 +555,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 			// A rejected tool invocation never posed a question to the learner.
 			if (result?.message.isError) continue;
 			const args = healedQuestionArgs(block.arguments);
-			const phase = block.name === "quiz" || block.name === "explain" ? "teach" : block.name === "ask_user_question" ? "ask" : "probe";
+			const phase = block.name === "quiz" || block.name === "explain" || block.name === ERROR_HUNT_TOOL ? "teach" : block.name === "ask_user_question" ? "ask" : "probe";
 			if (phase === "teach" && index < firstTeachQuestionIndex) firstTeachQuestionIndex = index;
 			const format = block.name === "quiz" || block.name === "probe" ? "choice" : block.name === "ask_user_question" ? "ask" : "free";
 			const details = (result?.message.details ?? null) as Record<string, unknown> | null;
@@ -516,7 +576,7 @@ export function auditChat(record: AuditRecord): AuditReport {
 				gap: str(args.gap),
 				source: str(args.source),
 				purpose: str(args.purpose),
-				text: str(args.question) ?? "",
+				text: str(args.question) ?? str(args.claim) ?? "",
 				classIndex: classOf[index] ?? 0,
 				answered: !!result && !result.message.isError,
 				answeredAt: result?.message.timestamp,
@@ -532,6 +592,11 @@ export function auditChat(record: AuditRecord): AuditReport {
 			if (hintsTotal > 0) q.hintsTotal = hintsTotal;
 			const hintsRevealed = num(details?.hintsRevealed);
 			if (hintsRevealed) q.hintsRevealed = hintsRevealed;
+			// Fork, Wave 2 (docs/deep-rigor.md): productive failure (PF1).
+			if (phase === "teach" && args.productiveFailure === true && q.type === "predict") {
+				q.productiveFailure = true;
+				if (result && !result.message.isError) q.answerIndex = result.index;
+			}
 			questions.push(q);
 			const cls = classes[q.classIndex];
 			if (cls) {
@@ -658,7 +723,8 @@ export function auditChat(record: AuditRecord): AuditReport {
 	// docs/multimodal-explainers.md; teacher/19-delivery.md):
 	const explainers: Partial<Record<ExplainerKind, number>> = {};
 	let previousModality: string | null = null;
-	for (const turn of teachingTurns(messages, teachStart, failedOutputs, results)) {
+	const turns = teachingTurns(messages, teachStart, failedOutputs, results);
+	for (const turn of turns) {
 		for (const kind of turn.explainers) explainers[kind] = (explainers[kind] ?? 0) + 1;
 		const hasExplainer = turn.explainers.length > 0;
 		const visible = visibleProseLength(turn.text);
@@ -696,6 +762,18 @@ export function auditChat(record: AuditRecord): AuditReport {
 			});
 		}
 	}
+	// PF1 (fork, Wave 2 — docs/deep-rigor.md): the teaching turn right after a
+	// productive-failure attempt consolidates it with an explainer contrast
+	// (the learner's attempt beside the canonical model).
+	const productiveFailure = productiveFailureConsolidation(questions, turns, flags);
+	// L2-KST (fork, Wave 2): what the adaptive probe left unverified is
+	// checked by teaching before the nodes that depend on it.
+	const kst = kstProbeAudit(messages, questions, nodeTitles, flags);
+	// EH1 (fork, Wave 2): error hunts only after the node was taught, and
+	// balanced with solid solutions.
+	const errorHunts = errorHuntAudit(messages, results, questions, workedExamples, flags);
+	// VV1 (fork, Wave 2): Protégé / 3-min Oral Defense invitations and outcomes.
+	const protege = protegeAudit(messages, results);
 
 	// V1 — every delivered visual/demo/shown image/inline Mermaid diagram is
 	// accompanied by verbal-anchoring prose (review lead; quality of V1–V4 is
@@ -781,7 +859,108 @@ export function auditChat(record: AuditRecord): AuditReport {
 		...(confidentMisses.length > 0 ? { confidentMisses } : {}),
 		...(atlasSummary ? { atlas: atlasSummary } : {}),
 		tagCoverage,
+		...(productiveFailure ? { productiveFailure } : {}),
+		...(kst ? { kst } : {}),
+		...(errorHunts ? { errorHunts } : {}),
+		...(protege ? { protege } : {}),
 	};
+}
+
+/** VV1: count protege_invite calls and completed Protégé / Viva Voce sessions
+ *  reported via quiet `protege-signal` markers. */
+function protegeAudit(
+	messages: readonly LhMessage[],
+	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
+): AuditProtege | undefined {
+	let invites = 0;
+	const seen = new Set<string>();
+	const entries: ProtegeSignalDetails["entries"] = [];
+	for (const message of messages) {
+		if (message.role === "assistant" && Array.isArray(message.content)) {
+			for (const block of message.content) {
+				if (block.type !== "toolCall" || block.name !== PROTEGE_INVITE_TOOL) continue;
+				if (!results.get(block.id)?.message.isError) invites++;
+			}
+		} else if (message.role === "custom" && message.customType === PROTEGE_SIGNAL_CUSTOM_TYPE) {
+			const details = message.details as Partial<ProtegeSignalDetails> | undefined;
+			if (!Array.isArray(details?.entries)) continue;
+			for (const entry of details.entries) {
+				if (!entry || typeof entry.sessionId !== "string" || seen.has(entry.sessionId)) continue;
+				seen.add(entry.sessionId);
+				entries.push(entry);
+			}
+		}
+	}
+	if (invites === 0 && entries.length === 0) return undefined;
+	return {
+		invites,
+		completed: entries.length,
+		passed: entries.filter((e) => e.verdict === "passed").length,
+		partial: entries.filter((e) => e.verdict === "partial").length,
+		needsRepair: entries.filter((e) => e.verdict === "needs-repair").length,
+		totalTabooViolations: entries.reduce((sum, e) => sum + (e.tabooViolations || 0), 0),
+		handoversApplied: entries.filter((e) => e.handoverApplied).length,
+		entries,
+	};
+}
+
+/** EH1: every error hunt, whether its node had teaching before it (an
+ *  earlier teach check or worked example on it in this session), and the
+ *  hunts' balance: first breaks found, solid share, false positives. */
+function errorHuntAudit(
+	messages: readonly LhMessage[],
+	results: ReadonlyMap<string, { message: ToolResult; index: number }>,
+	questions: readonly AuditQuestion[],
+	workedExamples: readonly AuditWorkedExample[],
+	flags: AuditFlag[],
+): AuditErrorHunts | undefined {
+	const items: AuditErrorHunts["items"] = [];
+	const report: AuditErrorHunts = { total: 0, answered: 0, solid: 0, located: 0, flawedAnswered: 0, falsePositives: 0, solidAnswered: 0, items };
+	messages.forEach((message, index) => {
+		if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+		for (const block of message.content) {
+			if (block.type !== "toolCall" || block.name !== ERROR_HUNT_TOOL) continue;
+			const result = results.get(block.id);
+			if (result?.message.isError) continue;
+			const args = healedQuestionArgs(block.arguments);
+			const nodeId = str(args.nodeId);
+			const isSolid = args.isSolid === true;
+			const exposed = !nodeId
+				|| questions.some((q) => q.phase === "teach" && q.nodeId === nodeId && q.index < index)
+				|| workedExamples.some((example) => example.nodeId === nodeId && example.index < index);
+			const details = (result?.message.details ?? null) as Record<string, unknown> | null;
+			const hunt = details && typeof details.errorHunt === "object" && details.errorHunt ? (details.errorHunt as Record<string, unknown>) : null;
+			report.total++;
+			if (isSolid) report.solid++;
+			if (hunt) {
+				report.answered++;
+				if (isSolid) {
+					report.solidAnswered++;
+					if (hunt.falsePositive === true) report.falsePositives++;
+				} else {
+					report.flawedAnswered++;
+					if (hunt.located === true) report.located++;
+				}
+			}
+			items.push({
+				index,
+				...(nodeId ? { nodeId } : {}),
+				...(num(args.rung) !== undefined ? { rung: num(args.rung) } : {}),
+				isSolid,
+				...(hunt && typeof hunt.pickLabel === "string" ? { pick: hunt.pickLabel } : {}),
+				...(hunt && typeof hunt.outcome === "string" ? { outcome: hunt.outcome } : {}),
+				exposed,
+			});
+			if (!exposed) {
+				flags.push({ rule: "EH1", index, message: `Caça ao erro no nó ${nodeId} antes de qualquer passo ou explicação nele nesta sessão (risco de sugestão negativa).` });
+			}
+		}
+	});
+	if (report.total === 0) return undefined;
+	if (report.total >= 4 && report.solid === 0) {
+		flags.push({ rule: "EH1", index: items[items.length - 1]!.index, message: `${report.total} caças ao erro sem nenhuma solução sólida: o aluno aprende que sempre há um erro.` });
+	}
+	return report;
 }
 
 /** L6 — the teach checks missed at 80% confidence or more (graded wrong,
@@ -862,6 +1041,81 @@ function auditWorkedExamples(messages: readonly LhMessage[], results: ReadonlyMa
 	return out;
 }
 
+const foldTitle =(s: string) => s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+
+/** L2-KST: the probe_done map (when the probe ran KST) and, for each node
+ *  it left unverified, the first teach question whose text or plan node
+ *  names it. A node no teach question names is flagged once teaching has
+ *  begun. Title matching is a lead for the reviewer, not a verdict. */
+function kstProbeAudit(
+	messages: readonly LhMessage[],
+	questions: readonly AuditQuestion[],
+	nodeTitles: Readonly<Record<string, string>>,
+	flags: AuditFlag[],
+): AuditKst | null {
+	const summary = kstFrontierOfMessages(messages);
+	if (!summary) return null;
+	const index = messages.findIndex((m) => m.role === "toolResult" && m.toolName === "probe_done" && !m.isError && (m.details as { ok?: unknown } | null)?.ok === true);
+	const teach = questions.filter((q) => q.phase === "teach");
+	const unverified = kstNodesWith(summary, "unverified");
+	const l2 = unverified.map((node) => {
+		const title = foldTitle(node.title);
+		const hit = teach.find((q) => {
+			const planTitle = q.nodeId ? foldTitle(nodeTitles[q.nodeId] ?? "") : "";
+			return foldTitle(q.text).includes(title) || (planTitle.length > 0 && (planTitle.includes(title) || title.includes(planTitle)));
+		});
+		return { title: node.title, ...(hit ? { checkedAt: hit.index, correct: hit.correct ?? null } : {}) };
+	});
+	if (teach.length > 0) {
+		for (const row of l2) {
+			if (row.checkedAt !== undefined) continue;
+			flags.push({ rule: "L2", index: Math.max(0, index), message: `A sondagem KST deixou «${clip(row.title, 80)}» a verificar e nenhuma checagem do ensino o menciona; conferir se foi testado antes dos nós que dependem dele.` });
+		}
+	}
+	return {
+		index: Math.max(0, index),
+		questions: summary.questions,
+		entropyReductionPct: summary.entropyReductionPct,
+		inferenceMode: summary.inferenceMode,
+		...(summary.stopReason ? { stopReason: summary.stopReason } : {}),
+		held: kstNodesWith(summary, "held").length,
+		outerFringe: kstNodesWith(summary, "outer_fringe").length,
+		unverified: unverified.length,
+		notHeld: kstNodesWith(summary, "not_held").length,
+		l2,
+	};
+}
+
+/** PF1: each answered productive-failure prediction's next teaching turn
+ *  shows a `contrast` explainer. Flags the misses; null when the session has
+ *  no attempt. An attempt with no teaching turn after it yet is pending. */
+function productiveFailureConsolidation(
+	questions: readonly AuditQuestion[],
+	turns: readonly TeachingTurn[],
+	flags: AuditFlag[],
+): AuditReport["productiveFailure"] | null {
+	const attempts = questions.filter((q) => q.productiveFailure && q.answered && !q.dismissed && q.answerIndex !== undefined);
+	if (attempts.length === 0) return null;
+	let consolidated = 0;
+	let pending = 0;
+	for (const q of attempts) {
+		const next = turns.find((turn) => turn.index > q.answerIndex!);
+		if (!next) {
+			pending++;
+			continue;
+		}
+		if (next.explainers.includes("contrast")) consolidated++;
+		else {
+			flags.push({
+				rule: "PF1",
+				index: next.index,
+				message: `Depois da falha produtiva no nó ${q.nodeId ?? "?"} (msg ${q.index}), o turno de ensino seguinte não consolidou com um explainer contrast (tentativa do aluno × modelo canônico).`,
+			});
+		}
+	}
+	return { attempts: attempts.length, consolidated, pending };
+}
+
 // ─── Delivery (P1, P2, P3) ───────────────────────────────────────────────────
 
 /** P3: visible prose per teaching turn, in characters, before it reads as a wall. */
@@ -920,7 +1174,7 @@ function teachingTurns(
 				if (parsed) current.explainers.push(parsed.kind);
 			}
 			// A rejected call never posed its question (an unanswered one did).
-			if ((block.name === "quiz" || block.name === "explain") && result?.message.isError !== true) {
+			if ((block.name === "quiz" || block.name === "explain" || block.name === ERROR_HUNT_TOOL) && result?.message.isError !== true) {
 				const args = healedQuestionArgs(block.arguments);
 				current.questions.push({ intent: str(args.intent), type: normalizeQuizType(args.type) ?? "check" });
 			}
@@ -1250,6 +1504,44 @@ export function renderAuditMarkdown(report: AuditReport, record: AuditRecord, op
 		}
 	}
 	L.push("");
+	// Fork, Wave 2 (docs/deep-rigor.md): the KST probe (L2-KST) and
+	// productive failure (PF1).
+	if (report.kst) {
+		const k = report.kst;
+		L.push("## Sondagem KST (L2-KST)", "");
+		L.push(`- Perguntas adaptativas: ${k.questions} · redução de entropia: ${k.entropyReductionPct}% · inferência: ${k.inferenceMode}${k.stopReason ? ` · parada: ${k.stopReason}` : ""}`);
+		L.push(`- Dominados: ${k.held} · fronteira de entrada: ${k.outerFringe} · a verificar: ${k.unverified} · além da fronteira: ${k.notHeld}`);
+		for (const item of k.l2) {
+			const verdict = item.checkedAt === undefined ? "nenhuma checagem do ensino o menciona"
+				: `checado na msg ${item.checkedAt}${item.correct === true ? " (acertou)" : item.correct === false ? " (errou)" : ""}`;
+			L.push(`- A verificar «${item.title}»: ${verdict}`);
+		}
+		L.push("");
+	}
+	if (report.errorHunts) {
+		const eh = report.errorHunts;
+		L.push("## Caça ao erro (EH1)", "");
+		L.push(`- Caças: ${eh.total} (respondidas: ${eh.answered}) · soluções sólidas: ${pct(eh.solid, eh.total)} · primeira quebra encontrada: ${pct(eh.located, eh.flawedAnswered)} · falsos positivos em provas sólidas: ${pct(eh.falsePositives, eh.solidAnswered)}`);
+		for (const item of eh.items) {
+			L.push(`- msg ${item.index}${item.nodeId ? ` · nó ${item.nodeId}` : ""}${item.rung !== undefined ? ` · degrau ${item.rung}` : ""} · ${item.isSolid ? "sólida" : "com erro"}${item.pick ? ` · escolha ${item.pick}` : " · sem resposta"}${item.outcome ? ` (${item.outcome})` : ""}${item.exposed ? "" : " · **sem ensino prévio no nó**"}`);
+		}
+		L.push("");
+	}
+	if (report.protege) {
+		const pr = report.protege;
+		L.push("## Protégé & Defesa Oral (VV1)", "");
+		L.push(`- Convites: ${pr.invites} · sessões concluídas: ${pr.completed} (aprovado: ${pr.passed}, parcial: ${pr.partial}, reparar: ${pr.needsRepair}) · violações de Tabu: ${pr.totalTabooViolations} · aplicadas ao handover: ${pr.handoversApplied}`);
+		for (const e of pr.entries) {
+			L.push(`- ${e.mode === "viva-voce" ? "Defesa Oral 3m" : "Aprendiz Cético"} — ${clip(e.title, 80)}: **${e.verdict}** (degrau ${e.creditedRung}${e.tabooViolations > 0 ? `, ${e.tabooViolations} tabu` : ""}${e.handoverApplied ? ", handover atualizado" : ""})`);
+		}
+		L.push("");
+	}
+	if (report.productiveFailure) {
+		const pf = report.productiveFailure;
+		L.push("## Falha produtiva (PF1)", "");
+		L.push(`- Tentativas de falha produtiva respondidas: ${pf.attempts} · consolidadas com contraste no turno seguinte: ${pct(pf.consolidated, pf.attempts - pf.pending)}${pf.pending ? ` · aguardando turno de ensino: ${pf.pending}` : ""}`);
+		L.push("");
+	}
 
 	L.push("## Ancoragem visual (V1–V4)", "");
 	if (report.visuals.length === 0) L.push("Nenhum visual, demo, imagem exibida ou diagrama Mermaid na sessão.");
@@ -1331,8 +1623,13 @@ export function renderTranscript(record: AuditRecord): string {
 				}
 				if (QUESTION_TOOL_NAMES.has(block.name)) {
 					const args = healedQuestionArgs(block.arguments);
-					const tags = ["type", "nodeId", "intent", "rung", "gap", "source", "purpose"].filter((k) => args[k] !== undefined).map((k) => `${k}=${String(args[k])}`).join(" ");
-					body.push(`**→ ${block.name}**${tags ? ` \`${tags}\`` : ""}`, "", String(args.question ?? ""), "");
+					const tags = ["type", "nodeId", "intent", "rung", "gap", "source", "purpose", "productiveFailure", "timeboxSec"].filter((k) => args[k] !== undefined).map((k) => `${k}=${String(args[k])}`).join(" ");
+					body.push(`**→ ${block.name}**${tags ? ` \`${tags}\`` : ""}`, "", String(args.question ?? args.claim ?? ""), "");
+					// Fork, Wave 2: an error hunt's lines and its key.
+					if (block.name === ERROR_HUNT_TOOL && Array.isArray(args.lines)) {
+						for (const [n, line] of args.lines.entries()) body.push(`- L${n + 1}${args.isSolid !== true && args.firstBreakIndex === n ? " **(primeira quebra)**" : ""}: ${String(line)}`);
+						body.push(`- Gabarito: ${args.isSolid === true ? "sólida" : `quebra em L${Number(args.firstBreakIndex) + 1} (${String(args.faultCategory ?? "?")})`}`, "");
+					}
 					if (str(args.details)) body.push(String(args.details), "");
 					const rawOptions = Array.isArray(args.options) ? args.options : [];
 					const options = rawOptions.map((o): { label?: unknown; value?: unknown; explanation?: unknown } => (o && typeof o === "object" ? o : { label: String(o ?? "") }));
@@ -1370,6 +1667,8 @@ export function renderTranscript(record: AuditRecord): string {
 						body.push("", `← **Aluno** · ${when(r!.timestamp)}: ${d.dontKnow ? "NÃO SEI" : answers || String(d.text ?? d.other ?? "")}${verdict ? ` · ${verdict}` : ""}${typeof d.confidence === "number" ? ` · confiança ${d.confidence}%` : ""}${typeof d.hintsRevealed === "number" && d.hintsRevealed > 0 ? ` · dicas abertas ${d.hintsRevealed}/${typeof d.hintsTotal === "number" ? d.hintsTotal : "?"}` : ""}`);
 						const thinking = str(d.thinking) ?? str(d.note);
 						if (thinking) body.push(`  - Raciocínio: ${thinking}`);
+						const hunt = d.errorHunt && typeof d.errorHunt === "object" ? (d.errorHunt as Record<string, unknown>) : null;
+						if (hunt && typeof hunt.pickLabel === "string") body.push(`  - Caça: escolha ${hunt.pickLabel} · ${String(hunt.outcome ?? "?")}`);
 						if (typeof d.readingThinking === "string" && d.readingThinking.trim()) body.push(`  - Lendo: ${d.readingThinking.trim()}`);
 					}
 					body.push("");

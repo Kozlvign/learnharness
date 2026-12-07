@@ -251,7 +251,7 @@ export function formatFluencyRatio(ratio: number): string {
 
 // ─── gate specs ─────────────────────────────────────────────────────────────
 
-const GATE_KIND_LABEL: Record<BankQuestionKind, string> = { open: "open", mcq: "MCQ", tf: "T/F" };
+const GATE_KIND_LABEL: Record<BankQuestionKind, string> = { open: "open", mcq: "MCQ", tf: "T/F", error_hunt: "error hunt" };
 
 /** What a gate needs, in a few words ("Rung 4+ (open 3+) · open/MCQ · new items"). */
 export function gateSpecSummary(spec: QuestionGateSpec): string {

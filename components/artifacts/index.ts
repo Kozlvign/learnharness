@@ -15,6 +15,8 @@ import { CourseCreatedCard } from "@/components/course-cards";
 import { WorkedExampleCard } from "@/components/artifacts/worked-example-card";
 // Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 import { ExplainerCard } from "@/components/explainers/explainer-card";
+// Fork, Wave 2: Protégé & Viva Voce invitation card.
+import { ProtegeInviteCard } from "@/components/artifacts/protege-invite-card";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -68,4 +70,6 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	worked_example: WorkedExampleCard,
 	// Fork: adaptive multimodal explainers (docs/multimodal-explainers.md).
 	explainer: ExplainerCard,
+	// Fork, Wave 2: Protégé & Viva Voce invitation card.
+	protege_invite: ProtegeInviteCard,
 };

@@ -1599,12 +1599,14 @@ describe("prompt composition", () => {
 		// ~74.3k; docs/multimodal-explainers.md: raised from 78k to 80k after
 		// the multimodal explainer doctrine M1–M3 brought it to ~78.7k;
 		// docs/questions-and-mastery.md: raised from 80k to 82k after the
-		// hypercorrection autopsy L6 brought it to ~80.0k).
+		// hypercorrection autopsy L6 brought it to ~80.0k; docs/deep-rigor.md:
+		// raised from 82k to 84k for the Wave 2 deep-rigor doctrine
+		// VT1/PF1/EH1/VV1, which brings it past 82k).
 		for (const f of fs.readdirSync("src/agent/prompts").filter((f) => /^\d+-[\w.-]+\.md$/.test(f))) {
 			const body = fs.readFileSync(`src/agent/prompts/${f}`, "utf-8").trim();
 			assert.ok(body.length <= 8_000, `fragment ${f} is ${body.length} chars — over the 8k guard`);
 		}
-		assert.ok(composeInstructions("teacher").length <= 82_000, "composed system prompt over the 82k guard");
+		assert.ok(composeInstructions("teacher").length <= 84_000, "composed system prompt over the 84k guard");
 	});
 });
 

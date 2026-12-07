@@ -21,6 +21,18 @@ import { Type, type Static } from "typebox";
 import { stripModelValueDebris } from "./value-debris.ts";
 import { expandCitationsForModel } from "./citations.ts";
 import type { PluginSubmissionImages } from "./plugin-submissions.ts";
+import {
+	ERROR_HUNT_LINES_MAX,
+	ERROR_HUNT_LINES_MIN,
+	ERROR_HUNT_RUNG_MIN,
+	ERROR_HUNT_TOOL,
+	errorHuntFirstBreakId,
+	errorHuntPickLabel,
+	gradeErrorHuntAnswer,
+	type ErrorHuntGrade,
+	type ErrorHuntPick,
+	type ErrorHuntSpec,
+} from "./questions/error-hunt-core.ts";
 
 // ─── shared types ───────────────────────────────────────────────────────────
 
@@ -290,6 +302,8 @@ export function normalizeQuizType(raw: unknown): QuizQuestionType | undefined {
  *  truth. Records that predate the `type` field carry none — they render
  *  as checks, the standing default. */
 export function questionNeedsReveal(tool: string, rawInput: unknown, phase: string): boolean {
+	// Fork, Wave 2: an error hunt is always a check (docs/deep-rigor.md).
+	if (tool === ERROR_HUNT_TOOL) return phase === "teach";
 	if ((tool !== "quiz" && tool !== "explain") || phase !== "teach") return false;
 	return normalizeQuizType((rawInput as { type?: unknown } | null)?.type) !== "predict";
 }
@@ -400,11 +414,60 @@ export function questionHints(input: unknown): string[] {
 	return raw.flatMap((hint) => (typeof hint === "string" && hint.trim() ? [hint.trim()] : [])).slice(0, TEACH_HINTS_MAX);
 }
 
+// ─── productive failure (fork, Wave 2 — docs/deep-rigor.md) ─────────────────
+//
+// A prediction before a central generator node may run as a short, calm
+// productive-failure attempt (Kapur): the learner proposes their best
+// hypothesis inside a suggested timebox, then the tutor consolidates by
+// contrasting the attempt with the canonical model (audit rule PF1). The
+// timebox is informative only — it never locks the field or auto-submits.
+
+/** The suggested timebox's bounds and default, in seconds. */
+export const PRODUCTIVE_FAILURE_TIMEBOX_MIN = 30;
+export const PRODUCTIVE_FAILURE_TIMEBOX_MAX = 180;
+export const PRODUCTIVE_FAILURE_TIMEBOX_DEFAULT = 90;
+
+const productiveFailureField = Type.Optional(
+	Type.Boolean({
+		description:
+			"Optional, predictions only: true runs this prediction as a short productive-failure attempt before a central " +
+			"generator node — the learner proposes their best hypothesis in a calm suggested timebox before any teaching. " +
+			"Your next teaching turn credits what their attempt got right and shows an explainer contrast " +
+			"(intuition-vs-formal or right-vs-trap) between their attempt and the canonical model.",
+	}),
+);
+
+const timeboxSecField = Type.Optional(
+	Type.Integer({
+		minimum: PRODUCTIVE_FAILURE_TIMEBOX_MIN,
+		maximum: PRODUCTIVE_FAILURE_TIMEBOX_MAX,
+		description: `Optional, with productiveFailure only: the suggested timebox in seconds (${PRODUCTIVE_FAILURE_TIMEBOX_MIN}–${PRODUCTIVE_FAILURE_TIMEBOX_MAX}, default ${PRODUCTIVE_FAILURE_TIMEBOX_DEFAULT}). Informative: it never locks or submits.`,
+	}),
+);
+
+/** A persisted teach call's productive-failure attempt: its timebox in
+ *  seconds (clamped, default 90), or null when the call is not one. Lenient
+ *  over old records and display parses (only a predict qualifies). */
+export function productiveFailureOf(input: unknown): { timeboxSec: number } | null {
+	if (!input || typeof input !== "object") return null;
+	const raw = input as { productiveFailure?: unknown; timeboxSec?: unknown; type?: unknown };
+	if (raw.productiveFailure !== true || normalizeQuizType(raw.type) !== "predict") return null;
+	const declared = typeof raw.timeboxSec === "number" && Number.isFinite(raw.timeboxSec) ? Math.round(raw.timeboxSec) : PRODUCTIVE_FAILURE_TIMEBOX_DEFAULT;
+	return { timeboxSec: Math.min(PRODUCTIVE_FAILURE_TIMEBOX_MAX, Math.max(PRODUCTIVE_FAILURE_TIMEBOX_MIN, declared)) };
+}
+
 /** The audit tags' cross-field rules, run at the teach tools' call
  *  boundary (execute) — the schema carries the shapes. Empty = clean. */
-export function teachTagProblems(input: { type?: unknown; intent?: unknown; rung?: unknown; gap?: unknown }): string[] {
+export function teachTagProblems(input: { type?: unknown; intent?: unknown; rung?: unknown; gap?: unknown; productiveFailure?: unknown; timeboxSec?: unknown }): string[] {
 	const problems: string[] = [];
 	const role = normalizeQuizType(input.type);
+	// Fork, Wave 2: a productive-failure attempt is a prediction.
+	if (input.productiveFailure === true && role !== "predict") {
+		problems.push('productiveFailure is for predictions only — use type "predict" (the attempt comes BEFORE the teaching), or drop productiveFailure.');
+	}
+	if (input.timeboxSec !== undefined && input.productiveFailure !== true) {
+		problems.push("timeboxSec goes with productiveFailure: true only — drop it, or mark the prediction as a productive-failure attempt.");
+	}
 	if (input.intent === undefined) {
 		problems.push(`intent is required — declare why you pose this question (${TEACH_INTENTS.join(", ")}).`);
 	}
@@ -499,6 +562,9 @@ export const teachQuizInputObject = Type.Object({
 	hints: teachHintsField,
 	gap: teachGapField,
 	source: teachSourceField,
+	// Fork, Wave 2 (docs/deep-rigor.md): productive failure.
+	productiveFailure: productiveFailureField,
+	timeboxSec: timeboxSecField,
 });
 
 /** The PROBE-side quiz declaration: the shared authoring contract, no
@@ -525,6 +591,9 @@ export const quizDisplayInputSchema = Type.Object({
 	rung: Type.Optional(Type.Integer()),
 	// Fork: progressive hints (questionHints sanitizes for display).
 	hints: Type.Optional(Type.Array(Type.String())),
+	// Fork, Wave 2: productive failure (productiveFailureOf sanitizes).
+	productiveFailure: Type.Optional(Type.Boolean()),
+	timeboxSec: Type.Optional(Type.Number()),
 });
 
 // ─── the explain tool (free-recall quizzing, owner 2026-09-27) ─────────────
@@ -592,6 +661,9 @@ export const teachExplainInputObject = Type.Object({
 	hints: teachHintsField,
 	gap: teachGapField,
 	source: teachSourceField,
+	// Fork, Wave 2 (docs/deep-rigor.md): productive failure.
+	productiveFailure: productiveFailureField,
+	timeboxSec: timeboxSecField,
 });
 
 /** The DISPLAY parse for persisted explain calls (tool-parts.ts): the
@@ -605,6 +677,9 @@ export const explainDisplayInputSchema = Type.Object({
 	rung: Type.Optional(Type.Integer()),
 	// Fork: progressive hints (questionHints sanitizes for display).
 	hints: Type.Optional(Type.Array(Type.String())),
+	// Fork, Wave 2: productive failure (productiveFailureOf sanitizes).
+	productiveFailure: Type.Optional(Type.Boolean()),
+	timeboxSec: Type.Optional(Type.Number()),
 });
 
 /** The explain authoring contract: the commitment must exist. Empty
@@ -620,6 +695,91 @@ export function explainInputProblems(input: { correctAnswer: string }): string[]
  *  (phases), the plan-position fold, and the pending gate all recognize
  *  whichever is armed. */
 export const QUIZ_TOOL_NAMES = ["quiz", "explain"] as const;
+
+/** The teach phase's graded questions (fork, Wave 2): the quizzing pair
+ *  plus the error hunt (docs/deep-rigor.md), which grades like explain —
+ *  its pick on the client, its prose by the tutor's record_check_verdict. */
+export const TEACH_QUESTION_TOOLS = ["quiz", "explain", ERROR_HUNT_TOOL] as const;
+export function isTeachQuestionTool(name: string): boolean {
+	return (TEACH_QUESTION_TOOLS as readonly string[]).includes(name);
+}
+/** The teach questions graded by the tutor's verdict (free response). */
+export function isVerdictGradedTool(name: string): boolean {
+	return name === "explain" || name === ERROR_HUNT_TOOL;
+}
+
+// ─── the teacher's error hunt (fork, Wave 2 — docs/deep-rigor.md, EH1) ──────
+
+const errorHuntFaultCategoryField = Type.Union(
+	[
+		Type.Literal("silent-hypothesis"),
+		Type.Literal("logic-quantifier-flip"),
+		Type.Literal("boundary-edge-case"),
+		Type.Literal("bias-confounding"),
+		Type.Literal("algebraic-execution"),
+	],
+	{
+		description:
+			"Flawed only, REQUIRED then — the class of the first break: silent-hypothesis (a domain violation or unchecked " +
+			"hypothesis), logic-quantifier-flip (a flipped quantifier, reversed implication, causal fallacy), boundary-edge-case " +
+			"(an edge case, extreme, off-by-one), bias-confounding (selection bias, confounding, unwarranted extrapolation), " +
+			"algebraic-execution (an invalid manipulation, code semantics, units).",
+	},
+);
+
+/** The teacher's error_hunt schema: the required tags lead (nodeId,
+ *  intent, rung 4–6 — always a check), then the hunt itself. */
+export const errorHuntInputObject = Type.Object({
+	nodeId: explainInputObject.properties.nodeId,
+	intent: teachIntentRequiredField,
+	rung: Type.Integer({
+		minimum: ERROR_HUNT_RUNG_MIN,
+		maximum: TEACH_RUNG_MAX,
+		description:
+			"REQUIRED — the rung, 4–6: 4 = find the first broken line and name its class; 5–6 = also write a minimal " +
+			"counterexample and a minimal repair (set minimalCounterexample and minimalRepair on a flawed hunt).",
+	}),
+	claim: Type.String({ description: "The claim proved or the problem solved by the worked solution (Markdown, LaTeX)." }),
+	lines: Type.Array(Type.String(), {
+		minItems: ERROR_HUNT_LINES_MIN,
+		maxItems: ERROR_HUNT_LINES_MAX,
+		description: `The worked solution, ${ERROR_HUNT_LINES_MIN}–${ERROR_HUNT_LINES_MAX} lines, one atomic checkable step each, no numbering (the learner sees L1, L2, …). Plausible from start to end.`,
+	}),
+	isSolid: Type.Boolean({
+		description: "True when EVERY line is valid — a counterintuitive but sound solution. Pose solid hunts too (about one in four): a hunt that always has a bug teaches suspicion, not rigor.",
+	}),
+	firstBreakIndex: Type.Optional(
+		Type.Integer({ minimum: 0, description: "Flawed only, REQUIRED then — the 0-based index of the FIRST line where validity breaks (every earlier line valid)." }),
+	),
+	faultCategory: Type.Optional(errorHuntFaultCategoryField),
+	breakExplanation: Type.String({ description: "Why the first broken line breaks — or, for a solid hunt, why the suspicious-looking step holds. Never shown before the answer." }),
+	minimalCounterexample: Type.Optional(Type.String({ description: "Flawed, rung 5–6: the smallest case that breaks the first broken line." })),
+	minimalRepair: Type.Optional(Type.String({ description: "Flawed, rung 5–6: the smallest change that makes the solution valid." })),
+	irrecoverableThesis: Type.Optional(Type.Boolean({ description: "Flawed only: the claim itself is false, so no repair saves it." })),
+	cleanVersion: Type.String({ description: "The complete valid (repaired) solution — always shown at the close, more prominent than the broken line." }),
+	bugSlug: Type.Optional(Type.String({ description: "Flawed only: a short kebab-case slug of the planted bug (e.g. drop-domain-restriction); reuse one from <learner_mastery> when it is the learner's own bug." })),
+	hints: teachHintsField,
+	gap: teachGapField,
+	source: teachSourceField,
+});
+
+/** The DISPLAY parse for persisted error_hunt calls (tool-parts.ts):
+ *  lenient over the tags, strict over the hunt's own shape. */
+export const errorHuntDisplayInputSchema = Type.Object({
+	claim: Type.String(),
+	lines: Type.Array(Type.String()),
+	isSolid: Type.Boolean(),
+	firstBreakIndex: Type.Optional(Type.Integer()),
+	faultCategory: Type.Optional(Type.String()),
+	breakExplanation: Type.String(),
+	minimalCounterexample: Type.Optional(Type.String()),
+	minimalRepair: Type.Optional(Type.String()),
+	irrecoverableThesis: Type.Optional(Type.Boolean()),
+	cleanVersion: Type.String(),
+	bugSlug: Type.Optional(Type.String()),
+	rung: Type.Optional(Type.Integer()),
+	hints: Type.Optional(Type.Array(Type.String())),
+});
 
 /** The TEACHER's quiz declaration (base + the position field). */
 export const quizInputSchema = quizInputObject;
@@ -712,7 +872,22 @@ export interface QuestionData {
 	/** Fork: the teach call's progressive hints (questionHints), revealed
 	 *  one at a time on request. Absent when the call carries none. */
 	hints?: string[];
+	/** Fork, Wave 2: an error hunt (explain-shaped; docs/deep-rigor.md). The
+	 *  spec is the key — never sent to the client before answering. */
+	errorHunt?: { spec: ErrorHuntSpec; rung?: number };
 	createdAt: string;
+}
+
+/** What an answered error hunt keeps: the pick and its zero-token grade
+ *  (Acts 1–2a); the prose of Acts 2b–3 rides `text`. */
+export interface QuestionErrorHuntAnswer extends Omit<ErrorHuntGrade, "missClass"> {
+	pick: ErrorHuntPick;
+	/** The picked line's id (`L3`) or "solid". */
+	pickLabel: string;
+	isSolid: boolean;
+	/** The planted first break's id. */
+	firstBreak?: string;
+	missClass?: ErrorHuntGrade["missClass"];
 }
 
 /** The learner's answer — full structured record, stored in `lh_question_answered`.
@@ -764,6 +939,8 @@ export interface QuestionAnswerData {
 	 *  before answering, of how many it carried. Absent when none was opened. */
 	hintsRevealed?: number;
 	hintsTotal?: number;
+	/** Fork, Wave 2: an error hunt's pick and its grade (docs/deep-rigor.md). */
+	errorHunt?: QuestionErrorHuntAnswer;
 	dismissed?: boolean;
 	answeredAt: string;
 }
@@ -795,6 +972,8 @@ export interface AnswerRequest {
 	attachments?: readonly string[];
 	/** Fork: how many progressive hints the learner opened before answering. */
 	hintsRevealed?: number;
+	/** Fork, Wave 2: an error hunt's pick (docs/deep-rigor.md). */
+	errorHuntPick?: ErrorHuntPick;
 }
 
 /** The confidence slider's snap stops (owner, 2026-10-01): raw probability
@@ -827,6 +1006,8 @@ export interface QuestionFormDraft {
 	/** Fork: the field's attached images by name (docs/images.md): "Your
 	 *  thinking" in select modes, "Your answer" in text mode. */
 	attachments?: readonly string[];
+	/** Fork, Wave 2: an error hunt's pick (docs/deep-rigor.md). */
+	errorHuntPick?: ErrorHuntPick;
 }
 
 export interface QuestionDraft {
@@ -1111,6 +1292,8 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		// No client grading — the model grades in its reply, against the
 		// commitment. The commitment snapshots for the reveal + rendering.
 		base.committed = qd.committedAnswer;
+		// Fork, Wave 2: an error hunt grades its pick here, zero tokens.
+		if (qd.errorHunt && req.errorHuntPick && !base.dontKnow) base.errorHunt = errorHuntAnswerOf(qd.errorHunt.spec, req.errorHuntPick, qd.errorHunt.rung);
 	}
 	// Fork: progressive hints — recorded only when the learner opened some,
 	// clamped to what the question carried.
@@ -1121,6 +1304,13 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		base.hintsTotal = hintsTotal;
 	}
 	return base;
+}
+
+/** An error hunt's answer record: the pick, its label and its grade. */
+export function errorHuntAnswerOf(spec: ErrorHuntSpec, pick: ErrorHuntPick, rung?: number): QuestionErrorHuntAnswer {
+	const grade = gradeErrorHuntAnswer(spec, pick, rung);
+	const firstBreak = errorHuntFirstBreakId(spec);
+	return { ...grade, pick, pickLabel: errorHuntPickLabel(spec, pick), isSolid: spec.isSolid, ...(firstBreak ? { firstBreak } : {}) };
 }
 
 /**
@@ -1179,6 +1369,22 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 	if (typeof ad.hintsRevealed === "number" && ad.hintsRevealed > 0) {
 		out.hintsRevealed = ad.hintsRevealed;
 		if (typeof ad.hintsTotal === "number") out.hintsTotal = ad.hintsTotal;
+	}
+	// Fork, Wave 2: the hunt's pick and its zero-token grade; the tutor
+	// grades the prose (text) and records the verdict.
+	const hunt = ad.errorHunt;
+	if (hunt && typeof hunt === "object" && typeof hunt.pickLabel === "string") {
+		out.errorHunt = {
+			pick: hunt.pickLabel,
+			...(hunt.pick?.kind === "line" && hunt.pick.category ? { category: hunt.pick.category } : {}),
+			grade: hunt.outcome,
+			located: hunt.located,
+			...(hunt.categoryCorrect !== undefined ? { categoryCorrect: hunt.categoryCorrect } : {}),
+			...(hunt.falsePositive ? { falsePositive: true } : {}),
+			...(hunt.falseNegative ? { falseNegative: true } : {}),
+			...(hunt.lateBy ? { lateBy: hunt.lateBy } : {}),
+			...(hunt.needsOpenGrade ? { needsOpenGrade: true } : {}),
+		};
 	}
 	return out;
 }

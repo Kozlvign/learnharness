@@ -320,7 +320,18 @@ export interface MasteryEvent {
 	/** The miss's autopsy (bugs.ts): never changes the replay, only the bug
 	 *  library, the confusable pairs and the reconsolidation queue. */
 	autopsy?: MasteryAutopsy;
+	/** The deep-rigor activity the evidence came from (docs/deep-rigor.md);
+	 *  never changes the replay. */
+	activityTag?: MasteryActivityTag;
+	/** An error hunt's planted first break (its line id, `L3`). */
+	firstBreak?: string;
+	/** An error hunt that flagged a solid solution as wrong. */
+	falsePositive?: boolean;
 }
+
+/** The deep-rigor activities a piece of evidence can be tagged with. */
+export const MASTERY_ACTIVITY_TAGS = ["error_hunt", "viva_voce", "protege"] as const;
+export type MasteryActivityTag = (typeof MASTERY_ACTIVITY_TAGS)[number];
 
 /** The longest answer time kept (an hour: anything longer is a forgotten tab). */
 export const MASTERY_ELAPSED_MS_MAX = 3_600_000;
@@ -409,6 +420,11 @@ export function parseMasteryEvent(raw: unknown): MasteryEvent | null {
 	if (triageSubtype) event.triageSubtype = triageSubtype;
 	const autopsy = parseMasteryAutopsy(r.autopsy);
 	if (autopsy) event.autopsy = autopsy;
+	const activityTag = member(MASTERY_ACTIVITY_TAGS, r.activityTag);
+	if (activityTag) event.activityTag = activityTag;
+	const firstBreak = shortString(r.firstBreak, 20);
+	if (firstBreak) event.firstBreak = firstBreak;
+	if (r.falsePositive === true) event.falsePositive = true;
 	return event;
 }
 

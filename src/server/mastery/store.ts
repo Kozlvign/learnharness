@@ -55,6 +55,7 @@ import {
 	type MasteryEvent,
 	type MasteryEventDraft,
 	type MasteryRetest,
+	type MasteryStage,
 } from "../../core/mastery/contract.ts";
 import { buildMasteryDag, graphDagEdges, type MasteryDag, type MasteryDagEdge } from "../../core/mastery/dag.ts";
 import { fireEdgeWeight } from "../../core/mastery/fire.ts";
@@ -1287,6 +1288,22 @@ export function readWorkedExampleScaffold(
 	} catch (err) {
 		console.error("[mastery] could not read the worked-example scaffold:", err);
 		return null;
+	}
+}
+
+/** A plan node's mastery stage, or undefined when the ledger is off or
+ *  knows nothing of it (fork, Wave 2 — the error hunt's EH1 gate). */
+export function readPlanNodeStage(
+	record: Pick<ChatRecord, "id">,
+	nodeId: string,
+	sources: MasterySources = DEFAULT_MASTERY_SOURCES,
+): MasteryStage | undefined {
+	try {
+		if (!readMasterySettings().enabled) return undefined;
+		return masterySnapshot(sources).states.get(planEntityKey(record.id, nodeId))?.stage;
+	} catch (err) {
+		console.error("[mastery] could not read the node's stage:", err);
+		return undefined;
 	}
 }
 

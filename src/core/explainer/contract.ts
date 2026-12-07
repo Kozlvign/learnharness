@@ -10,6 +10,7 @@
 import type { AnkiCardDraft } from "../anki/contract.ts";
 import { speechTextFromMarkdown, type SpeechLocale } from "../tts-text.ts";
 import { safeMathProblems } from "./safe-math.ts";
+import { parseVariationExplainer, variationAnkiDraft, variationProblems, type VariationExplainer } from "./variation.ts";
 
 export const EXPLAINER_TOOL = "explainer";
 export const EXPLAINERS_HEADER = "x-learnharness-explainers";
@@ -22,6 +23,8 @@ export const EXPLAINER_KINDS = [
 	"analogy",
 	"puzzle",
 	"sandbox",
+	// Fork, Wave 2 (docs/deep-rigor.md): minimal-pair variation sets.
+	"variation",
 ] as const;
 
 export type ExplainerKind = (typeof EXPLAINER_KINDS)[number];
@@ -35,6 +38,7 @@ export const RECAST_KINDS = [
 	"stepper",
 	"chalkboard",
 	"sandbox",
+	"variation",
 ] as const;
 
 export type RecastTargetKind = (typeof RECAST_KINDS)[number];
@@ -238,7 +242,8 @@ export type ExplainerData =
 	| StepperExplainer
 	| AnalogyExplainer
 	| PuzzleExplainer
-	| SandboxExplainer;
+	| SandboxExplainer
+	| VariationExplainer;
 
 export interface StoredRecast {
 	targetKind: RecastTargetKind;
@@ -274,6 +279,7 @@ export function explainerKindLabel(kind: ExplainerKind): string {
 		case "analogy": return "Analogy";
 		case "puzzle": return "Build it";
 		case "sandbox": return "Mini-sandbox";
+		case "variation": return "Variations";
 	}
 }
 
@@ -532,6 +538,8 @@ export function parseExplainer(raw: unknown): ExplainerData | null {
 				...(mission ? { mission } : {}),
 			};
 		}
+		case "variation":
+			return parseVariationExplainer(raw, base);
 	}
 }
 
@@ -567,6 +575,10 @@ export function explainerProblems(raw: unknown): string[] {
 			case "sandbox":
 				problems.push("sandbox needs preset, 1–3 params (id, label, min < max, step > 0, initial), 1–4 series, and liveReadoutTemplate.");
 				break;
+			case "variation":
+				problems.push(...variationProblems(raw));
+				if (problems.length === 0) problems.push("variation needs baseCase, invariantContext, 2–5 predictionChips, and 3–5 variants (changedIngredient, variant, correctChipIndex, reveal).");
+				break;
 		}
 		return problems;
 	}
@@ -596,6 +608,8 @@ export function explainerProblems(raw: unknown): string[] {
 			}
 		}
 	}
+
+	if (parsed.kind === "variation") problems.push(...variationProblems(raw));
 
 	if (parsed.kind === "sandbox") {
 		const paramIds = new Set(parsed.params.map((p) => p.id));
@@ -708,6 +722,8 @@ export function explainerAnkiDraft(data: ExplainerData): AnkiCardDraft {
 				why: data.core,
 				pitfall: "",
 			};
+		case "variation":
+			return variationAnkiDraft(data);
 	}
 }
 

@@ -2,7 +2,8 @@
 
 import { ChevronRightIcon, ClipboardCheckIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
-import { parseProbeDoneInput, type ProbeDoneResult } from "@/src/core";
+import { parseKstFrontier, parseProbeDoneInput, type ProbeDoneResult } from "@/src/core";
+import { KstFrontierMap, kstBadgeText } from "./kst-frontier-map";
 
 /**
  * The probe conclusion card (docs/archive/probe-teach-split.md §2): renders the
@@ -40,6 +41,9 @@ export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unkn
 	// branch below still reads output.error.
 	const assessment = input?.assessment;
 	const strands = assessment && Array.isArray(assessment.strands) ? assessment.strands : null;
+	// Fork, Wave 2 (docs/deep-rigor.md, KST): the adaptive probe's map,
+	// parsed — transcripts outlive code.
+	const kst = output?.ok ? parseKstFrontier(output.kstFrontier) : null;
 
 	const heading = <>
 		<ClipboardCheckIcon className="size-3.5 text-primary" />
@@ -63,7 +67,12 @@ export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unkn
 		<details data-testid="probe-done-card" className="group my-3 overflow-hidden rounded-xl border bg-card/60">
 			<summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl p-3 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent/40 group-open:rounded-b-none group-open:border-b [&::-webkit-details-marker]:hidden">
 				{heading}
-				<span className="ml-auto shrink-0 font-normal normal-case tracking-normal text-muted-foreground/70">
+				{kst && (
+					<span data-testid="kst-badge" className="ml-auto hidden shrink-0 rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 font-normal normal-case tracking-normal text-primary sm:inline">
+						{kstBadgeText(kst)}
+					</span>
+				)}
+				<span className={`${kst ? "" : "ml-auto "}shrink-0 font-normal normal-case tracking-normal text-muted-foreground/70`}>
 					{strands.length} strand{strands.length === 1 ? "" : "s"}
 				</span>
 				<ChevronRightIcon className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
@@ -80,6 +89,7 @@ export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unkn
 						<ToolContentResponse className="text-sm text-muted-foreground">{assessment.summary}</ToolContentResponse>
 					</div>
 				)}
+				{kst && <KstFrontierMap summary={kst} />}
 			</div>
 		</details>
 	);

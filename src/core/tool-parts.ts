@@ -29,7 +29,8 @@
 
 import { Value } from "typebox/value";
 import type { TSchema } from "typebox";
-import { quizDisplayInputSchema, askInputSchema, askOptionProblems, quizInputProblems, explainInputProblems, explainDisplayInputSchema, type AskToolInput, type QuizToolInput, type ExplainToolInput } from "./question-core.ts";
+import { quizDisplayInputSchema, askInputSchema, askOptionProblems, quizInputProblems, explainInputProblems, explainDisplayInputSchema, errorHuntDisplayInputSchema, type AskToolInput, type QuizToolInput, type ExplainToolInput } from "./question-core.ts";
+import { ERROR_HUNT_TOOL, errorHuntReferenceText, errorHuntSpecOfCall, type ErrorHuntCallInput, type ErrorHuntSpec } from "./questions/error-hunt-core.ts";
 import { healEncodedArguments } from "./argument-heal.ts";
 import { probeDoneInputSchema, type ProbeDoneInput } from "./contracts/probe.ts";
 import { readPluginQuestionSnapshot, type PluginQuestionSnapshot } from "./plugin-questions.ts";
@@ -121,12 +122,43 @@ export function parseExplainInput(input: unknown): ExplainToolInput | undefined 
 	return cleaned;
 }
 
+/** A teach error hunt as the explain-shaped dock reads it (fork, Wave 2 —
+ *  docs/deep-rigor.md): the claim is the question, the reference is the
+ *  commitment, and the spec rides along for the line picker. */
+export interface ErrorHuntDisplayInput {
+	question: string;
+	correctAnswer: string;
+	type: "check";
+	details?: string;
+	rung?: number;
+	hints?: string[];
+	errorHunt: ErrorHuntSpec;
+}
+
+/** Error-hunt parse for DISPLAY: the display schema, then the hunt's
+ *  cross-field rules (a flawed hunt names its first break and its class). */
+export function parseErrorHuntInput(input: unknown): ErrorHuntDisplayInput | undefined {
+	const cleaned = boundaryParse<ErrorHuntCallInput & { rung?: number; hints?: string[] }>(errorHuntDisplayInputSchema, healEncodedArguments(input, errorHuntDisplayInputSchema));
+	if (!cleaned) return undefined;
+	const spec = errorHuntSpecOfCall(cleaned);
+	if (!spec) return undefined;
+	return {
+		question: spec.claim,
+		correctAnswer: errorHuntReferenceText(spec),
+		type: "check",
+		...(cleaned.rung !== undefined ? { rung: cleaned.rung } : {}),
+		...(cleaned.hints ? { hints: cleaned.hints } : {}),
+		errorHunt: spec,
+	};
+}
+
 /** One display-validity decision for dock authority and recovery. Does not
  * mutate the recorded input or invent missing authoring fields. */
-export function parseQuestionInput(tool: string, input: unknown): QuizToolInput | AskToolInput | ExplainToolInput | undefined {
+export function parseQuestionInput(tool: string, input: unknown): QuizToolInput | AskToolInput | ExplainToolInput | ErrorHuntDisplayInput | undefined {
 	switch (tool) {
 		case "quiz": case "probe": return parseQuizInput(input);
 		case "explain": case "recall": return parseExplainInput(input);
+		case ERROR_HUNT_TOOL: return parseErrorHuntInput(input);
 		case "ask_user_question": return parseAskInput(input);
 		default: return undefined;
 	}

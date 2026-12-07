@@ -50,6 +50,8 @@ import {
 	type QuestionRunView,
 } from "./api";
 import { cardHasAnswer, emptyCardState, QuestionCard, type CardState } from "./question-card";
+import { errorHuntNextStep } from "./error-hunt-solver";
+import { pickErrorHuntLine } from "./error-hunt-picker";
 import { GateGapList } from "./gate-gap-list";
 import { QuestionSideChat } from "./question-side-chat";
 import { RunReport } from "./run-report";
@@ -67,6 +69,11 @@ function cardFromDraft(draft: QuestionRunDraft): CardState {
 	if (draft.answer.kind === "tf") state.tf = draft.answer.value;
 	if (draft.answer.kind === "open") state.text = draft.answer.text;
 	if (draft.answer.kind === "dontKnow") state.dontKnow = true;
+	if (draft.answer.kind === "error_hunt") {
+		state.huntPick = draft.answer.pick;
+		state.huntCounterexample = draft.answer.counterexample ?? "";
+		state.huntRepair = draft.answer.repair ?? "";
+	}
 	return {
 		...state,
 		...(draft.confidence ? { confidence: draft.confidence } : {}),
@@ -81,7 +88,20 @@ function answerOf(question: QuestionRecord, state: CardState): QuestionAnswer | 
 	if (state.dontKnow) return { kind: "dontKnow" };
 	if (question.kind === "mcq") return state.optionId ? { kind: "mcq", optionId: state.optionId } : null;
 	if (question.kind === "tf") return state.tf === undefined ? null : { kind: "tf", value: state.tf };
+	if (question.kind === "error_hunt") {
+		if (!state.huntPick) return null;
+		const counterexample = state.huntCounterexample?.trim();
+		const repair = state.huntRepair?.trim();
+		return { kind: "error_hunt", pick: state.huntPick, ...(counterexample ? { counterexample } : {}), ...(repair ? { repair } : {}) };
+	}
 	return { kind: "open", text: state.text };
+}
+
+/** Fork, Wave 2: "Check my pick" from the keyboard (error-hunt-solver.tsx). */
+function checkHunt(question: QuestionRecord, state: CardState, patchCard: (patch: Partial<CardState>) => void, submit: () => Promise<void>): void {
+	const step = errorHuntNextStep(question, state);
+	if (step === "compare") patchCard({ solutionShown: true, stepsShown: 0 });
+	else if (step === "submit") void submit();
 }
 
 function isTyping(target: EventTarget | null): boolean {
@@ -220,7 +240,7 @@ export function QuestionRunner({
 	const patchCard = useCallback((patch: Partial<CardState>) => {
 		if (!question) return;
 		const questionId = question.id;
-		if ("optionId" in patch || "tf" in patch || "text" in patch || "dontKnow" in patch || "confidence" in patch || "topicRevealed" in patch) dirty.current.add(questionId);
+		if ("optionId" in patch || "tf" in patch || "text" in patch || "dontKnow" in patch || "confidence" in patch || "topicRevealed" in patch || "huntPick" in patch || "huntCounterexample" in patch || "huntRepair" in patch) dirty.current.add(questionId);
 		setError(null);
 		setCards((prev) => ({ ...prev, [questionId]: { ...(prev[questionId] ?? emptyCardState()), ...patch } }));
 	}, [question]);
@@ -231,7 +251,7 @@ export function QuestionRunner({
 		return {
 			questionId: target.id,
 			answer,
-			...(card.selfGrade && answer.kind === "open" ? { selfGrade: card.selfGrade } : {}),
+			...(card.selfGrade && (answer.kind === "open" || answer.kind === "error_hunt") ? { selfGrade: card.selfGrade } : {}),
 			...(card.confidence && answer.kind !== "dontKnow" ? { confidence: card.confidence } : {}),
 			hintsRevealed: card.hintsRevealed,
 			glossaryReveals: card.glossaryReveals,
@@ -408,9 +428,12 @@ export function QuestionRunner({
 		setAiGrading(true);
 		setError(null);
 		try {
+			const huntAnswer = question.kind === "error_hunt" ? answerOf(question, card) : null;
 			const result = await aiGradeOpenApi(runId, {
 				questionId: question.id,
 				answerText: card.text,
+				// Fork, Wave 2: an error hunt sends its pick and prose (docs/deep-rigor.md).
+				...(huntAnswer?.kind === "error_hunt" ? { answer: huntAnswer } : {}),
 				...(card.attachments && card.attachments.length > 0 ? { attachments: card.attachments } : {}),
 				...(card.confidence ? { confidence: card.confidence } : {}),
 				hintsRevealed: card.hintsRevealed,
@@ -489,6 +512,7 @@ export function QuestionRunner({
 				if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !k.attempt) {
 					event.preventDefault();
 					if (k.question.kind === "open" && !k.examPending && !k.state.solutionShown) k.patchCard({ solutionShown: true, stepsShown: 0 });
+					else if (k.question.kind === "error_hunt" && !k.examPending && !k.state.solutionShown) checkHunt(k.question, k.state, k.patchCard, k.submit);
 					else void k.submit();
 				}
 				return;
@@ -510,6 +534,7 @@ export function QuestionRunner({
 				event.preventDefault();
 				if (graded) void k.goTo(k.index + 1);
 				else if (k.question.kind === "open" && !k.examPending && !k.state.solutionShown) k.patchCard({ solutionShown: true, stepsShown: 0 });
+				else if (k.question.kind === "error_hunt" && !k.examPending && !k.state.solutionShown) checkHunt(k.question, k.state, k.patchCard, k.submit);
 				else void k.submit();
 				return;
 			}
@@ -539,6 +564,12 @@ export function QuestionRunner({
 			if (k.question.kind === "tf") {
 				if (key === "C" || key === "T") k.patchCard({ tf: true, dontKnow: false });
 				if (key === "E" || key === "F") k.patchCard({ tf: false, dontKnow: false });
+			}
+			// Fork, Wave 2: an error hunt's lines (1–6) and "solid" (S).
+			if (k.question.kind === "error_hunt" && !k.state.solutionShown) {
+				const lines = k.question.errorHunt?.lines.length ?? 0;
+				if (/^[1-6]$/.test(key) && Number(key) <= lines) k.patchCard({ huntPick: pickErrorHuntLine(k.state.huntPick, Number(key) - 1), dontKnow: false });
+				if (key === "S") k.patchCard({ huntPick: { kind: "solid" }, dontKnow: false });
 			}
 		};
 		window.addEventListener("keydown", onKey);
@@ -760,7 +791,7 @@ export function QuestionRunner({
 									onToggleFlag={() => void toggleFlag()}
 									onMissClass={(missClass) => void changeMissClass(missClass)}
 									aiGrading={aiGrading}
-									onAiGrade={question.kind === "open" && !examPending ? () => void runAiGrade() : undefined}
+									onAiGrade={(question.kind === "open" || question.kind === "error_hunt") && !examPending ? () => void runAiGrade() : undefined}
 									onOverrideGrade={(next) => void overrideOpenGrade(next)}
 									sideChatOpen={sideChatFor === question.id}
 									onToggleSideChat={!examPending ? () => setSideChatFor((curr) => (curr === question.id ? null : question.id)) : undefined}
@@ -773,6 +804,7 @@ export function QuestionRunner({
 									onSaveAutopsy={saveAutopsy}
 									{...(view.bugSlugs ? { bugSlugs: view.bugSlugs } : {})}
 									keyTitles={view.titles}
+									{...(view.stages?.[question.id] ? { stage: view.stages[question.id] } : {})}
 								/>
 								{sideChatFor === question.id && (
 									<QuestionSideChat

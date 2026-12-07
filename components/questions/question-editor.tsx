@@ -9,10 +9,14 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 import {
+	ERROR_HUNT_FAULT_CATEGORIES,
+	ERROR_HUNT_LINES_MAX,
+	ERROR_HUNT_LINES_MIN,
 	MISS_CLASSES,
 	OPTION_LETTERS,
 	QUESTION_DIFFICULTIES,
 	QUESTION_HINTS_MAX,
+	QUESTION_KINDS,
 	QUESTION_LINKS_MAX,
 	QUESTION_OPTIONS_MAX,
 	QUESTION_OPTIONS_MIN,
@@ -21,6 +25,7 @@ import {
 	QUESTION_STEPS_MAX,
 	TRIAGE_SUBTYPES,
 	type BankQuestionKind,
+	type ErrorHuntFaultCategory,
 	type MissClass,
 	type QuestionDifficulty,
 	type QuestionRecord,
@@ -35,6 +40,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { createQuestionApi, createTopicApi, searchLinksApi, updateQuestionApi, type MasteryLinkOption } from "./api";
+import { FAULT_CATEGORY_LABEL } from "./error-hunt-picker";
 import { DIFFICULTY_LABEL, KIND_LABEL, MISS_LABEL, RUNG_LABEL, TRIAGE_SUBTYPE_DETAIL, TRIAGE_SUBTYPE_LABEL } from "./labels";
 import { flattenTopics } from "./topics";
 
@@ -46,6 +52,42 @@ interface OptionDraft {
 	missClass: MissClass | "";
 }
 
+interface ErrorHuntEditorDraft {
+	claim: string;
+	lines: Array<{ id: string; label: string; content: string }>;
+	isSolid: boolean;
+	firstBreakIndex: number;
+	faultCategory: ErrorHuntFaultCategory;
+	breakExplanation: string;
+	minimalCounterexample: string;
+	minimalRepair: string;
+	irrecoverableThesis: boolean;
+	cleanVersion: string;
+	bugSlug: string;
+	missClass: MissClass | "";
+}
+
+function blankErrorHunt(): ErrorHuntEditorDraft {
+	return {
+		claim: "",
+		lines: [
+			{ id: "L1", label: "", content: "" },
+			{ id: "L2", label: "", content: "" },
+			{ id: "L3", label: "", content: "" },
+		],
+		isSolid: false,
+		firstBreakIndex: 1,
+		faultCategory: "silent-hypothesis",
+		breakExplanation: "",
+		minimalCounterexample: "",
+		minimalRepair: "",
+		irrecoverableThesis: false,
+		cleanVersion: "",
+		bugSlug: "",
+		missClass: "",
+	};
+}
+
 interface EditorDraft {
 	kind: BankQuestionKind;
 	stem: string;
@@ -53,6 +95,7 @@ interface EditorDraft {
 	tfAnswer: boolean | null;
 	tfExplanation: string;
 	tfMissClass: MissClass | "";
+	errorHunt: ErrorHuntEditorDraft;
 	answer: string;
 	steps: Array<{ label: string; detail: string }>;
 	hints: string[];
@@ -88,6 +131,7 @@ function draftOf(question: QuestionRecord | null, topicId?: string): EditorDraft
 			tfAnswer: null,
 			tfExplanation: "",
 			tfMissClass: "",
+			errorHunt: blankErrorHunt(),
 			answer: "",
 			steps: [],
 			hints: [],
@@ -113,6 +157,22 @@ function draftOf(question: QuestionRecord | null, topicId?: string): EditorDraft
 		tfAnswer: question.tf ? question.tf.answer : null,
 		tfExplanation: question.tf?.explanation ?? "",
 		tfMissClass: question.tf?.missClass ?? "",
+		errorHunt: question.errorHunt
+			? {
+				claim: question.errorHunt.claim,
+				lines: question.errorHunt.lines.map((line, i) => ({ id: line.id || `L${i + 1}`, label: line.label ?? "", content: line.content })),
+				isSolid: question.errorHunt.isSolid,
+				firstBreakIndex: question.errorHunt.firstBreakIndex ?? 0,
+				faultCategory: question.errorHunt.faultCategory ?? "silent-hypothesis",
+				breakExplanation: question.errorHunt.breakExplanation,
+				minimalCounterexample: question.errorHunt.minimalCounterexample ?? "",
+				minimalRepair: question.errorHunt.minimalRepair ?? "",
+				irrecoverableThesis: question.errorHunt.irrecoverableThesis === true,
+				cleanVersion: question.errorHunt.cleanVersion,
+				bugSlug: question.errorHunt.bugSlug ?? "",
+				missClass: question.errorHunt.missClass ?? "",
+			}
+			: blankErrorHunt(),
 		answer: question.answer ?? "",
 		steps: question.steps?.map((step) => ({ ...step })) ?? [],
 		hints: [...question.hints],
@@ -148,6 +208,28 @@ function bodyOf(draft: EditorDraft): Record<string, unknown> {
 			: null,
 		tf: draft.kind === "tf" && draft.tfAnswer !== null
 			? { answer: draft.tfAnswer, ...(draft.tfExplanation.trim() ? { explanation: draft.tfExplanation } : {}), ...(draft.tfMissClass ? { missClass: draft.tfMissClass } : {}) }
+			: null,
+		errorHunt: draft.kind === "error_hunt"
+			? {
+				claim: draft.errorHunt.claim.trim() || draft.stem.trim(),
+				lines: draft.errorHunt.lines.map((line, i) => ({
+					id: `L${i + 1}`,
+					...(line.label.trim() ? { label: line.label.trim() } : {}),
+					content: line.content,
+				})),
+				isSolid: draft.errorHunt.isSolid,
+				...(!draft.errorHunt.isSolid ? {
+					firstBreakIndex: Math.max(0, Math.min(draft.errorHunt.lines.length - 1, draft.errorHunt.firstBreakIndex)),
+					faultCategory: draft.errorHunt.faultCategory,
+					...(draft.errorHunt.irrecoverableThesis ? { irrecoverableThesis: true } : {}),
+					...(draft.errorHunt.bugSlug.trim() ? { bugSlug: draft.errorHunt.bugSlug.trim().toLowerCase() } : {}),
+					...(draft.errorHunt.missClass ? { missClass: draft.errorHunt.missClass } : {}),
+				} : {}),
+				breakExplanation: draft.errorHunt.breakExplanation,
+				...(draft.errorHunt.minimalCounterexample.trim() ? { minimalCounterexample: draft.errorHunt.minimalCounterexample } : {}),
+				...(draft.errorHunt.minimalRepair.trim() ? { minimalRepair: draft.errorHunt.minimalRepair } : {}),
+				cleanVersion: draft.errorHunt.cleanVersion,
+			}
 			: null,
 		answer: draft.answer,
 		steps: draft.steps.filter((step) => step.label.trim() || step.detail.trim()),
@@ -226,9 +308,19 @@ export function QuestionEditor({ question, topics, linkTitles, defaultTopicId, o
 			</div>
 			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
 				<Field label="Type">
-					<div className="flex gap-1.5" role="radiogroup" aria-label="Type">
-						{(["mcq", "tf", "open"] as const).map((kind) => (
-							<Chip key={kind} active={draft.kind === kind} onClick={() => set({ kind })} testId={`editor-kind-${kind}`}>{KIND_LABEL[kind]}</Chip>
+					<div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Type">
+						{QUESTION_KINDS.map((kind) => (
+							<Chip
+								key={kind}
+								active={draft.kind === kind}
+								onClick={() => set({
+									kind,
+									...(kind === "error_hunt" && (draft.rung === null || draft.rung < 4) ? { rung: 4 } : {}),
+								})}
+								testId={`editor-kind-${kind}`}
+							>
+								{KIND_LABEL[kind]}
+							</Chip>
 						))}
 					</div>
 				</Field>
@@ -271,6 +363,10 @@ export function QuestionEditor({ question, topics, linkTitles, defaultTopicId, o
 						</Field>
 						<StepsEditor steps={draft.steps} onChange={(steps) => set({ steps })} />
 					</>
+				)}
+
+				{draft.kind === "error_hunt" && (
+					<ErrorHuntEditor value={draft.errorHunt} onChange={(errorHunt) => set({ errorHunt })} />
 				)}
 
 				<Field label={`Hints (up to ${QUESTION_HINTS_MAX})`} hint="Least revealing first.">
@@ -582,6 +678,142 @@ function LinkPicker({ links, titles, onChange, onTitles }: { links: string[]; ti
 					))}
 				</ul>
 			)}
+		</div>
+	);
+}
+
+function ErrorHuntEditor({ value, onChange }: { value: ErrorHuntEditorDraft; onChange(next: ErrorHuntEditorDraft): void }) {
+	const set = (patch: Partial<ErrorHuntEditorDraft>) => onChange({ ...value, ...patch });
+	const updateLine = (index: number, patch: Partial<ErrorHuntEditorDraft["lines"][number]>) =>
+		set({ lines: value.lines.map((line, i) => (i === index ? { ...line, ...patch } : line)) });
+	const addLine = () => {
+		if (value.lines.length >= ERROR_HUNT_LINES_MAX) return;
+		set({ lines: [...value.lines, { id: `L${value.lines.length + 1}`, label: "", content: "" }] });
+	};
+	const removeLine = (index: number) => {
+		if (value.lines.length <= ERROR_HUNT_LINES_MIN) return;
+		const next = value.lines.filter((_, i) => i !== index).map((line, i) => ({ ...line, id: `L${i + 1}` }));
+		set({ lines: next, firstBreakIndex: Math.min(value.firstBreakIndex, next.length - 1) });
+	};
+
+	return (
+		<div data-testid="editor-error-hunt" className="flex flex-col gap-4 rounded-lg border border-border/80 bg-muted/20 p-3.5">
+			<Field label="Claim or problem" hint="Defaults to the statement above if left empty.">
+				<Input value={value.claim} onChange={(e) => set({ claim: e.target.value })} placeholder="Claim being proved or problem being solved" />
+			</Field>
+			<Field label={`Solution lines (${ERROR_HUNT_LINES_MIN}–${ERROR_HUNT_LINES_MAX})`} hint="One atomic, checkable move per line.">
+				<div className="flex flex-col gap-2">
+					{value.lines.map((line, index) => (
+						<div key={index} className="flex items-start gap-2 rounded-md border border-border bg-background p-2">
+							<span className="mt-2 shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">L{index + 1}</span>
+							<div className="flex min-w-0 flex-1 flex-col gap-1.5">
+								<Input
+									value={line.label}
+									onChange={(e) => updateLine(index, { label: e.target.value })}
+									placeholder="Optional step label"
+									className="h-7 text-xs"
+								/>
+								<Textarea
+									data-testid={`editor-eh-line-${index}`}
+									value={line.content}
+									onChange={(e) => updateLine(index, { content: e.target.value })}
+									rows={2}
+									placeholder="Line content (Markdown / $math$ / code)"
+									className="font-mono text-xs"
+								/>
+							</div>
+							{value.lines.length > ERROR_HUNT_LINES_MIN && (
+								<Button size="icon-sm" variant="ghost" aria-label="Remove line" onClick={() => removeLine(index)}>
+									<Trash2Icon className="size-4" />
+								</Button>
+							)}
+						</div>
+					))}
+					{value.lines.length < ERROR_HUNT_LINES_MAX && (
+						<Button size="sm" variant="ghost" className="self-start" onClick={addLine}>
+							<PlusIcon className="size-4" /> Add line
+						</Button>
+					)}
+				</div>
+			</Field>
+
+			<Field label="Verdict">
+				<div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Error hunt verdict">
+					<Chip active={!value.isSolid} onClick={() => set({ isSolid: false })} testId="editor-eh-flawed">Contains a break</Chip>
+					<Chip active={value.isSolid} onClick={() => set({ isSolid: true })} testId="editor-eh-solid">100% solid solution</Chip>
+				</div>
+			</Field>
+
+			{!value.isSolid && (
+				<div className="grid gap-3 sm:grid-cols-2">
+					<Field label="First broken line">
+						<select
+							data-testid="editor-eh-first-break"
+							value={value.firstBreakIndex}
+							onChange={(e) => set({ firstBreakIndex: Number(e.target.value) })}
+							className="h-9 rounded-md border border-border bg-background px-2 text-sm"
+						>
+							{value.lines.map((_, i) => <option key={i} value={i}>Line L{i + 1}</option>)}
+						</select>
+					</Field>
+					<Field label="Fault category">
+						<select
+							data-testid="editor-eh-fault-category"
+							value={value.faultCategory}
+							onChange={(e) => set({ faultCategory: e.target.value as ErrorHuntFaultCategory })}
+							className="h-9 rounded-md border border-border bg-background px-2 text-sm"
+						>
+							{ERROR_HUNT_FAULT_CATEGORIES.map((category) => (
+								<option key={category} value={category}>{FAULT_CATEGORY_LABEL[category]}</option>
+							))}
+						</select>
+					</Field>
+				</div>
+			)}
+
+			<Field label={value.isSolid ? "Why the solution holds" : "Why that line breaks"}>
+				<Textarea
+					data-testid="editor-eh-explanation"
+					value={value.breakExplanation}
+					onChange={(e) => set({ breakExplanation: e.target.value })}
+					rows={2}
+					className="text-sm"
+				/>
+			</Field>
+
+			{!value.isSolid && (
+				<>
+					<div className="grid gap-3 sm:grid-cols-2">
+						<Field label="Minimal counterexample (optional)" hint="Required for R5–6 open grading.">
+							<Textarea value={value.minimalCounterexample} onChange={(e) => set({ minimalCounterexample: e.target.value })} rows={2} className="text-sm" />
+						</Field>
+						<Field label="Minimal repair (optional)">
+							<Textarea value={value.minimalRepair} onChange={(e) => set({ minimalRepair: e.target.value })} rows={2} className="text-sm" />
+						</Field>
+					</div>
+					<div className="flex flex-wrap items-center gap-4 text-xs">
+						<label className="flex items-center gap-1.5 text-muted-foreground">
+							<input type="checkbox" checked={value.irrecoverableThesis} onChange={(e) => set({ irrecoverableThesis: e.target.checked })} />
+							Thesis is irrecoverable
+						</label>
+						<label className="flex items-center gap-1.5 text-muted-foreground">
+							Bug slug (optional):
+							<Input value={value.bugSlug} onChange={(e) => set({ bugSlug: e.target.value })} placeholder="e.g. divide-by-zero" className="h-7 w-44 text-xs" />
+						</label>
+						<MissClassSelect value={value.missClass} onChange={(missClass) => set({ missClass })} label="Miss class" />
+					</div>
+				</>
+			)}
+
+			<Field label="Clean repaired version" hint="Always shown at the close so the learner leaves with the valid solution.">
+				<Textarea
+					data-testid="editor-eh-clean-version"
+					value={value.cleanVersion}
+					onChange={(e) => set({ cleanVersion: e.target.value })}
+					rows={3}
+					className="font-mono text-sm"
+				/>
+			</Field>
 		</div>
 	);
 }

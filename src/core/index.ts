@@ -184,4 +184,11 @@ export * from "./questions/challenge.ts";
 export * from "./questions/report.ts";
 export * from "./questions/jobs.ts";
 export * from "./questions/triage.ts";
+// Fork, Wave 2: adversarial error hunts (docs/deep-rigor.md, EH1).
+export * from "./questions/error-hunt.ts";
 export { isCapturedFromCall } from "./questions/capture.ts";
+// Fork, Wave 2: the adaptive probe's knowledge-space map (docs/deep-rigor.md).
+export { kstNodesWith, parseKstFrontier, type KstFrontierNode, type KstFrontierSummary } from "./prober/kst-context.ts";
+export type { KstStatus } from "./prober/kst.ts";
+// Fork, Wave 2: Protégé ("Skeptical Learner") + Viva Voce + Taboo Mode.
+export * from "./protege/index.ts";

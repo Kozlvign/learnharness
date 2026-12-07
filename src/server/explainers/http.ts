@@ -36,6 +36,7 @@ const ALLOWED_EVENTS = new Set<ExplainerEventKind>([
 	"worked_example_step_completed",
 	"worked_example_step_revealed",
 	"worked_example_all_revealed",
+	"variation_completed",
 ]);
 
 function sameOrigin(request: Request): boolean {

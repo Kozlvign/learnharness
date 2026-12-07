@@ -9,6 +9,7 @@ import type { MasteryDirection, MasteryStage, MasteryTransition } from "../maste
 import type { QuestionAttempt, QuestionRecord, QuestionRun } from "./contract.ts";
 import { primaryKeyOf } from "./challenge.ts";
 import { buildTriageMetrics, type TriageRunMetrics } from "./triage.ts";
+import { errorHuntFalsePositiveRate } from "./error-hunt.ts";
 
 export interface QuestionRunTopicResult {
 	key: string;
@@ -45,6 +46,19 @@ export interface QuestionRunReport {
 	transitions: QuestionRunTransition[];
 	/** A triage sprint's perceptual metrics. */
 	triage?: TriageRunMetrics;
+	/** Fork, Wave 2 (docs/deep-rigor.md): the run's graded error hunts, the
+	 *  breaks located, and the false alarms on solid solutions. */
+	errorHunts?: QuestionRunErrorHunts;
+}
+
+export interface QuestionRunErrorHunts {
+	answered: number;
+	/** First breaks found, or solid solutions declared solid. */
+	located: number;
+	/** Hunts on solid solutions (the false-positive rate's denominator). */
+	solid: number;
+	/** Solid solutions the learner flagged as broken. */
+	falsePositives: number;
 }
 
 /** The run's last attempt per question. */
@@ -101,6 +115,16 @@ export function buildRunReport(
 	if (run.mode === "triage") {
 		const triage = buildTriageMetrics(run, questions, own);
 		if (triage) report.triage = triage;
+	}
+	const hunts = [...own.values()].flatMap((attempt) => (attempt.errorHunt ? [attempt.errorHunt] : []));
+	if (hunts.length > 0) {
+		const rate = errorHuntFalsePositiveRate(hunts);
+		report.errorHunts = {
+			answered: hunts.length,
+			located: hunts.filter((hunt) => hunt.located).length,
+			solid: rate?.solid ?? 0,
+			falsePositives: rate?.falsePositives ?? 0,
+		};
 	}
 	report.byTopic = [...topics.values()].sort((a, b) => b.incorrect + b.partial - (a.incorrect + a.partial) || a.title.localeCompare(b.title));
 	const eventQuestion = new Map<string, string>();

@@ -132,6 +132,7 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 				answers: string[];
 				other: string;
 				dismissed: boolean;
+				errorHunt: { pickLabel?: string; outcome?: string };
 		  }>
 		| undefined;
 
@@ -139,7 +140,8 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		result.toolName === "quiz" ||
 		result.toolName === "probe" ||
 		result.toolName === "explain" ||
-		result.toolName === "recall"
+		result.toolName === "recall" ||
+		result.toolName === "error_hunt"
 	) {
 		const heading =
 			result.toolName === "quiz"
@@ -148,13 +150,19 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 					? "Probe"
 					: result.toolName === "recall"
 						? "Recall"
-						: "Recall check"; // explain — the teach free-recall name
+						: result.toolName === "error_hunt"
+							? "Error hunt"
+							: "Recall check"; // explain — the teach free-recall name
 		const question = typeof out?.questionText === "string" && out.questionText ? out.questionText : "(no question text)";
 		const body = [`**Q:** ${question}`];
 		if (out?.dismissed === true) body.push("The learner skipped this check.");
 		else if (out?.dontKnow === true) body.push("The learner did not know.");
 		else if (out?.correct === true) body.push("The learner answered correctly.");
 		else if (out?.correct === false) body.push("The learner answered incorrectly.");
+		// Fork, Wave 2: an error hunt's pick and its grade.
+		if (out?.dismissed !== true && out?.dontKnow !== true && typeof out?.errorHunt?.pickLabel === "string") {
+			body.push(`The learner's pick: ${out.errorHunt.pickLabel === "solid" ? "the solution is solid" : `first break at ${out.errorHunt.pickLabel}`} (${out.errorHunt.outcome ?? "ungraded"}).`);
+		}
 		else if (typeof out?.text === "string" && out.text.trim()) body.push(`The learner answered in his own words: ${out.text.trim()}`);
 		if (typeof out?.note === "string" && out.note) body.push(`*(his thinking: ${out.note})*`);
 		return { heading, body };

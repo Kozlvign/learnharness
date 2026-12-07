@@ -18,7 +18,7 @@ import { Type, type Static } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore } from "../../core/ports.ts";
 import { CHECK_VERDICT_TOOL, parseCheckVerdictDetails, parseEntityKey, normalizeBugSlug, MASTERY_ASSUMED_RULE_MAX, type CheckVerdict } from "../../core/mastery/contract.ts";
-import { normalizeQuizType } from "../../core/question-core.ts";
+import { isTeachQuestionTool, isVerdictGradedTool, normalizeQuizType } from "../../core/question-core.ts";
 import type { MissClass } from "../../core/evidence.ts";
 import { readPluginQuestionMessageAnnotation } from "../../core/plugin-questions.ts";
 import { serverExecute } from "../tool-execute.ts";
@@ -26,7 +26,7 @@ import { serverExecute } from "../tool-execute.ts";
 export const checkVerdictInputSchema = Type.Object({
 	toolCallId: Type.String({
 		minLength: 1,
-		description: "The tool call id of the teach `explain` (or free-response check) you just graded.",
+		description: "The tool call id of the teach `explain` or `error_hunt` (or free-response check) you just graded.",
 	}),
 	verdict: Type.Union(
 		[Type.Literal("correct"), Type.Literal("partial"), Type.Literal("incorrect")],
@@ -85,8 +85,8 @@ export interface CheckVerdictToolContext {
 }
 
 export const CHECK_VERDICT_DESCRIPTION =
-	"Silently record your grading verdict for an answered free-response teach check (`explain`). " +
-	"Shows nothing in the conversation. Call alongside your reply whenever you grade a learner's `explain` answer " +
+	"Silently record your grading verdict for an answered free-response teach check (`explain` or `error_hunt`). " +
+	"Shows nothing in the conversation. Call alongside your reply whenever you grade a learner's `explain` or `error_hunt` answer " +
 	"so the Atlas and mastery ledger record whether it was `correct`, `partial`, or `incorrect` (plus `missClass` when wrong or partial).";
 
 function findTeachCheckCall(
@@ -101,7 +101,7 @@ function findTeachCheckCall(
 				const annotation = readPluginQuestionMessageAnnotation(message, contentIndex);
 				if (annotation.status !== "absent") {
 					if (annotation.status === "posed" && annotation.snapshot.variant === "teach") found = true;
-				} else if (block.name === "explain" || block.name === "quiz") {
+				} else if (isTeachQuestionTool(block.name)) {
 					found = true;
 				}
 			}
@@ -125,7 +125,7 @@ function findNewerUngradedExplain(
 	for (const message of messages) {
 		if (message.role === "assistant" && Array.isArray(message.content)) {
 			for (const block of message.content) {
-				if (block.type !== "toolCall" || block.name !== "explain") continue;
+				if (block.type !== "toolCall" || !isVerdictGradedTool(block.name)) continue;
 				const args = block.arguments as { type?: unknown; nodeId?: unknown } | undefined;
 				if (normalizeQuizType(args?.type) === "predict") continue;
 				if (typeof args?.nodeId !== "string" || !args.nodeId.trim()) continue;
@@ -135,7 +135,7 @@ function findNewerUngradedExplain(
 			if (message.toolName === CHECK_VERDICT_TOOL) {
 				const parsed = parseCheckVerdictDetails(message.details);
 				if (parsed) gradedIds.add(parsed.toolCallId);
-			} else if (message.toolName === "explain") {
+			} else if (isVerdictGradedTool(message.toolName)) {
 				const details = message.details as { dismissed?: unknown; dontKnow?: unknown } | null;
 				if (details?.dismissed !== true && details?.dontKnow !== true) {
 					answeredExplains.add(message.toolCallId);

@@ -6,7 +6,7 @@ import {
 	type DeliveryRule,
 	type PedagogicalSupervisorReport,
 } from "../core/pedagogical-supervisor.ts";
-import { normalizeQuizType } from "../core/question-core.ts";
+import { isTeachQuestionTool, normalizeQuizType } from "../core/question-core.ts";
 
 /**
  * Fork (docs/rigor.md, "The supervisor"): what the teacher does with the
@@ -89,6 +89,15 @@ export function pedagogicalSupervisorNote(report: PedagogicalSupervisorReport): 
 	if (report.deliveryDrift.length > 0) {
 		lines.push(`- Delivery: your last teaching turn missed ${report.deliveryDrift.map((rule) => DELIVERY_RULE[rule]).join("; ")}. Keep to it in this turn.`);
 	}
+	// Fork, Wave 2 (docs/deep-rigor.md): productive failure's consolidation.
+	const pf1 = report.pf1Consolidation;
+	if (pf1) {
+		const where = pf1.nodeId ? ` on ${nodeLabel(pf1.nodeId, pf1.title)}` : "";
+		lines.push(
+			`- PF1: the learner just made a productive-failure attempt${where}. Open this turn by crediting what their attempt got right, ` +
+				"then show an `explainer` contrast (variant intuition-vs-formal or right-vs-trap) with their attempt beside the canonical model, isolating the one structural piece that was missing.",
+		);
+	}
 	if (lines.length === 0) return undefined;
 	return [
 		"<pedagogical_supervisor>",
@@ -109,7 +118,7 @@ interface TeachCall {
 }
 
 function teachCallOf(name: string, args: unknown): TeachCall | null {
-	if (name !== "quiz" && name !== "explain") return null;
+	if (!isTeachQuestionTool(name)) return null;
 	const input = isRecord(args) ? args : {};
 	return {
 		type: normalizeQuizType(input.type) ?? "check",
