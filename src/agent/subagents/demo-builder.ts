@@ -63,7 +63,7 @@ Build quality:
 - Include a concise live verbal status readout (1-2 short lines updating with the controls) that states in plain language what the current state shows or what just changed — alongside numeric readouts — so the learner can connect visual changes to conceptual meaning immediately.
 - When the brief specifies a discovery goal or experiment mission, call \`window.lhReportDiscovery?.({ summary: "<short plain-language observation of current parameters/outcome>", state: { ... }, completed: true })\` once the learner reaches the goal (or clicks an optional "Record observation" button) so the tutor receives it quietly.
 - Smooth enough interaction; requestAnimationFrame for animation, not setInterval when it matters.
-- Dark-mode neutral: pick a clean light background for the demo area so it reads on any card.
+- Match the embedding lesson's light or dark color scheme using prefers-color-scheme. Use CSS color-scheme: light dark for native controls, an opaque background and high-contrast foregrounds in both modes (including controls, labels, plots and canvas drawings), and update colors if the scheme changes while the demo is open. Preserve the meaning of instructional colors.
 
 THE HOUSE RULE — never deliver untested:
 1. Call write_demo with the complete HTML document.
