@@ -19,7 +19,7 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-session-helpers-"));
 const originalEnv = process.env, originalFetch = globalThis.fetch;
 process.env = {
 	PATH: originalEnv.PATH, HOME: directory, USERPROFILE: directory, NODE_ENV: "test", NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
-	LH_DATA_DIR: directory, LH_AUTH_FILE: path.join(directory, "auth.json"), OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture",
+	LH_DATA_DIR: directory, LH_AUTH_FILE: path.join(directory, "auth.json"), OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture", DEEPSEEK_API_KEY: "fixture",
 };
 fs.writeFileSync(process.env.LH_AUTH_FILE!, "{}");
 globalThis.fetch = async () => { throw new Error("CLOSED: unexpected network request"); };
@@ -31,7 +31,8 @@ after(() => { process.env = originalEnv; globalThis.fetch = originalFetch; fs.rm
 afterEach(() => connection.setAntigravityStateForTests(undefined));
 
 const IMAGE = { provider: "anthropic", id: "claude-sonnet-4-6" };
-const TEXT_ONLY = { provider: "openai", id: "o3-mini" };
+// Pi 1.7.0 ships no text-only OpenAI model (o3-mini is gone).
+const TEXT_ONLY = { provider: "deepseek", id: "deepseek-v4-pro" };
 const VISION = { provider: "openai", id: "gpt-4.1" };
 const NO_KEY = { provider: "openrouter", id: "~anthropic/claude-opus-latest" };
 const HELPERS = ["researcher", "demoBuilder", "extractor", "auditor", "visualMaker", "pdfReader"] as const;
