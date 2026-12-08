@@ -6,6 +6,7 @@ import { after, beforeEach, describe, it } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import type { ImageSnapshot, ShowImageDetails } from "../src/core/contracts.ts";
 import type { FileAccessPolicy } from "../src/agent/tools/file-access.ts";
+import type { ChatRecord } from "../src/core/contracts/chat.ts";
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lh-practice-show-image-")));
 const allowedDir = path.join(root, "allowed");
@@ -38,6 +39,11 @@ after(async () => {
 	await fs.rm(root, { recursive: true, force: true });
 });
 
+// Fork (docs/session-titles.md): the practice tools also rename the
+// session, so their store reads whole chat records and renames them.
+const record = (): ChatRecord => ({ id: "practice", title: "Practice fixture", titleSource: "user", createdAt: "", updatedAt: "", messages: [], kind: "practice" });
+const recordStore = { getChat: () => record(), renameChat: (_id: string, title: string) => ({ ...record(), title }) };
+
 describe("practice show_image tool", () => {
 	it("registers show_image when chatStore provides saveImageSnapshot and persists allowed local images", async () => {
 		policy = { restricted: true, folders: [allowedDir] };
@@ -45,7 +51,7 @@ describe("practice show_image tool", () => {
 		const tools = practiceTools({
 			chatId: "practice_1",
 			chatStore: {
-				getChat: () => ({ messages: [], kind: "practice" }),
+				...recordStore,
 				saveImageSnapshot(chatId, snapshotId, snapshot) {
 					assert.equal(chatId, "practice_1");
 					saved.set(snapshotId, snapshot);
@@ -72,7 +78,7 @@ describe("practice show_image tool", () => {
 		const tools = practiceTools({
 			chatId: "practice_2",
 			chatStore: {
-				getChat: () => ({ messages: [], kind: "practice" }),
+				...recordStore,
 				saveImageSnapshot(_chatId, snapshotId, snapshot) {
 					saved.set(snapshotId, snapshot);
 				},
@@ -101,7 +107,7 @@ describe("practice show_image tool", () => {
 		const tools = practiceTools({
 			chatId: "practice_legacy",
 			chatStore: {
-				getChat: () => ({ messages: [], kind: "practice" }),
+				...recordStore,
 			},
 		});
 		assert.equal("show_image" in tools, false);
@@ -118,7 +124,7 @@ describe("practice show_image tool", () => {
 		const practiceToolSet = practiceTools({
 			chatId: "c1",
 			chatStore: {
-				getChat: () => ({ messages: [], kind: "practice" }),
+				...recordStore,
 				saveImageSnapshot: () => {},
 			},
 		});
