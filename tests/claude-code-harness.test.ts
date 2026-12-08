@@ -377,7 +377,7 @@ test("a bare send_to_user beside a question holds the question until the message
 	const explanation = "A SYN carries the client's initial sequence number.";
 	const quiz = {
 		type: "check", nodeId: "tcp-syn", question: "What does a SYN carry?",
-		options: [{ label: "The client's initial sequence number" }, { label: "A port number" }],
+		options: [{ label: "The client's initial sequence number", explanation: "The SYN opens the client's sequence space." }, { label: "A port number", explanation: "Every TCP segment carries ports; the SYN's own job is the sequence number." }],
 		correctAnswer: "The client's initial sequence number", explanation: "The SYN announces where the client's numbering starts.",
 	};
 	const bareId = "toolu_bare_send";
