@@ -82,8 +82,8 @@ function scripted(provider: string, id: string, steps: FauxResponseStep[]) {
 const PROBE_QUESTION = {
 	question: "What happens to the secant slope as h approaches 0?",
 	options: [
-		{ label: "Approaches tangent slope", value: "a" },
-		{ label: "Always zero", value: "b" },
+		{ label: "Approaches tangent slope", value: "a", explanation: "The difference quotient tends to the tangent slope." },
+		{ label: "Always zero", value: "b", explanation: "Only a horizontal tangent has slope zero." },
 	],
 	correctAnswer: "a",
 	explanation: "The limit of the difference quotient is the tangent slope.",
@@ -215,8 +215,8 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 							{
 								question: "What happens as h approaches 0?",
 								options: [
-									{ label: "Secant approaches tangent", value: "a" },
-									{ label: "Zero", value: "b" },
+									{ label: "Secant approaches tangent", value: "a", explanation: "The secant slope converges to the tangent slope." },
+									{ label: "Zero", value: "b", explanation: "Only a horizontal tangent has slope zero." },
 								],
 								correctAnswer: "a",
 								explanation: "The secant slope converges to the tangent slope.",
@@ -517,7 +517,7 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 			type: "check",
 			nodeId: "synthetic",
 			question: "What is 2 + 2?",
-			options: [{ label: "4", value: "4" }, { label: "5", value: "5" }],
+			options: [{ label: "4", value: "4", explanation: "Two plus two is four." }, { label: "5", value: "5", explanation: "Five is one too many." }],
 			correctAnswer: "4",
 			explanation: "Two plus two is four.",
 		};
