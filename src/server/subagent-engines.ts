@@ -53,6 +53,6 @@ export async function tierEngine(spec: EffectiveModelSpec, tier: ModelSlotName):
 		const error = spec.provider === "chatgpt"
 			? chatGPTStreamError("model catalog")
 			: isSubscriptionProvider(spec.provider) ? nativeSubscriptionError(spec.provider, "model catalog") : "The selected model is unavailable.";
-		return { refusal: { kind: "unavailable", tier, error } };
+		return { refusal: { kind: "unavailable", tier, error, provider: spec.provider } };
 	}
 }

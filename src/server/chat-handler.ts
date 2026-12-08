@@ -151,10 +151,14 @@ const jobRunner = createJobRunner({
  *  (/api/graph/import) hit the same single-flight registry. */
 export const extraction = createExtractionPipeline({
 	...stores,
+	getChunkTokens: () => effectiveSettings().graph.extractionChunkTokens,
 	// The extraction stages follow the session's teacher model (owner,
 	// 2026-11-27) — a notes import, with no session, runs the strong slot —
 	// read FRESH per stage call; an empty chain refuses the run with the
-	// typed ModelsNotConfiguredError. Direct test values still win.
+	// typed ModelsNotConfiguredError. Direct test values still win. Fork:
+	// this resolver is also the readiness check (#970): it refreshes the
+	// session's connection catalog and checks its key before admission, so
+	// upstream's stageProvider/prepareStages seams are not wired here.
 	engineFor: sessionSubagentEngine,
 	// Key-presence gate (provider-key interlude, 2026-09-25): same check
 	// the job runner gets — a stage engine whose provider key is gone

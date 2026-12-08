@@ -6,6 +6,7 @@ import { GlyphMark } from "@/components/ui/glyph-mark";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SubmittedImages } from "./submitted-images";
 import { ThinkingBlock } from "@/components/thinking-block";
+import { useDisclosure } from "@/components/disclosure-store";
 import { PathText } from "@/components/file-path-chip";
 import { cn } from "@/lib/utils";
 import { ToolContentResponse } from "@/components/ai-elements/message";
@@ -46,7 +47,7 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
 export const AnsweredCard = memo(function AnsweredCard({ answer: savedAnswer, input, toolCallId, footer }: { answer: QuestionAnswerData; input?: unknown; toolCallId?: string; footer?: ReactNode }) {
 	const answer = useMemo(() => answerForPresentation(savedAnswer, input), [savedAnswer, input]);
 	const optionLetters = useMemo(() => answeredOptionLetters(savedAnswer, input), [savedAnswer, input]);
-	const [whyOpen, setWhyOpen] = useState(false); // the tucked explanation (predictions, owner 2026-10-03)
+	const [whyOpen, setWhyOpen] = useDisclosure("why"); // the tucked explanation (predictions, owner 2026-10-03)
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
 	// an answered question gets two columns exactly when its question card
@@ -158,7 +159,7 @@ export const AnsweredCard = memo(function AnsweredCard({ answer: savedAnswer, in
 		    ThinkingBlock, instead of an inset inside the answer. Same muted
 		    rail as before; the label is now plain "Your thinking". */}
 		{(answer.readingThinking || answer.images?.readingThinking?.length || answer.attachments?.readingThinking?.length) && (
-			<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} attachments={answer.attachments?.readingThinking} defaultOpen />
+			<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} attachments={answer.attachments?.readingThinking} />
 		)}
 		{/* [&>*:last-child]:mb-0 (owner round, 2026-10-07): on ask cards the
 		    thinking row is the last child — its my-3 stacked with the card's
@@ -318,9 +319,10 @@ export const AnsweredCard = memo(function AnsweredCard({ answer: savedAnswer, in
 			    else; py-2 stays for vertical air. */}
 			{isQuiz && (answer.explanation || optionWhys.length > 0) && (
 				/* The TUCKED explanation — ALL questions (owner, 2026-10-07): the
-				   verdict shows, the explanation sits collapsed behind the Why
-				   toggle — viewable, never center stage. Identical to the
-				   prediction pattern it generalizes (owner, 2026-10-03). */
+				   verdict shows, the explanation sits behind the Why toggle —
+				   viewable, never center stage, unless Appearance → Start
+				   expanded opens it. Identical to the prediction pattern it
+				   generalizes (owner, 2026-10-03). */
 				<div className="mt-2" data-testid="tucked-explanation">
 					<button
 						type="button"

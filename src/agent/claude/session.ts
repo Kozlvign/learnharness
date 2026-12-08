@@ -181,6 +181,14 @@ export class LiveSession {
 		if (this.emitted.length > 64) this.emitted.shift();
 	}
 
+	/** Undoes noteCall: Claude Code abandoned the attempt that made the call
+	 * and retries the whole response, so the call will never run. */
+	forgetCall(id: string): void {
+		this.awaiting.delete(id);
+		const index = this.emitted.findIndex((call) => call.id === id);
+		if (index >= 0) this.emitted.splice(index, 1);
+	}
+
 	answer(id: string, content: McpContent[], isError: boolean): void {
 		const result: CallToolResult = { content, isError };
 		this.awaiting.delete(id);

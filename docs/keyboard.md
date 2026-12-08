@@ -18,6 +18,8 @@ in-app cheat sheet. See [Getting started](getting-started.md) for setup.
 | New session | Mod+N |
 | Rename current session | F2 |
 | Toggle all your thinking in the session | Mod+T |
+| Toggle all Why explanations in the session | Mod+Y |
+| Toggle all agent thinking in the session | Unbound |
 | Toggle the session's side panel ([fork](side-panel.md)), or the graph's study sheet panel ([fork](study-sheets.md)) | Mod+E |
 | Toggle the session's notebook ([fork](notebook.md)) | Mod+. |
 | Toggle block focus mode in the session ([fork](reading-flow.md)) | Mod+Shift+O |
@@ -26,6 +28,9 @@ in-app cheat sheet. See [Getting started](getting-started.md) for setup.
 
 Surface-specific actions require their surface to be mounted. Bare shortcuts
 such as **?** and **F2** do not fire while typing; modifier shortcuts still do.
+
+In an active chat, **Mod+Y** also toggles Why from the composer. **Mod+Shift+Z**
+redoes a composer edit. Rebinding Why frees **Mod+Y** for composer redo.
 
 **Settings → Keyboard** displays the registry and offers Rebind, per-action
 Reset, and Reset all controls. Overrides are stored on this device in

@@ -10,6 +10,8 @@ import type { Api, AssistantMessage, AssistantMessageEvent, Model, SimpleStreamO
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { EffortLevel, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CLAUDE_LABEL } from "../../core/contracts/claude.ts";
+import { SEND_TO_USER_TOOL } from "../../core/native-messages.ts";
+import { markRejectedSendToUser, type SendToUserRejection } from "../claude-code/rejected-output.ts";
 import { markUnadmittedUsage, type NoDispatchKind, type SubscriptionDispatchLifecycle } from "../subscription-request-cycle.ts";
 import { claudeModelValue } from "./catalog.ts";
 import {
@@ -36,6 +38,32 @@ export function claudeError(kind: ErrorKind | string, detail = ""): string {
 		case "cancelled": return `${CLAUDE_LABEL} request cancelled.${NO_FALLBACK}`;
 		default: return `${CLAUDE_LABEL} request failed${detail ? `: ${detail}` : ""}. Retry, or check Claude Code in Providers.${NO_FALLBACK}`;
 	}
+}
+
+/** Why the model refused, as Claude Code reports it (stop_details on the
+ * API response, or the api_refusal_* fields of a refusal notice). */
+interface RefusalDetails { category?: string; explanation?: string }
+
+const REFUSAL_MESSAGE = "The model refused to complete the request";
+const NOT_STREAMED_MESSAGE = "Claude Code finished without streaming its response";
+
+function refusalDetails(category: unknown, explanation: unknown): RefusalDetails | undefined {
+	const cat = typeof category === "string" ? category.trim() : "";
+	const why = typeof explanation === "string" ? explanation.trim() : "";
+	if (!cat && !why) return undefined;
+	return { ...(cat ? { category: cat } : {}), ...(why ? { explanation: why } : {}) };
+}
+
+function stopDetails(raw: unknown): RefusalDetails | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const details = raw as { category?: unknown; explanation?: unknown };
+	return refusalDetails(details.category, details.explanation);
+}
+
+/** "The model refused to complete the request (category): explanation". */
+function formatRefusal(details: RefusalDetails | undefined): string {
+	const label = details?.category ? `${REFUSAL_MESSAGE} (${details.category})` : REFUSAL_MESSAGE;
+	return details?.explanation ? `${label}: ${details.explanation}` : label;
 }
 
 function emptyMessage(model: Model<Api>): AssistantMessage {
@@ -209,7 +237,18 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 	});
 }
 
-type StreamEvent = Extract<SDKMessage, { type: "stream_event" }>["event"];
+type StreamMessage = Extract<SDKMessage, { type: "stream_event" }>;
+type StreamEvent = StreamMessage["event"];
+type Usage = AssistantMessage["usage"];
+
+function snapshotUsage(usage: Usage): Usage {
+	return { ...usage, cost: { ...usage.cost } };
+}
+
+function restoreUsage(usage: Usage, snapshot: Usage): void {
+	for (const key of Object.keys(usage)) if (!(key in snapshot)) delete (usage as unknown as Record<string, unknown>)[key];
+	Object.assign(usage, snapshotUsage(snapshot));
+}
 
 /** Streams Claude's next response into pi events, up to its first tool call
  * or the end of its turn. */
@@ -224,11 +263,49 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 	const usage = message.usage;
 	const usageBase = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0 };
 	const settleUsage = () => { usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite; };
+	/** This response's learner-facing output that Claude Code rejected itself
+	 * (a bare `send_to_user`, or one with invalid input); the narration guard
+	 * holds a question from the same response until it is resent. */
+	let rejectedSendToUser: SendToUserRejection | undefined;
+	let refusal: RefusalDetails | undefined;
+	/** The assistant message or a no-fallback notice said the model refused. */
+	let refused = false;
+	/** Where the current API message began, so an attempt Claude Code abandons
+	 * (and retries whole) can be rolled back. */
+	let attempt: { content: number; usage: Usage; stopReason: string | null; rejectedSendToUser: SendToUserRejection | undefined; calls: string[] } | undefined;
+	/** A message_start was seen and its message_delta was not. */
+	let streaming = false;
+	/** The last attempt was rolled back and its retry has not started yet. */
+	let abandoned = false;
+
+	const rollback = () => {
+		if (!attempt) return;
+		message.content.splice(attempt.content);
+		blocks = new Map();
+		json.clear();
+		restoreUsage(usage, attempt.usage);
+		stopReason = attempt.stopReason;
+		rejectedSendToUser = attempt.rejectedSendToUser;
+		refusal = undefined;
+		refused = false;
+		for (const id of attempt.calls) session.forgetCall(id);
+		attempt = undefined;
+		streaming = false;
+		abandoned = true;
+	};
 
 	const handle = (event: StreamEvent): "toolUse" | undefined => {
 		switch (event.type) {
 			case "message_start": {
+				// A new message before the last one's message_delta: Claude Code
+				// dropped that attempt and is retrying it.
+				if (streaming) rollback();
 				start();
+				attempt = { content: message.content.length, usage: snapshotUsage(usage), stopReason, rejectedSendToUser, calls: [] };
+				streaming = true;
+				abandoned = false;
+				refusal = undefined;
+				refused = false;
 				blocks = new Map();
 				message.responseId = event.message.id;
 				message.responseModel = event.message.model;
@@ -244,13 +321,20 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 			}
 			case "content_block_start": {
 				start();
-				const block = event.content_block as { type: string; id?: string; name?: string; data?: string };
+				const block = event.content_block as { type: string; id?: string; name?: string; data?: string; text?: string; thinking?: string };
 				if (block.type === "text") {
-					blocks.set(event.index, message.content.push({ type: "text", text: "" }) - 1);
-					push({ type: "text_start", contentIndex: blocks.get(event.index)!, partial: message });
+					// The block can open with text already in it.
+					const initial = typeof block.text === "string" ? block.text : "";
+					const index = message.content.push({ type: "text", text: initial }) - 1;
+					blocks.set(event.index, index);
+					push({ type: "text_start", contentIndex: index, partial: message });
+					if (initial) push({ type: "text_delta", contentIndex: index, delta: initial, partial: message });
 				} else if (block.type === "thinking") {
-					blocks.set(event.index, message.content.push({ type: "thinking", thinking: "" }) - 1);
-					push({ type: "thinking_start", contentIndex: blocks.get(event.index)!, partial: message });
+					const initial = typeof block.thinking === "string" ? block.thinking : "";
+					const index = message.content.push({ type: "thinking", thinking: initial }) - 1;
+					blocks.set(event.index, index);
+					push({ type: "thinking_start", contentIndex: index, partial: message });
+					if (initial) push({ type: "thinking_delta", contentIndex: index, delta: initial, partial: message });
 				} else if (block.type === "redacted_thinking") {
 					const index = message.content.push({ type: "thinking", thinking: "", redacted: true, thinkingSignature: block.data }) - 1;
 					push({ type: "thinking_start", contentIndex: index, partial: message });
@@ -259,6 +343,10 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 					blocks.set(event.index, message.content.push({ type: "toolCall", id: block.id, name: block.name.slice(TOOL_PREFIX.length), arguments: {} }) - 1);
 					json.set(event.index, "");
 					push({ type: "toolcall_start", contentIndex: blocks.get(event.index)!, partial: message });
+				} else if (block.type === "tool_use" && block.name === SEND_TO_USER_TOOL) {
+					// The session has no tool by its bare name: Claude Code answers
+					// the call with an error itself and the model resends it.
+					rejectedSendToUser = "bare-name";
 				}
 				return;
 			}
@@ -282,26 +370,42 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				else if (target.type === "toolCall") {
 					const call = target as ToolCall;
 					const text = json.get(event.index) ?? "";
-					try {
-						const parsed: unknown = text.trim() ? JSON.parse(text) : {};
-						if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) call.arguments = parsed as ToolCall["arguments"];
-						else call.argumentsError = `Arguments were not a JSON object: ${text}`;
-					} catch { call.argumentsError = `Arguments were not valid JSON: ${text}`; }
+					let parsed: unknown;
+					try { parsed = text.trim() ? JSON.parse(text) : {}; } catch { parsed = undefined; }
+					if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+						// Claude Code rejects this input itself, without calling the
+						// MCP tool, and lets the model retry. Publishing the call
+						// would leave the session waiting on a result nobody asks for.
+						message.content.splice(index, 1);
+						blocks.delete(event.index);
+						for (const [key, value] of blocks) if (value > index) blocks.set(key, value - 1);
+						if (call.name === SEND_TO_USER_TOOL) rejectedSendToUser ??= "invalid-json";
+						return;
+					}
+					call.arguments = parsed as ToolCall["arguments"];
 					session.noteCall(call.id, call.name, call.arguments);
+					attempt?.calls.push(call.id);
 					push({ type: "toolcall_end", contentIndex: index, toolCall: call, partial: message });
 				}
 				return;
 			}
 			case "message_delta": {
-				stopReason = (event.delta as { stop_reason?: string | null }).stop_reason ?? stopReason;
+				streaming = false;
+				const delta = event.delta as { stop_reason?: string | null; stop_details?: unknown };
+				stopReason = delta.stop_reason ?? stopReason;
+				const details = stopDetails(delta.stop_details);
+				if (details) refusal = { ...refusal, ...details };
 				const u = event.usage as unknown as Record<string, number | Record<string, number> | undefined>;
 				if (typeof u.output_tokens === "number") usage.output = usageBase.output + u.output_tokens;
-				const details = u.output_tokens_details as Record<string, number> | undefined;
-				if (typeof details?.thinking_tokens === "number") usage.reasoning = (usage.reasoning ?? 0) + details.thinking_tokens;
+				const outputDetails = u.output_tokens_details as Record<string, number> | undefined;
+				if (typeof outputDetails?.thinking_tokens === "number") usage.reasoning = (usage.reasoning ?? 0) + outputDetails.thinking_tokens;
 				settleUsage();
 				return;
 			}
 			case "message_stop": {
+				streaming = false;
+				// Only calls that reached the content end the response; a message
+				// whose calls Claude Code rejected itself is followed by its retry.
 				if (stopReason === "tool_use" && message.content.some((block) => block.type === "toolCall")) return "toolUse";
 				return;
 			}
@@ -318,18 +422,40 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 		const event = next.value;
 		if (event.type === "stream_event") {
 			if (event.parent_tool_use_id) continue;
+			// Claude Code closes a stream it is about to retry with a synthetic
+			// message_stop that carries the blocks it abandoned.
+			if (event.event.type === "message_stop" && (event as StreamMessage & { abandoned_blocks?: unknown }).abandoned_blocks) {
+				rollback();
+				continue;
+			}
 			if (handle(event.event) === "toolUse") {
 				message.stopReason = "toolUse";
+				if (rejectedSendToUser) markRejectedSendToUser(message, rejectedSendToUser);
 				push({ type: "done", reason: "toolUse", message });
 				return;
 			}
 		} else if (event.type === "assistant") {
 			if (event.error) lastError = event.error;
+			const reply = event.message as { stop_reason?: string | null; stop_details?: unknown } | undefined;
+			if (reply?.stop_reason === "refusal") {
+				refused = true;
+				const details = stopDetails(reply.stop_details);
+				if (details) refusal = { ...refusal, ...details };
+			}
+		} else if (event.type === "system" && event.subtype === "model_refusal_no_fallback") {
+			refused = true;
+			const details = refusalDetails(event.api_refusal_category, event.api_refusal_explanation);
+			if (details) refusal = { ...refusal, ...details };
 		} else if (event.type === "rate_limit_event") {
 			recordClaudeRateLimit(event.rate_limit_info);
 		} else if (event.type === "result") {
 			for (const usageEntry of Object.values(event.modelUsage ?? {})) rememberClaudeContextWindow(modelValue, usageEntry.contextWindow);
+			// A refusal is never an empty finished response.
+			if (refused || stopReason === "refusal") throw new BridgeError("failed", formatRefusal(refusal));
 			if (event.subtype === "success" && !event.is_error) {
+				// The retry of an abandoned attempt never streamed: Claude Code
+				// answered without streaming, which this bridge does not read.
+				if (abandoned) throw new BridgeError("failed", NOT_STREAMED_MESSAGE);
 				start();
 				message.stopReason = stopReason === "max_tokens" ? "length" : "stop";
 				push({ type: "done", reason: message.stopReason as "stop" | "length", message });
