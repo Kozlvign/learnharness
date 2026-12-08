@@ -18,6 +18,10 @@ import { newThinkingMessage, newAnswerResult } from "../src/core/native-messages
 import { buildAnswer, questionDisplayOptions, resolveCorrect, dismissedAnswer, type AnswerRequest, type QuestionData } from "../src/core/question-core.ts";
 import { sideChatLessonDocument } from "../src/core/side-chat.ts";
 import { fromMarkdown } from "mdast-util-from-markdown";
+// Fork: the export's fork pedagogy (hints, option explanations, error hunts, worked examples).
+import { extractOptionExplanations } from "../src/core/question-core.ts";
+import { workedExampleMarkdown } from "../src/core/session-markdown.ts";
+import { WORKED_EXAMPLE_TOOL } from "../src/core/worked-example.ts";
 
 // Each test file runs in its own process. Pin the server's local time zone.
 process.env.TZ = "Europe/Helsinki";
@@ -559,5 +563,135 @@ describe("tutor citations in session markdown", () => {
 		assert.match(exported, /> > Tutor quote:\n> > x y/);
 		assert.match(exported, /> Comment: why/);
 		assert.doesNotMatch(exported, /lh-citation:/);
+	});
+});
+
+// Fork: what the fork records on top of upstream's answers (progressive
+// hints, each option's own explanation, error hunts, worked examples) in the
+// learner record export, and the extractor's default document left as it was.
+describe("learner record exports — fork pedagogy", () => {
+	const exportSession = (messages: LhMessage[]) => sessionMarkdown(messages, { anchors: false, learnerRecord: true });
+	const authored = [
+		{ label: "Mercury", value: "m", explanation: "Closest to the Sun, but **not** the hottest." },
+		{ label: "Venus", value: "v", explanation: "Its thick atmosphere traps heat.\n\n# Not a heading\n\n```\nunclosed fence" },
+		{ label: "Earth", value: "e", explanation: "Temperate." },
+	];
+	const args = { question: "Which planet is hottest?", options: authored, correctAnswer: "v", explanation: "The greenhouse effect.", hints: ["Think about air.", "Which one has the thickest air?", "It is the second planet."] };
+	const withoutWhys = authored.map(({ label, value }) => ({ label, value }));
+	function quiz(id: string, explanations = true): QuestionData {
+		const displayed = questionDisplayOptions(authored, "quiz", false, id);
+		return {
+			id, kind: "quiz", question: args.question, mode: "single-select", ...displayed,
+			correctIndices: resolveCorrect(args.correctAnswer, displayed.options).indices, explanation: args.explanation,
+			...(explanations ? { optionExplanations: extractOptionExplanations(authored) } : {}), hints: args.hints, createdAt: "2026-01-01",
+		};
+	}
+	/** The section the answered card's Why list shows, in display order. */
+	function whySection(q: QuestionData): string {
+		const indent = (text: string) => text.replace(/\n/g, "\n  ");
+		return ["**Option explanations:**", q.options.map((option, i) => {
+			const why = authored.find(o => o.value === option.value)!.explanation;
+			return `- **${String.fromCharCode(65 + i)} — ${option.label}:** ${indent(why)}`;
+		}).join("\n")].join("\n\n");
+	}
+
+	it("quiz: reveals each option's explanation, lettered like the options, after the hints and the explanation", () => {
+		const q = quiz("q2");
+		assert.notDeepEqual(q.options.map(o => o.value), authored.map(o => o.value), "exercise a nonidentity shuffle");
+		const call = callMsg("a1", q.id, "quiz", args);
+		const answer = newAnswerResult(q.id, "quiz", buildAnswer(q, { values: ["m"], confidence: 70, hintsRevealed: 2, thinking: "Closest means hottest." }, "quiz"));
+		const md = exportSession([call, answer, teacher("t1", "Next idea.")]);
+		assert.ok(md.includes(`**Confidence:** 70%\n\n**Hints revealed:** 2/3\n\n**Thinking:**\n\n> Closest means hottest.\n\n**Explanation:**\n\n> The greenhouse effect.\n\n${whySection(q)}`), md);
+		const headings = fromMarkdown(md).children.filter(node => node.type === "heading");
+		assert.equal(headings.length, 2, "an explanation's heading and unclosed fence stay inside its list item");
+		assert.match(md, /### Teacher · \S+\n\nNext idea\.$/);
+	});
+
+	it("quiz: falls back to the saved explanations, and recovers them from the call for older records", () => {
+		const q = quiz("q5");
+		const answer = newAnswerResult(q.id, "quiz", buildAnswer(q, { values: ["v"] }, "quiz"));
+		assert.ok(exportSession([answer]).includes(whySection(q)), "the snapshot alone");
+		assert.ok(exportSession([callMsg("a1", q.id, "quiz", { ...args, options: withoutWhys }), answer]).includes(whySection(q)), "a call without them keeps the snapshot's");
+		const older = newAnswerResult(q.id, "quiz", buildAnswer(quiz("q5", false), { values: ["v"] }, "quiz"));
+		assert.doesNotMatch(exportSession([older]), /Option explanations/);
+		assert.ok(exportSession([callMsg("a1", q.id, "quiz", args), older]).includes(whySection(q)), "recovered from the call");
+	});
+
+	it("quiz: a skipped question reveals no explanation, option explanation or hint count", () => {
+		const q = quiz("q3");
+		const snapshot = buildAnswer(q, { values: ["v"] }, "quiz");
+		const skipped = newAnswerResult(q.id, "quiz", { ...dismissedAnswer("quiz", args.question), options: snapshot.options, correctIndices: snapshot.correctIndices, explanation: args.explanation, hintsRevealed: 2, hintsTotal: 3 });
+		const md = exportSession([callMsg("a1", q.id, "quiz", args), skipped]);
+		assert.match(md, /The learner skipped this check\./);
+		assert.doesNotMatch(md, /Option explanations|greenhouse|Closest to the Sun|traps heat|Temperate|Hints revealed|\*\(correct\)\*/);
+	});
+
+	it("explain and recall: show the hints opened, with or without a total", () => {
+		const md = exportSession([
+			result("r1", "q1", "explain", { questionText: "Why?", text: "Because.", hintsRevealed: 1, hintsTotal: 2 }),
+			result("r2", "q2", "recall", { questionText: "What?", text: "This.", hintsRevealed: 3 }),
+			result("r3", "q3", "recall", { questionText: "Skipped?", dismissed: true, hintsRevealed: 1, hintsTotal: 2 }),
+			result("r4", "q4", "explain", { questionText: "None?", text: "No hints.", hintsRevealed: 0, hintsTotal: 2 }),
+		]);
+		assert.deepEqual([...md.matchAll(/\*\*Hints revealed:\*\* (\S+)/g)].map(match => match[1]), ["1/2", "3"]);
+	});
+
+	const hunt = {
+		kind: "explain", tool: "error_hunt", questionText: "Every continuous function is differentiable.", dontKnow: false, answers: [],
+		text: "Counterexample: |x| at 0.\n\n# Repair\n\nAssume differentiability.", thinking: "L3 skips a hypothesis.", readingThinking: "The proof felt too short.",
+		confidence: 60, hintsRevealed: 1, hintsTotal: 2,
+		committed: "First break: L3 (silent-hypothesis). Continuity does not give a derivative.\n\nClean version:\nAssume f is differentiable.",
+		errorHunt: { pick: { kind: "line", index: 2 }, pickLabel: "L3", isSolid: false, outcome: "partial", located: true },
+		answeredAt: "2026-01-01",
+	};
+
+	it("error hunt: the pick, the learner's words, confidence, hints, thinking and the revealed reference", () => {
+		const md = exportSession([result("r1", "h1", "error_hunt", hunt), teacher("t1", "Next idea.")]);
+		const block = md.split("\n\n### Teacher")[0]!;
+		const heading = /^### Error hunt · \S+\n\n/;
+		assert.match(block, heading);
+		assert.equal(block.replace(heading, ""), [
+			"**Q:** Every continuous function is differentiable.",
+			"The learner's pick: first break at L3 (partial).",
+			"> The learner answered in his own words: Counterexample: |x| at 0.\n> \n> # Repair\n> \n> Assume differentiability.",
+			"**Confidence:** 60%",
+			"**Hints revealed:** 1/2",
+			"**Reading thinking:**",
+			"> The proof felt too short.",
+			"**Thinking:**",
+			"> L3 skips a hypothesis.",
+			"**The answer:**",
+			"> First break: L3 (silent-hypothesis). Continuity does not give a derivative.\n> \n> Clean version:\n> Assume f is differentiable.",
+		].join("\n\n"));
+		assert.equal(fromMarkdown(md).children.filter(node => node.type === "heading").length, 2);
+	});
+
+	it("error hunt: a skipped or unknown hunt reveals no reference, pick, confidence or hint count", () => {
+		const skipped = exportSession([result("r1", "h1", "error_hunt", { ...hunt, dismissed: true, text: undefined })]);
+		assert.match(skipped, /The learner skipped this check\./);
+		assert.doesNotMatch(skipped, /The answer|First break|pick|Confidence|Hints revealed/);
+		const unknown = exportSession([result("r2", "h2", "error_hunt", { ...hunt, dontKnow: true, text: undefined, confidence: undefined })]);
+		assert.match(unknown, /The learner did not know\.[\s\S]*\*\*The answer:\*\*/);
+		assert.doesNotMatch(unknown, /pick|Confidence/);
+	});
+
+	it("keeps the extractor's default document as it was", () => {
+		const q = quiz("q4");
+		const call = callMsg("a1", q.id, "quiz", args);
+		const answer = newAnswerResult(q.id, "quiz", buildAnswer(q, { values: ["v"], confidence: 90, hintsRevealed: 2, thinking: "Thick air." }, "quiz"));
+		assert.equal(sessionMarkdown([call, answer], { anchors: false }), "### Quiz\n\n**Q:** Which planet is hottest?\n\nThe learner answered correctly.");
+		assert.equal(sessionMarkdown([result("r1", "h1", "error_hunt", { ...hunt, note: "Old note." })], { anchors: false }),
+			"### Error hunt\n\n**Q:** Every continuous function is differentiable.\n\nThe learner's pick: first break at L3 (partial).\n\n*(his thinking: Old note.)*");
+		assert.equal(sessionMarkdown([result("r2", "h2", "error_hunt", { ...hunt, errorHunt: undefined, text: "Only words." })], { anchors: false }),
+			"### Error hunt\n\n**Q:** Every continuous function is differentiable.\n\nThe learner answered in his own words: Only words.");
+	});
+
+	it("worked example: the same whole example in both documents", () => {
+		const example = { title: "A line", problem: "Find the line through $(2, 3)$.", steps: [{ label: "Use the point", detail: "$y - 3 = m(x - 2)$.\nDone." }], takeaway: "The point enters with its sign flipped." };
+		const messages = [callMsg("a1", "w1", WORKED_EXAMPLE_TOOL, example), result("r1", "w1", WORKED_EXAMPLE_TOOL, example)];
+		const block = `### Worked example\n\n${workedExampleMarkdown(example)}`;
+		assert.equal(sessionMarkdown(messages, { anchors: false }), block);
+		assert.ok(exportSession(messages).endsWith(`\n\n${workedExampleMarkdown(example)}`));
+		assert.match(exportSession(messages), /^### Worked example · /);
 	});
 });

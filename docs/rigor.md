@@ -116,7 +116,7 @@ The other fragments changed little: `10-planning.md` says the minimal tree is th
 
 ### Progressive hints
 
-`quiz` and `explain` also take optional `hints`: up to three short markdown strings, least revealing first (`TEACH_HINTS_MAX`; the prober's tools have none). The learner sees none up front. A quiet **Hint (0/2)** button under the question opens them one at a time, in the question dock and in the notebook's question strip, which share one count per question ([notebook](notebook.md)). The answer records how many were opened (`hintsRevealed` of `hintsTotal`, only when at least one was), the model reads both, the side helper is told, and the answered card shows *1 hint used*. `questionHints` reads a call's hints leniently: old records carry none, and empty entries are dropped. The answer event refuses counts out of range.
+`quiz` and `explain` also take optional `hints`: up to three short markdown strings, least revealing first (`TEACH_HINTS_MAX`; the prober's tools have none). The learner sees none up front. A quiet **Hint (0/2)** button under the question opens them one at a time, in the question dock and in the notebook's question strip, which share one count per question ([notebook](notebook.md)). The answer records how many were opened (`hintsRevealed` of `hintsTotal`, only when at least one was), the model reads both, the side helper is told, the answered card shows *1 hint used*, and the Markdown export shows **Hints revealed:** 1/2. `questionHints` reads a call's hints leniently: old records carry none, and empty entries are dropped. The answer event refuses counts out of range.
 
 ### Purposes on `ask_user_question`
 

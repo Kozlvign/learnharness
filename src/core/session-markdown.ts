@@ -190,6 +190,30 @@ function optionBody(answer: SavedAnswer | undefined, kind: QuestionKind, input: 
 	return body;
 }
 
+/** Fork (docs/rigor.md): the progressive hints the learner opened before
+ * answering. Never shown on a skipped question. */
+function appendHintsRevealed(body: BodyLine[], answer: SavedAnswer | undefined): void {
+	if (answer?.dismissed === true || typeof answer?.hintsRevealed !== "number" || answer.hintsRevealed <= 0) return;
+	body.push(`**Hints revealed:** ${answer.hintsRevealed}${typeof answer.hintsTotal === "number" ? `/${answer.hintsTotal}` : ""}`);
+}
+
+/** Fork: each quiz option's own explanation (the answered card's Why list),
+ * from the projection: recovered from the call, else the saved snapshot's.
+ * Lettered like the Options list; unlettered options repeat their label.
+ * Continuation lines are indented so headings, fences and citations stay
+ * inside their list item. */
+function optionExplanationsBody(answer: SavedAnswer | undefined, input: unknown, projected: Pick<QuestionAnswerData, "options"> | undefined): BodyLine[] {
+	const withWhy = (projected?.options ?? []).filter(option => typeof option.explanation === "string" && option.explanation.trim());
+	if (answer?.dismissed === true || withWhy.length === 0) return [];
+	const letters = answeredOptionLetters({ kind: "quiz", options: savedOptions(answer), optionOrder: answer?.optionOrder, dismissed: answer?.dismissed }, input);
+	const indent = (text: string) => text.replace(/\r\n?|\n/g, "\n  ");
+	return ["**Option explanations:**", withWhy.map(option => {
+		const letter = letters.get(option.index);
+		const name = letter ? `${letter} — ${indent(option.label)}` : indent(option.label);
+		return `- **${name}:** ${indent(citationsToReadableText(option.explanation!.trim()))}`;
+	}).join("\n")];
+}
+
 /** One tool result's learner-visible outcome, rendered as body lines. */
 function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { heading: string; body: BodyLine[] } {
 	const learnerRecord = ctx?.learnerRecord === true;
@@ -253,13 +277,20 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		if (learnerRecord && isChoice && !out?.dismissed && !out?.dontKnow && typeof out?.confidence === "number" && Number.isFinite(out.confidence)) {
 			body.push(`**Confidence:** ${out.confidence}%`);
 		}
+		// Fork: hints opened before answering.
+		if (learnerRecord) appendHintsRevealed(body, out);
 		appendThinking(body, out, learnerRecord);
 		if (isChoice && typeof presented?.explanation === "string" && presented.explanation.trim()) body.push("**Explanation:**", { quotedText: presented.explanation });
+		// Fork: each option's own explanation (the answered card's Why list).
+		if (isChoice) body.push(...optionExplanationsBody(out, input, presented));
 		if (!isChoice && typeof presented?.committed === "string" && presented.committed.trim()) body.push("**The answer:**", { quotedText: presented.committed });
 		return { heading, body };
 	}
 
 	// Fork, Wave 2 (docs/deep-rigor.md): an error hunt's pick and its grade.
+	// The default rendering keeps its shape (the pick, else the learner's
+	// words); the learner record adds both, the hints, the thinking and the
+	// reference the card reveals (the recorded commitment).
 	if (result.toolName === "error_hunt") {
 		const question = typeof out?.questionText === "string" && out.questionText ? out.questionText : "(no question text)";
 		const body: BodyLine[] = [`**Q:** ${question}`];
@@ -267,14 +298,24 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		else if (out?.dontKnow === true) body.push("The learner did not know.");
 		else if (out?.correct === true) body.push("The learner answered correctly.");
 		else if (out?.correct === false) body.push("The learner answered incorrectly.");
-		if (out?.dismissed !== true && out?.dontKnow !== true && typeof out?.errorHunt?.pickLabel === "string") {
-			body.push(`The learner's pick: ${out.errorHunt.pickLabel === "solid" ? "the solution is solid" : `first break at ${out.errorHunt.pickLabel}`} (${out.errorHunt.outcome ?? "ungraded"}).`);
+		const picked = out?.dismissed !== true && out?.dontKnow !== true && typeof out?.errorHunt?.pickLabel === "string";
+		if (picked) {
+			body.push(`The learner's pick: ${out.errorHunt!.pickLabel === "solid" ? "the solution is solid" : `first break at ${out.errorHunt!.pickLabel}`} (${out.errorHunt!.outcome ?? "ungraded"}).`);
 		}
-		else if (typeof out?.text === "string" && out.text.trim()) {
+		if ((!picked || learnerRecord) && typeof out?.text === "string" && out.text.trim()) {
 			const text = `The learner answered in his own words: ${out.text.trim()}`;
 			body.push(learnerRecord ? { quotedText: text } : text);
 		}
+		if (learnerRecord) {
+			if (out?.dismissed !== true && out?.dontKnow !== true && typeof out?.confidence === "number" && Number.isFinite(out.confidence)) {
+				body.push(`**Confidence:** ${out.confidence}%`);
+			}
+			appendHintsRevealed(body, out);
+		}
 		appendThinking(body, out, learnerRecord);
+		if (learnerRecord && out?.dismissed !== true && typeof out?.committed === "string" && out.committed.trim()) {
+			body.push("**The answer:**", { quotedText: out.committed });
+		}
 		return { heading: "Error hunt", body };
 	}
 
