@@ -11,6 +11,7 @@ import {
 	keptIndexFor,
 	newCompactionMarker,
 	newUserMessage,
+	newUserSteer,
 	planTreeToText,
 	serializeForSummary,
 	serializeCitation,
@@ -504,5 +505,46 @@ describe("tutor citations leaving the record", () => {
 		const text = serializeForSummary([newUserMessage(`see ${link}`)]);
 		assert.ok(text.includes("[LEARNER] see \n\n> Tutor quote:\n> x y"));
 		assert.ok(!text.includes("lh-citation:"));
+	});
+
+	it("serializes image-bearing learner messages without crashing or leaking base64", () => {
+		const image = { type: "image" as const, data: "BASE64DATA", mimeType: "image/png" };
+		const text = serializeForSummary([newUserMessage(`see ${link}`, [image])]);
+		assert.ok(text.includes("[LEARNER] see \n\n> Tutor quote:\n> x y"));
+		assert.ok(text.includes("[image]"));
+		assert.ok(!text.includes("BASE64DATA"));
+		assert.ok(!text.includes("lh-citation:"));
+	});
+
+	it("serializes image-only learner messages and image-bearing steers", () => {
+		const image = { type: "image" as const, data: "BASE64DATA", mimeType: "image/png" };
+		const text = serializeForSummary([
+			newUserMessage("", [image]),
+			newUserSteer("check", "steer_1", [image]),
+		]);
+		assert.ok(text.includes("[LEARNER] [image]"));
+		assert.ok(text.includes("[LEARNER] check\n[image]"));
+		assert.ok(!text.includes("BASE64DATA"));
+	});
+
+	// Fork (docs/images.md): attached images are counted, inline ones still marked.
+	it("counts attached images next to inline image blocks", () => {
+		const inline = { type: "image" as const, data: "BASE64DATA", mimeType: "image/png" };
+		const attached = [`${"a".repeat(32)}.png`, `${"b".repeat(32)}.jpg`];
+		const text = serializeForSummary([
+			newUserMessage(`see ${link}`, [inline], attached),
+			newUserMessage("", undefined, attached.slice(0, 1)),
+		]);
+		assert.ok(text.includes("[LEARNER] (attached 2 images) see \n\n> Tutor quote:\n> x y"));
+		assert.equal(text.match(/\[image\]/g)?.length, 1);
+		assert.ok(text.includes("[LEARNER] (attached an image) "));
+		assert.ok(!text.includes("BASE64DATA"));
+		assert.ok(!text.includes('"attachment"'));
+	});
+
+	it("serializes malformed learner content as empty text instead of throwing", () => {
+		const malformed = [42, null, { type: "text" }].map((content, index) => ({ ...newUserMessage(""), id: `u${index}`, content }) as unknown as LhMessage);
+		const text = serializeForSummary(malformed);
+		assert.equal(text.split("\n").filter((line) => line === "[LEARNER] ").length, 3);
 	});
 });

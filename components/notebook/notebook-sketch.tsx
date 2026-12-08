@@ -7,7 +7,7 @@
  * again where it was left. A stylus's eraser end erases too. Ctrl+Z /
  * Ctrl+Shift+Z (⌘ on macOS) undo and redo while the sketch has focus.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { EraserIcon, HandIcon, HighlighterIcon, LocateFixedIcon, PenLineIcon, Redo2Icon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { Hint } from "@/components/ui/hint";
 import { cn } from "@/lib/utils";
@@ -284,8 +284,31 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 		schedule(true);
 	};
 
+	// Undo, Redo and Clear disable themselves once there is nothing left to
+	// do, which drops their focus to the page; move it to the sheet then so
+	// the shortcuts below keep working (same as the drawing pad, #1030).
+	const refocusCanvas = () => wrapRef.current?.focus({ preventScroll: true });
+	const refocusAfter = useRef<HTMLButtonElement | null>(null);
+	const refocusing = (action: () => void) => (e: MouseEvent<HTMLButtonElement>) => {
+		refocusAfter.current = e.currentTarget;
+		action();
+	};
+	// The store re-renders synchronously, so the commit after the click shows
+	// whether the button ended up disabled.
+	useEffect(() => {
+		const button = refocusAfter.current;
+		if (!button) return;
+		refocusAfter.current = null;
+		const active = typeof document === "undefined" ? null : document.activeElement;
+		if (button.disabled && (!active || active === button || active === document.body)) refocusCanvas();
+	});
+
+	// On the whole sketch, so the shortcuts also work from the toolbar's
+	// buttons; text fields and the paper picker keep their own.
 	const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
 		if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+		const target = e.target as HTMLElement;
+		if (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
 		const key = e.key.toLowerCase();
 		if (key === "z" || key === "y") {
 			e.preventDefault();
@@ -306,7 +329,7 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 	const effectivePaper: NotebookPaper = !calcBlocksGuide && prefs.paper === "blocks" ? "grid" : prefs.paper;
 
 	return (
-		<div data-testid="notebook-sketch" className="flex h-full min-h-0 flex-col">
+		<div data-testid="notebook-sketch" onKeyDown={onKeyDown} className="flex h-full min-h-0 flex-col">
 			<div role="toolbar" aria-label="Sketch tools" className="flex flex-wrap items-center gap-1 border-b border-border/60 px-2 py-1">
 				{TOOLS.map(({ id, label, icon: Icon }) => (
 					<Hint key={id} label={label} side="top">
@@ -367,19 +390,19 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 				</select>
 				<span className="flex-1" />
 				<Hint label="Undo" binding="mod+z" side="top">
-					<button type="button" aria-label="Undo" data-testid="notebook-undo" disabled={!canUndo} onClick={onUndo}
+					<button type="button" aria-label="Undo" data-testid="notebook-undo" disabled={!canUndo} onClick={refocusing(onUndo)}
 						className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:opacity-40">
 						<Undo2Icon className="size-3.5" />
 					</button>
 				</Hint>
 				<Hint label="Redo" binding="mod+shift+z" side="top">
-					<button type="button" aria-label="Redo" data-testid="notebook-redo" disabled={!canRedo} onClick={onRedo}
+					<button type="button" aria-label="Redo" data-testid="notebook-redo" disabled={!canRedo} onClick={refocusing(onRedo)}
 						className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:opacity-40">
 						<Redo2Icon className="size-3.5" />
 					</button>
 				</Hint>
 				<Hint label="Clear the sketch" side="top">
-					<button type="button" aria-label="Clear the sketch" data-testid="notebook-clear" disabled={strokes.length === 0} onClick={onClear}
+					<button type="button" aria-label="Clear the sketch" data-testid="notebook-clear" disabled={strokes.length === 0} onClick={refocusing(onClear)}
 						className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:opacity-40">
 						<Trash2Icon className="size-3.5" />
 					</button>
@@ -390,7 +413,6 @@ export function NotebookSketch({ pageId, strokes, pan: savedPan, prefs, canUndo,
 				tabIndex={0}
 				aria-label="Sketch"
 				data-testid="notebook-canvas"
-				onKeyDown={onKeyDown}
 				className="relative min-h-0 flex-1 overflow-hidden text-foreground outline-none"
 				style={notebookPaperStyle(effectivePaper, pan)}
 			>

@@ -99,18 +99,23 @@ const macroCurve = line<{ x: number; y: number }>()
 	.y((p) => p.y)
 	.curve(curveBasis);
 
-function computeMacroLayout(
+export function computeMacroLayout(
 	plans: readonly AtlasPlan[],
 	edges: readonly AtlasEdge[],
 ): { width: number; height: number; nodes: Map<string, MacroNodePos>; edges: MacroEdgePath[] } {
 	const g = new graphlib.Graph();
 	g.setGraph({ rankdir: "LR", nodesep: 28, ranksep: 64, marginx: 16, marginy: 16 });
 	g.setDefaultEdgeLabel(() => ({}));
+	// Same guard as plan-layout.ts (#845): dagre keys plain objects by node
+	// id, so a plan id such as "constructor" or "__proto__" crashes or drops
+	// out of the layout. Namespace the ids dagre sees; the returned map and
+	// edges keep the atlas's own ids.
+	const graphId = (id: string) => `plan:${id}`;
 	for (const plan of plans) {
-		g.setNode(plan.id, { width: CARD_W, height: CARD_H });
+		g.setNode(graphId(plan.id), { width: CARD_W, height: CARD_H });
 	}
 	for (const edge of edges) {
-		g.setEdge(edge.from, edge.to);
+		g.setEdge(graphId(edge.from), graphId(edge.to));
 	}
 	dagreLayout(g, undefined);
 
@@ -118,7 +123,7 @@ function computeMacroLayout(
 	let maxY = CARD_H;
 	const nodes = new Map<string, MacroNodePos>();
 	for (const plan of plans) {
-		const n = g.node(plan.id) as { x: number; y: number; width: number; height: number } | undefined;
+		const n = g.node(graphId(plan.id)) as { x: number; y: number; width: number; height: number } | undefined;
 		if (!n) continue;
 		const x = n.x - n.width / 2;
 		const y = n.y - n.height / 2;
@@ -128,7 +133,7 @@ function computeMacroLayout(
 	}
 	const outEdges: MacroEdgePath[] = [];
 	for (const edge of edges) {
-		const laid = g.edge(edge.from, edge.to) as { points?: Array<{ x: number; y: number }> } | undefined;
+		const laid = g.edge(graphId(edge.from), graphId(edge.to)) as { points?: Array<{ x: number; y: number }> } | undefined;
 		if (!laid?.points?.length) continue;
 		const d = macroCurve(laid.points) ?? "";
 		if (d) outEdges.push({ from: edge.from, to: edge.to, relation: edge.relation, d });

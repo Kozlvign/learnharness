@@ -77,6 +77,7 @@ const nextConfig: NextConfig = {
 			"node_modules/@puppeteer/browsers/lib/browser-data/**/*.js",
 			"node_modules/pdfjs-dist/legacy/**/*",
 			"node_modules/pdfjs-dist/standard_fonts/**/*",
+			"node_modules/pdfjs-dist/wasm/**/*",
 			// Wave E (2026-10-10): pdf_render paints via @napi-rs/canvas — its
 			// platform binary (@napi-rs/canvas-<platform>-<arch>) is a dynamic
 			// optional-dep require the tracer cannot see. Builds run per-OS and
@@ -115,8 +116,6 @@ const nextConfig: NextConfig = {
 			"node_modules/gcp-metadata/**/*",
 			"node_modules/json-bigint/**/*",
 			"node_modules/bignumber.js/**/*",
-			// @streamdown/code nests its own shiki + @shikijs/core; keep them together in standalone.
-			"node_modules/@streamdown/code/node_modules/**/*",
 		],
 		// The voice worker loads Piper's phonemizer, WASM and language data at runtime.
 		"/api/tts/synthesize": ["node_modules/piper-phonemize/**/*"],
@@ -137,8 +136,6 @@ const nextConfig: NextConfig = {
 		"@modelcontextprotocol/sdk",
 		// Fork (local dictation): native binding.
 		"sherpa-onnx-node",
-		// Keep @streamdown/code external so its nested shiki resolves its sibling @shikijs/core.
-		"@streamdown/code",
 	],
 };
 

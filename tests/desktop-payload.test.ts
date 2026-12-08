@@ -66,12 +66,22 @@ function withPayload(test: (fixture: {
 		write(path.join(STANDALONE, "src", "agent", "prompts", "teacher", "20-teaching.md"));
 		write(path.join(STANDALONE, "src", "agent", "prompts", "side-chat", "00-base.md"));
 		write(path.join(STANDALONE, "src", "agent", "prompts", "side-chat", "90-style.md"));
+		for (const file of ["jbig2.wasm", "openjpeg.wasm", "qcms_bg.wasm"]) write(path.join(STANDALONE, "node_modules", "pdfjs-dist", "wasm", file));
 		test({ root, write, run: () => spawnSync(process.execPath, [path.join(root, "scripts", "build-server.mjs")], {
 			cwd: root, encoding: "utf8", timeout: 10_000,
 		}) });
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+}
+
+/** Mirror Turbopack's .next/node_modules/<name>-<hash> link to a traced server external. */
+function linkExternal(root: string, write: (relative: string, content?: string) => void, name: string, target: string) {
+	const traced = path.join(root, STANDALONE, "node_modules", target);
+	write(path.join(STANDALONE, "node_modules", target, "package.json"), "{}");
+	const link = path.join(root, STANDALONE, ".next", "node_modules", name);
+	fs.mkdirSync(path.dirname(link), { recursive: true });
+	fs.symlinkSync(process.platform === "win32" ? traced : path.relative(path.dirname(link), traced), link, "junction");
 }
 
 describe("desktop standalone payload", () => {
@@ -193,6 +203,40 @@ describe("desktop standalone payload", () => {
 		}
 	});
 
+	it("accepts external-module links to top-level packages", () => {
+		withPayload(({ root, write, run }) => {
+			linkExternal(root, write, "pdfjs-dist-29912611d2e8a9df", "pdfjs-dist");
+			linkExternal(root, write, path.join("@earendil-works", "pi-ai-5e96b54476ded9ea"), path.join("@earendil-works", "pi-ai"));
+			const result = run();
+			assert.equal(result.status, 0, String(result.stderr));
+		});
+	});
+
+	it("refuses external-module links into a nested node_modules, which Windows installers break (#897)", () => {
+		withPayload(({ root, write, run }) => {
+			linkExternal(root, write, "shiki-6e88fe9ebf9cdd7c", path.join("@streamdown", "code", "node_modules", "shiki"));
+			const result = run();
+			assert.equal(result.status, 1);
+			assert.match(String(result.stderr), /REFUSING.*shiki-6e88fe9ebf9cdd7c.*is not a top-level package/);
+		});
+	});
+
+	for (const [name, target] of [
+		["shiki-6e88fe9ebf9cdd7c", "shiki"],
+		[path.join("@earendil-works", "pi-ai-5e96b54476ded9ea"), path.join("@earendil-works", "pi-ai")],
+	] as const) {
+		it(`refuses an external-module link with a missing target (${name})`, () => {
+			withPayload(({ root, write, run }) => {
+				linkExternal(root, write, name, target);
+				fs.rmSync(path.join(root, STANDALONE, "node_modules", target), { recursive: true });
+				const result = run();
+				assert.equal(result.status, 1, String(result.stderr));
+				assert.match(String(result.stderr), /REFUSING: external module link .* has an unresolvable target/);
+				assert.ok(String(result.stderr).includes(path.join(".next", "node_modules", name)));
+			});
+		});
+	}
+
 	it("refuses user data accidentally placed inside a Core plugin", () => {
 		withPayload(({ write, run }) => {
 			write(path.join("core-plugins", "flashcards", "data", "private.json"));
@@ -210,12 +254,17 @@ describe("desktop standalone payload", () => {
 		});
 	});
 
-	it("still refuses missing runtime prompt assets, including the side brevity fragment", () => {
-		for (const asset of [PROMPT, path.join("src", "agent", "prompts", "side-chat", "90-style.md")]) withPayload(({ root, run }) => {
+	it("refuses missing runtime prompt and PDF.js WASM assets", () => {
+		for (const asset of [
+			PROMPT,
+			path.join("src", "agent", "prompts", "side-chat", "90-style.md"),
+			...["jbig2.wasm", "openjpeg.wasm", "qcms_bg.wasm"].map((file) => path.join("node_modules", "pdfjs-dist", "wasm", file)),
+		]) withPayload(({ root, run }) => {
 			fs.rmSync(path.join(root, STANDALONE, asset));
 			const result = run();
 			assert.equal(result.status, 1);
-			assert.match(String(result.stderr), /prompt asset missing/);
+			assert.match(String(result.stderr), /runtime asset missing/);
+			assert.ok(String(result.stderr).includes(asset));
 		});
 	});
 });
