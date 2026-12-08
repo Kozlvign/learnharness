@@ -121,7 +121,7 @@ export function GlossaryModelRow() {
 									: null;
 								save({ model: { provider: entry.provider, id: entry.id }, thinkingLevel: level });
 							}}
-							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Keys" : "Runs background glossary extraction and selection definitions"}
+							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Providers" : "Runs background glossary extraction and selection definitions"}
 						/>
 					</MenuShell>
 				)}

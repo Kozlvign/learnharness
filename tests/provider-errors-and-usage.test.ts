@@ -24,7 +24,7 @@ describe("provider-specific refusal copy & Claude Code environment hygiene", () 
 		}
 
 		const byok = providerKeyMissing("openrouter", ["strong"]);
-		assert.match(byok.error, /Settings → Keys/);
+		assert.match(byok.error, /Settings → Providers/);
 		assert.equal(isProviderKeyRefusal(byok.error), true);
 	});
 

@@ -396,7 +396,7 @@ export function Chat({
 	// (core/view.ts projectView); sends are ONE explicit input event each
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
-	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, atlas, setAtlas, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
+	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, activeMarkdownPartId, nativeMessages, atlas, setAtlas, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialAtlas, initialError, initiallyInFlight });
 
 	const controller = useOptionalInteractionLayers();
@@ -2266,8 +2266,8 @@ export function Chat({
 											{m.parts.slice(contentFrom, segment.end).map((part, offset) => {
 												const pi = contentFrom + offset;
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
-												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
-												const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
+												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPlugin?.questionId} />;
+												const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 												const teachBoundary = teachStep === pi;
 												if (
 													part.state === "output-error" &&
@@ -2287,13 +2287,13 @@ export function Chat({
 														return (
 															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage"
 																data-text-part-key={textPartKey(m.id, part, pi)}>
-																<MessageResponse>{part.text}</MessageResponse>
+																<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
 															</div>
 														);
 													}
 													case "reasoning":
 														return (
-															<Reasoning key={pi} isStreaming={status === "streaming" && isLastPart} className="mb-2">
+															<Reasoning key={pi} isStreaming={streamingMarkdown} className="mb-2">
 																<ReasoningTrigger />
 																<ReasoningContent>{part.text ?? ""}</ReasoningContent>
 															</Reasoning>
@@ -2432,6 +2432,8 @@ export function Chat({
 		newestTurnFrom,
 		sourceTextParts,
 		status,
+		activeMarkdownPartId,
+		pendingPlugin?.questionId,
 		renderSideEntry,
 		sideEntries,
 		sideSegments,
@@ -2555,15 +2557,22 @@ export function Chat({
 						const activePlan = atlas ? activeAtlasPlan(atlas) : undefined;
 						const activeIndex = atlas && activePlan ? atlas.plans.findIndex((p) => p.id === activePlan.id) + 1 : 0;
 						return (
-							<Hint label={atlas ? "Open course Atlas" : "Open the full plan"} side="bottom">
+							<Hint label={planOpen ? (atlas ? "Close course Atlas" : "Close the plan") : (atlas ? "Open course Atlas" : "Open the full plan")} side="bottom">
 								<button
 									type="button"
 									data-testid="plan-chip"
+									aria-expanded={planOpen}
 									onClick={(e) => {
 										blurAfterPointerClick(e);
-										openPlanOverlay(null);
+										if (planOpen) setPlanOpen(false);
+										else openPlanOverlay(null);
 									}}
-									className="lh-no-drag flex max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+									className={cn(
+										"lh-no-drag flex max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors",
+										planOpen
+											? "border-border bg-accent text-foreground"
+											: "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
+									)}
 								>
 									<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
 									{atlas && activePlan ? (
@@ -2738,6 +2747,7 @@ export function Chat({
 				    height morph (typing, a question growing the band, the
 				    fold) and NEVER overlaps the composer. */}
 				<DockOverlay
+					statsPortalHostRef={sessionFindScopeRef}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
@@ -3131,7 +3141,7 @@ const NOTEBOOK_HIDES_DOCK: React.CSSProperties = { height: 0, visibility: "hidde
 
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
-	viewReader, viewTargets, unavailableOccurrence,
+	viewReader, viewTargets, unavailableOccurrence, statsPortalHostRef,
 	pending,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
@@ -3169,6 +3179,8 @@ export function DockOverlay({
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
+	/** The local session body, outside the transcript's clipping container. */
+	statsPortalHostRef?: React.RefObject<HTMLElement | null>;
 	pending: ReturnType<typeof pendingQuestionOf>;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
@@ -4032,6 +4044,7 @@ export function DockOverlay({
 					    flush to the screen bottom — static height, outside the
 					    morphing shell so it never joins a height animation. */}
 					<StatsBar
+						portalHostRef={statsPortalHostRef}
 						turns={turns}
 						contextTokens={contextTokens}
 						cliContextWindow={cliContextWindow}

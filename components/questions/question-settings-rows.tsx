@@ -122,7 +122,7 @@ export function QuestionBankModelRow() {
 									: null;
 								save({ model: { provider: entry.provider, id: entry.id }, thinkingLevel: level });
 							}}
-							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Keys" : "Runs PDF extraction, question generation, AI grading and side-chat"}
+							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Providers" : "Runs PDF extraction, question generation, AI grading and side-chat"}
 						/>
 					</MenuShell>
 				)}
