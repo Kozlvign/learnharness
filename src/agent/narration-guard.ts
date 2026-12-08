@@ -1,7 +1,9 @@
 import type { ToolCallHooks } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { CLAUDE_PROVIDER } from "../core/contracts/claude.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import { SEND_TO_USER_TOOL, sendToUserText } from "../core/native-messages.ts";
+import { TOOL_PREFIX as CLAUDE_TOOL_PREFIX } from "./claude/session.ts";
 import { rejectedSendToUserReason } from "./claude-code/rejected-output.ts";
 import { sendToUserApplies } from "./tools/send-to-user.ts";
 
@@ -10,11 +12,26 @@ export const NARRATION_GUARD_MAX_BLOCKS = 2;
 export const NARRATION_BLOCK_REASON =
 	"This response contains narration but no delivered learner-facing prose. Write the explanation or commentary the learner needs through `send_to_user`, then retry this question. Deliver learner-facing content, not internal reasoning.";
 
-export const BARE_SEND_TO_USER_BLOCK_REASON =
-	"Your `send_to_user` call used the bare tool name, so it was rejected and the learner has not seen that message. Resend it through `send_to_user` (exposed as `mcp__learnharness__send_to_user`), then retry this question.";
+/** Upstream's Claude Code option serves `send_to_user` from its
+ *  `learnharness` MCP server. Fork: the Claude connection (provider `claude`)
+ *  serves it from its `lh` server, so its reasons name that. */
+const UPSTREAM_EXPOSED_SEND_TO_USER = "mcp__learnharness__send_to_user";
 
-export const INVALID_JSON_SEND_TO_USER_BLOCK_REASON =
-	"Your `send_to_user` call had invalid JSON input, so the learner has not seen that message. Resend it through `send_to_user` (exposed as `mcp__learnharness__send_to_user`) with valid JSON input, then retry this question.";
+function exposedSendToUserName(message: AssistantMessage): string {
+	return message.provider === CLAUDE_PROVIDER ? `${CLAUDE_TOOL_PREFIX}${SEND_TO_USER_TOOL}` : UPSTREAM_EXPOSED_SEND_TO_USER;
+}
+
+export function bareSendToUserBlockReason(exposedName: string): string {
+	return `Your \`send_to_user\` call used the bare tool name, so it was rejected and the learner has not seen that message. Resend it through \`send_to_user\` (exposed as \`${exposedName}\`), then retry this question.`;
+}
+
+export function invalidJsonSendToUserBlockReason(exposedName: string): string {
+	return `Your \`send_to_user\` call had invalid JSON input, so the learner has not seen that message. Resend it through \`send_to_user\` (exposed as \`${exposedName}\`) with valid JSON input, then retry this question.`;
+}
+
+export const BARE_SEND_TO_USER_BLOCK_REASON = bareSendToUserBlockReason(UPSTREAM_EXPOSED_SEND_TO_USER);
+
+export const INVALID_JSON_SEND_TO_USER_BLOCK_REASON = invalidJsonSendToUserBlockReason(UPSTREAM_EXPOSED_SEND_TO_USER);
 
 export const SEND_TO_USER_DELIVERY_RULE =
 	"## Delivering your prose\n\n" +
@@ -50,8 +67,8 @@ export function questionLacksDeliveredProse(message: AssistantMessage, toolName:
 function rejectedOutputBlockReason(message: AssistantMessage, toolName: string, delivered: boolean): string | undefined {
 	if (delivered || !(QUESTION_TOOLS as readonly string[]).includes(toolName)) return undefined;
 	switch (rejectedSendToUserReason(message)) {
-		case "bare-name": return BARE_SEND_TO_USER_BLOCK_REASON;
-		case "invalid-json": return INVALID_JSON_SEND_TO_USER_BLOCK_REASON;
+		case "bare-name": return bareSendToUserBlockReason(exposedSendToUserName(message));
+		case "invalid-json": return invalidJsonSendToUserBlockReason(exposedSendToUserName(message));
 		default: return undefined;
 	}
 }

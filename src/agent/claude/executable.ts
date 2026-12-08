@@ -25,6 +25,15 @@ function resolveShim(shim: string): string | undefined {
 	return undefined;
 }
 
+/** `npm install -g @anthropic-ai/claude-code` on Windows, found even when the
+ * app starts with a PATH that leaves out `%APPDATA%\npm`. The prefix holds
+ * only .cmd/.ps1 shims; the binary they launch lives inside the package. */
+function npmGlobalCandidates(env: Record<string, string | undefined>, home: string): string[] {
+	const npm = path.join(env.APPDATA?.trim() || path.join(home, "AppData", "Roaming"), "npm");
+	const pkg = path.join(npm, "node_modules", "@anthropic-ai", "claude-code");
+	return [path.join(npm, "claude.exe"), path.join(pkg, "bin", "claude.exe"), path.join(pkg, "cli.js")];
+}
+
 function described(file: string): ClaudeExecutable {
 	return { path: file, script: file.toLowerCase().endsWith(".js") };
 }
@@ -41,7 +50,7 @@ export function findClaudeExecutable(
 	// GUI-launched apps often get a short PATH, so check the installer's
 	// locations before PATH.
 	const known = windows
-		? [path.join(home, ".local", "bin", name)]
+		? [path.join(home, ".local", "bin", name), ...npmGlobalCandidates(env, home)]
 		: [path.join(home, ".local", "bin", name), path.join(home, ".claude", "local", name), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
 	for (const candidate of known) if (isFile(candidate)) return described(candidate);
 	const dirs = (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":").filter(Boolean);

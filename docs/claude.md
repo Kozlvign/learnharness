@@ -40,6 +40,11 @@ LearnHarness's agent loop (pi-agent-core) asks for one model response at a time 
 - **Resume after a restart.** Sessions are persisted by Claude Code. After an app restart, a session closed for being idle, or the computer sleeping, the bridge resumes the Claude session from disk. Results of calls that were open when it paused are delivered as text.
 - **Replay when history changed.** When the transcript no longer matches any session (for example after compaction rewrote it), a fresh session starts and receives the conversation as text.
 - **Clean shutdown.** When the desktop app quits, the server interrupts open Claude Code turns before stopping. Otherwise Claude Code would retry the open tool calls on its own.
+- **Claude Code's own corrections.** The bridge reads the stream the way upstream's Claude Code option does ([claude-code.md](claude-code.md)):
+  - **Dropped streams.** When a stream drops, Claude Code closes it with a `message_stop` that lists the abandoned blocks and streams the whole message again. The bridge discards the dropped attempt, including its text, its usage and the calls it noted, and reads the retry. A new message that starts before the previous one's `message_delta` counts as such a retry too. If Claude Code then finishes without streaming the retry, the request fails with a clear error instead of an empty response.
+  - **Refusals.** A refusal fails the request with "The model refused to complete the request (category): explanation". The category and explanation come from the `stop_details` on the stream or on the assistant message, or from a `model_refusal_no_fallback` notice. A refusal is never shown as an empty finished response.
+  - **Rejected tool calls.** Claude Code rejects some calls itself and lets the model try again: a call to `send_to_user` by its bare name (the session only has `mcp__lh__send_to_user`), or a call whose input is not a JSON object. The bridge never hands these calls to the agent loop and keeps reading the retry. When the rejected call was `send_to_user`, the narration guard holds a question from the same response until the message is resent through `mcp__lh__send_to_user`.
+  - **Opening text.** Text or thinking that arrives with a block's start is kept and streamed.
 
 At most six sessions are live at once. A session waiting for the learner closes after 3 idle hours, and any other session after 10 idle minutes. A closed session is resumed later when needed.
 
@@ -50,7 +55,8 @@ At most six sessions are live at once. A session waiting for the learner closes 
 - **Executable:** found in this order:
   1. `LH_CLAUDE_CODE_PATH`, if set;
   2. the native installer's location (`~/.local/bin/claude.exe` on Windows; `~/.local/bin/claude`, `~/.claude/local/claude` or Homebrew paths elsewhere);
-  3. `PATH`, resolving npm `.cmd` shims to the real binary.
+  3. on Windows, a global npm install, even when the app starts with a `PATH` that leaves out npm's folder: `%APPDATA%\npm\claude.exe`, then inside `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code` the `bin\claude.exe` binary, then `cli.js` (run with Node). Without `APPDATA`, the folder is `~\AppData\Roaming`;
+  4. `PATH`, resolving npm `.cmd` shims to the real binary.
 
   The Agent SDK's bundled copy of Claude Code is not shipped.
 
@@ -78,6 +84,8 @@ At most six sessions are live at once. A session waiting for the learner closes 
 | `components/settings/claude-connection.tsx` | Providers row, dialog, background-use button |
 | `src/store/claude-migration.ts` | Moves saved models from the old id, called by the settings, chat and job stores |
 | `tests/claude-bridge.test.ts` | Offline tests with a scripted Claude Code |
+| `tests/claude-sdk-hardening.test.ts` | Dropped streams, refusals, rejected calls and opening text, from scripted Agent SDK messages |
+| `tests/claude-executable.test.ts` | The Windows npm search without `PATH` |
 | `tests/claude-migration.test.ts` | The move from the old id |
 
 ## Troubleshooting
