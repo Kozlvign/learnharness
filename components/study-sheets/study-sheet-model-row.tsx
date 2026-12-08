@@ -129,7 +129,7 @@ export function StudySheetModelRow() {
 									: undefined;
 								save({ model: { provider: entry.provider, id: entry.id }, ...(level ? { thinkingLevel: level } : {}), ...keepAuto });
 							}}
-							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Keys" : "Writes the study sheets of new nodes"}
+							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Providers" : "Writes the study sheets of new nodes"}
 						/>
 					</MenuShell>
 				)}
