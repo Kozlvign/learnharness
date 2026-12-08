@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Chat } from "../components/chat.tsx";
 import { readSourceText, sourceElements } from "../components/selection-text.ts";
 import type { LhMessage } from "../src/core/index.ts";
+import { forkChatBackgroundResponse } from "./helpers/fork-chat-fetch.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
 test("the real transcript repairs only the arriving Markdown part, and finishes it before the turn settles", async () => {
@@ -41,6 +42,8 @@ test("the real transcript repairs only the arriving Markdown part, and finishes 
 				if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
 				if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: true });
 				if (url === "/api/chats/one/stream") return new Response(stream);
+				const fork = forkChatBackgroundResponse(url, "one");
+				if (fork) return fork;
 				assert.fail(`Unexpected fixture request: ${url}`);
 			},
 		});

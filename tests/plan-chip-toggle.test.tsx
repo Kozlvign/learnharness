@@ -6,6 +6,7 @@ import { Chat } from "../components/chat.tsx";
 import type { PlanTree } from "../src/core/contracts.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { planBlocksFor } from "../src/core/plan-blocks.ts";
+import { forkChatBackgroundResponse } from "./helpers/fork-chat-fetch.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
 const TREE: PlanTree = {
@@ -118,6 +119,8 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 					if (url === "/api/chats/one") return Response.json({ id: "one", messages });
 					if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
 					if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+					const fork = forkChatBackgroundResponse(url, "one");
+					if (fork) return fork;
 					assert.fail(`Unexpected fixture request: ${url}`);
 				},
 			},
