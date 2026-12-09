@@ -533,7 +533,10 @@ describe("the compaction service", () => {
 		};
 		for (let cycle = 1; cycle <= 10; cycle++) {
 			const messages = [...chatStore.getChat(chat.id)!.messages];
-			if (cycle > 1) messages.push(big(`growth-${cycle}`, 8));
+			// Fork: each cycle adds ~12k tokens of new material (six 2k
+			// messages) — past the progress guard's 10k minimum — so every
+			// cycle still compacts.
+			if (cycle > 1) for (let part = 0; part < 6; part++) messages.push(big(`growth-${cycle}-${part}`, 8));
 			// Controlled provider readings trigger compaction while the visible
 			// retained tail advances slowly enough to contain older markers.
 			messages.push({ id: `usage-${cycle}`, role: "assistant", content: [{ type: "text", text: "measured response" }], stopReason: "stop", usage: { input: 150_001, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 150_002 }, timestamp: cycle } as LhMessage);
@@ -810,5 +813,62 @@ describe("learner writes while compaction runs", () => {
 		const saved = messages.find((m) => m.id === steer.id) as { details: { ui?: { inverted?: boolean } } };
 		assert.ok(activeCompactionOf(messages), "compaction landed");
 		assert.equal(saved.details.ui?.inverted, true, "the switch survived compaction");
+	});
+});
+
+// ── the progress guard (fork, owner 2026-12-09) ─────────────────────────────
+
+describe("the progress guard (the 2026-12-09 compaction loop)", () => {
+	/** Exactly 4,100 estimated tokens (16,400 chars ÷ 4). */
+	const words = (label: string) => `${label}: ${"w".repeat(16_400 - label.length - 2)}`;
+	/** The usage the record saved for the real looping turn: two requests summed. */
+	const inflated = { input: 4, output: 7_167, cacheRead: 163_232, cacheWrite: 47_811, totalTokens: 218_214, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const reply = (label: string, extra: Record<string, unknown> = {}): LhMessage => ({
+		id: newMessageId(), role: "assistant", api: "claude", provider: "claude", model: "claude-opus",
+		content: [{ type: "text", text: words(label) }], stopReason: "stop", timestamp: Date.now(), usage: inflated, ...extra,
+	}) as LhMessage;
+	/** A chat right after a legitimate compaction: a 20.5k kept tail of five
+	 * 4.1k messages behind the marker, then whatever the next turns added. */
+	function compactedChat(label: string, after: (tail: LhMessage[]) => LhMessage[]): { id: string; tail: LhMessage[] } {
+		const chat = chatStore.createChat(label);
+		const tail = ["t1", "t2", "t3", "t4", "t5"].map((t) => newUserMessage(words(t)));
+		const marker = newCompactionMarker("SUMMARY: the earlier lesson.", { firstKeptMessageId: tail[0]!.id, tokensBefore: 155_479, model: "claude:claude-opus", at: new Date().toISOString() });
+		chatStore.saveMessages(chat.id, [newUserMessage(`old: ${"o".repeat(60_000)}`), ...tail, marker as LhMessage, ...after(tail)]);
+		return { id: chat.id, tail };
+	}
+	const markers = (id: string) => chatStore.getChat(id)!.messages.filter((m) => m.role === "custom" && m.customType === "compaction").length;
+
+	for (const entrypoint of ["gate", "kick"] as const) {
+		it(`${entrypoint}: an over-reported context with one small turn since the last compaction never re-compacts`, async (t) => {
+			const info = t.mock.method(console, "info", () => {});
+			const { id } = compactedChat(`loop via ${entrypoint}`, () => [reply("a1"), newUserMessage("next")]);
+			const deps = depsOf(id, 150_000);
+			assert.ok(projectedContextTokens(chatStore.getChat(id)!.messages, deps.systemPromptTokens) > 150_000, "the threshold alone would compact");
+			const before = summarizeCalls;
+			if (entrypoint === "gate") await ensureCompacted(deps, id);
+			else { kickCompaction(() => deps, id); await awaitCompaction(id); }
+			assert.equal(summarizeCalls, before, "no summary call is spent");
+			assert.equal(markers(id), 1, "no new marker");
+			assert.ok(info.mock.calls.some((call) => String(call.arguments[0]).includes("compaction skipped — only ~4100 tokens of new material")));
+		});
+	}
+
+	it("the bridge's last-request size keeps the same chat under the threshold before the guard is needed", async () => {
+		const { id } = compactedChat("measured", () => [reply("a1", { contextTokens: 110_869 }), newUserMessage("next")]);
+		const deps = depsOf(id, 150_000);
+		assert.ok(projectedContextTokens(chatStore.getChat(id)!.messages, deps.systemPromptTokens) < 150_000);
+		const before = summarizeCalls;
+		await ensureCompacted(deps, id);
+		assert.equal(summarizeCalls, before);
+		assert.equal(markers(id), 1);
+	});
+
+	it("enough new material (≥10k tokens past the kept boundary) still compacts", async () => {
+		const { id, tail } = compactedChat("progress", () => [reply("a1"), newUserMessage(words("u1")), reply("a2"), newUserMessage(words("u2")), newUserMessage("next")]);
+		const before = summarizeCalls;
+		await ensureCompacted(depsOf(id, 150_000), id);
+		assert.equal(summarizeCalls, before + 1);
+		assert.equal(markers(id), 2);
+		assert.equal(activeCompactionOf(chatStore.getChat(id)!.messages)!.details.firstKeptMessageId, tail[4]!.id, "the cut advanced past 16.4k of new material");
 	});
 });

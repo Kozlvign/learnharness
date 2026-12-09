@@ -283,6 +283,7 @@ test("a paused question resumes and delivers the real result as text", async () 
 	assert(events("session/resume").length === 1);
 	const delivered = JSON.stringify(events("prompt")[1].prompt);
 	assert(delivered.includes("Learner answered 4.") && delivered.includes("paused"));
+	assert(delivered.includes('name=\\"mcp_lh_quiz\\"'), "the paused result names the callable tool");
 	assert.deepEqual(text(a), ["Right, 4."]);
 });
 
@@ -354,6 +355,10 @@ test("a changed history starts a fresh session with a text replay that avoids XM
 	assert(replay.includes("<earlier_conversation>") && replay.includes("we covered greetings") && replay.includes("What did we cover?"));
 	assert(replay.includes("lookup") && replay.includes("7x8"), "earlier tool call context is preserved");
 	assert(!replay.includes("<tool_call") && !replay.includes("</tool_call>") && !replay.includes("<tool_result"), "replay never primes XML tool_call/tool_result tags");
+	// Fork (2026-12-09): the replay names tools as agy can call them, so a
+	// model copying the transcript never calls a bare name it would reject.
+	assert(replay.includes("[Tool call already executed: mcp_lh_lookup (id: ") && replay.includes("[Tool result for mcp_lh_lookup (id: "), replay);
+	assert(!replay.includes("executed: lookup") && !replay.includes("Tool result for lookup"), "no bare tool names");
 });
 
 test("a replay attaches only the current images; earlier ones become a note in place", async () => {
@@ -446,7 +451,8 @@ test("the PDF reader runs on the session's Antigravity model: rendered pages rea
 	assert.equal(events("cancel").length, 1, "the rendered page ends the open turn in place");
 	assert.equal(events("result").length, 0, "the rendered page does not go back over MCP");
 	const delivered = events("prompt")[1].prompt;
-	assert(delivered.some((block: { type: string; text?: string }) => block.type === "text" && block.text?.includes('name="pdf_render"')), "delivered as the pdf_render call's result");
+	// Fork (2026-12-09): paused results name the tool as agy can call it.
+	assert(delivered.some((block: { type: string; text?: string }) => block.type === "text" && block.text?.includes('name="mcp_lh_pdf_render"')), "delivered as the pdf_render call's result");
 	assert.ok(images(delivered).some((block: { mimeType?: string }) => block.mimeType === "image/png"), "the rendered page reached the model as an image");
 	await until(() => sessions.liveSessionCount() === 0);
 });

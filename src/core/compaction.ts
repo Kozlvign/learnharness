@@ -38,7 +38,7 @@ import type { PlanTree } from "./contracts/plan.ts";
 import { derivePlanStatusesLh, derivedNodeStatus } from "./contracts/plan.ts";
 import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
-import { newMessageId } from "./native-messages.ts";
+import { newMessageId, reportedContextTokens } from "./native-messages.ts";
 import { attachmentsOf, isAttachedImage, isAttachmentName } from "./attachments.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
@@ -65,6 +65,15 @@ export const COMPACTION_RESERVE_TOKENS = 16_384;
 /** Factory default for the settings threshold (owner ruling: 150k). */
 export const DEFAULT_COMPACTION_THRESHOLD_TOKENS = 150_000;
 
+/** Fork (owner, 2026-12-09): the PROGRESS GUARD. A compaction runs only when
+ * the span it would summarize — new material since the previous kept
+ * boundary, the prior summary and UI-only markers excluded — carries at
+ * least this many estimated tokens (half the kept tail). Re-summarizing less
+ * cannot shrink the context meaningfully; it only burns a summary call. The
+ * 2026-12-09 compaction loop summarized 0.1k–4k per run, legitimate runs
+ * 12.7k–42.7k. */
+export const MIN_COMPACTION_SPAN_TOKENS = 10_000;
+
 /** Tool-result truncation when serializing the span for the summarizer
  * (pi's mirror: long job/research results don't need verbatim inclusion
  * in the SUMMARY INPUT — the kept tail carries them whole). */
@@ -86,6 +95,15 @@ export function calculateContextTokens(usage: {
 		usage.totalTokens ||
 		(usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0)
 	);
+}
+
+/** Fork: what an assistant response's context measured. A bridge-reported
+ * last-request size (`contextTokens`) wins: when one response spans several
+ * provider requests, usage sums them for accounting and would count the
+ * context twice (the 2026-12-09 Claude compaction loop). Otherwise usage. */
+export function assistantContextTokens(message: LhMessage | AgentMessage): number {
+	return reportedContextTokens(message) ??
+		calculateContextTokens(((message as AssistantMessage).usage ?? {}) as Parameters<typeof calculateContextTokens>[0]);
 }
 
 /** Pi 1.4.0's heuristic: text + thinking + toolCall name/args for
@@ -168,7 +186,7 @@ export function lastAssistantUsageIndex(
 		if ((m as { role?: string }).role !== "assistant") continue;
 		const a = m as AssistantMessage & { stopReason?: string };
 		if (a.stopReason === "aborted" || a.stopReason === "error") continue;
-		if (calculateContextTokens((a.usage ?? {}) as Parameters<typeof calculateContextTokens>[0]) === 0) continue;
+		if (assistantContextTokens(a) === 0) continue;
 		return i;
 	}
 	return null;
@@ -202,8 +220,7 @@ export function estimateContextTokens(
 		for (const m of messages) trailing += estimateMessageTokens(m, model);
 		return { tokens: trailing, usageTokens: 0, trailingTokens: trailing, lastUsageIndex: null };
 	}
-	const anchored = messages[anchor]! as AssistantMessage;
-	const usageTokens = calculateContextTokens(anchored.usage as Parameters<typeof calculateContextTokens>[0]);
+	const usageTokens = assistantContextTokens(messages[anchor]!);
 	let trailing = 0;
 	for (let i = anchor + 1; i < messages.length; i++) trailing += estimateMessageTokens(messages[i]!, model);
 	return { tokens: usageTokens + trailing, usageTokens, trailingTokens: trailing, lastUsageIndex: anchor };
@@ -267,6 +284,19 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 		cut--;
 	}
 	return cut;
+}
+
+/** Fork: the PROGRESS GUARD's measure (MIN_COMPACTION_SPAN_TOKENS) — the
+ * estimated tokens of the material a compaction would summarize. Prior
+ * summaries and UI-only markers are boundaries, not material (the same
+ * entries the cut walk skips). */
+export function compactionSpanTokens(span: readonly LhMessage[], model?: Model<Api>): number {
+	let total = 0;
+	for (const message of span) {
+		const material = cutMessage(message);
+		if (material) total += estimateMessageTokens(material, model);
+	}
+	return total;
 }
 
 // ─── the marker ──────────────────────────────────────────────────────────────

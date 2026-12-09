@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	activeCompactionOf,
+	assistantContextTokens,
 	calculateContextTokens,
+	compactionSpanTokens,
 	estimateContextTokens,
+	MIN_COMPACTION_SPAN_TOKENS,
 	estimateMessageTokens,
 	buildCompactionPrompt,
 	compactionCutIndex,
@@ -118,6 +121,47 @@ describe("estimateContextTokens (usage-anchored, pi's law)", () => {
 		const est = estimateContextTokens(msgs);
 		assert.equal(est.lastUsageIndex, null);
 		assert.equal(est.tokens, estimateTokens(msgs));
+	});
+
+	// Fork (2026-12-09 compaction loop): one Claude response spanned two API
+	// requests; usage summed them (218,214) while the context held 110,869.
+	it("a bridge-reported last-request size (contextTokens) anchors instead of the summed usage", () => {
+		const msgs = [{ ...usageAssistant("a1", 218_214), contextTokens: 110_869 }, newUserMessage("y".repeat(4_000))] as LhMessage[];
+		const est = estimateContextTokens(msgs);
+		assert.equal(est.usageTokens, 110_869);
+		assert.equal(est.tokens, 111_869);
+		assert.equal(assistantContextTokens(msgs[0]!), 110_869);
+	});
+
+	it("an invalid contextTokens falls back to the response's usage", () => {
+		for (const contextTokens of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "110869", null]) {
+			const msgs = [{ ...usageAssistant("a1", 30_000), contextTokens }] as unknown as LhMessage[];
+			assert.equal(estimateContextTokens(msgs).usageTokens, 30_000, String(contextTokens));
+		}
+	});
+
+	it("a response whose only measure is contextTokens still anchors (usage all zero)", () => {
+		const zero = { ...usageAssistant("a1", 0), stopReason: "toolUse", contextTokens: 40_000 };
+		const est = estimateContextTokens([zero] as LhMessage[]);
+		assert.equal(est.lastUsageIndex, 0);
+		assert.equal(est.usageTokens, 40_000);
+	});
+
+	it("contextTokens is app-only metadata: the wire never carries it", () => {
+		const stored = { ...usageAssistant("a1", 218_214), contextTokens: 110_869 } as LhMessage;
+		const [wire] = toLlmMessages([stored] as never);
+		assert.ok(!("contextTokens" in wire!));
+		assert.equal((stored as { contextTokens?: number }).contextTokens, 110_869, "the stored measure is untouched");
+	});
+});
+
+describe("compactionSpanTokens (the progress guard's measure)", () => {
+	it("counts model-visible material; prior summaries and UI-only markers are not material", () => {
+		const material = [newUserMessage("x".repeat(40_000)), assistantText("a1", "y".repeat(4_000))];
+		const summary = newCompactionMarker("s".repeat(80_000), { firstKeptMessageId: "a1", tokensBefore: 1, at: "2026-12-09T00:00:00.000Z" });
+		const planBlock = { id: "p1", role: "custom", customType: "plan-block", content: "z".repeat(40_000), display: true, timestamp: 1 } as LhMessage;
+		assert.equal(compactionSpanTokens([...material, summary as LhMessage, planBlock]), 11_000);
+		assert.ok(MIN_COMPACTION_SPAN_TOKENS === 10_000);
 	});
 });
 

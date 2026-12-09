@@ -4,7 +4,7 @@ Click the context/cost row beneath the composer to open **Session stats**. The c
 
 ## Conversation meter
 
-The numerator is the latest qualifying completed conversation response's native Pi **input + output + cache read + cache write** tokens. Reasoning is already included in output. Partial updates, errors, aborts, invalid counts, and all-zero usage do not replace the last measurement. Summarizer usage never supplies this meter.
+The numerator is the latest qualifying completed conversation response's native Pi **input + output + cache read + cache write** tokens. Reasoning is already included in output. When a response carries `contextTokens` (the fork's [Claude connection](claude.md) sets it when one response spans several API requests), that last-request size is the numerator instead of the summed usage. Partial updates, errors, aborts, invalid counts, and all-zero usage do not replace the last measurement. Summarizer usage never supplies this meter.
 
 The denominator follows the selected model's catalog limit. Custom models use their pinned/reported/fallback budget. Claude Code instead uses a valid CLI-reported effective budget for this session's matching model, which may be lower because of CLI auto-compaction. Missing limits remain unknown, not invented.
 
@@ -54,7 +54,9 @@ Saved input counts are Pi-normalized **fresh input**, disjoint from cache bucket
 
 ## Compaction and maintainer references
 
-Compaction summarizes older context for future requests; original messages remain stored. The next-request estimate is separate from the displayed last-call measurement: it anchors on reported usage, estimates later messages, and falls back to active-transcript/system-prompt heuristics. The trigger is the smaller of the configured threshold and catalog window minus reserve. Unknown catalog windows use the configured threshold alone; CLI display metadata does not change that trigger.
+Compaction summarizes older context for future requests; original messages remain stored. The next-request estimate is separate from the displayed last-call measurement: it anchors on reported usage, estimates later messages, and falls back to active-transcript/system-prompt heuristics. The trigger is the smaller of the configured threshold and catalog window minus reserve. Unknown catalog windows use the configured threshold alone; CLI display metadata does not change that trigger. The usage anchor prefers a response's `contextTokens` over its summed usage, as the meter does.
+
+**Progress guard (fork).** A compaction also needs at least 10,000 estimated tokens of new material to summarize: the messages between the previous kept boundary and the new cut, without the prior summary or UI-only markers (`MIN_COMPACTION_SPAN_TOKENS`). Below that, it is skipped and logged without a summary call, and the next turn checks again. Summarizing less cannot shrink the context. Before this guard, an over-reported context made the Claude connection compact after every turn, spending about 11k output tokens to summarize as little as 128 tokens.
 
 [`src/core/compaction.ts`](../src/core/compaction.ts) ports cutoff selection and default sizing heuristics from **@earendil-works/pi-coding-agent 1.4.0**, without a coding-agent dependency. It walks backward to an approximate **20,000-token retained tail**, selecting a valid user/assistant boundary and preserving preceding calls when trailing results require them. Text/thinking/tool names/arguments use characters ÷ 4; images get a fixed 1,200-token allowance. Whole messages can overshoot; this is not an exact size guarantee, and encrypted signatures are not measured or stripped.
 

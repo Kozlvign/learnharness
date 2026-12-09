@@ -20,6 +20,10 @@
  *   - OVERFLOW RECOVERY — a run that dies on context length needs no
  *     special path: the next turn's gate compacts and the fresh run
  *     starts small.
+ *   - PROGRESS GUARD (fork, 2026-12-09) — every path above skips a
+ *     compaction whose span holds less than MIN_COMPACTION_SPAN_TOKENS of
+ *     new material: no summary call can shrink the context then, so a
+ *     wrong context reading can never become a compaction per turn.
  *
  * The summary is written by the session's OWN conversation model (owner
  * ruling) via the zero-tool one-shot sub-agent seam; its usage lands in
@@ -33,9 +37,11 @@ import {
 	activeCompactionOf,
 	buildCompactionPrompt,
 	compactionCutIndex,
+	compactionSpanTokens,
 	COMPACTION_RESERVE_TOKENS,
 	estimateContextTokens,
 	estimateTokens,
+	MIN_COMPACTION_SPAN_TOKENS,
 	newCompactionMarker,
 	planTreeToText,
 	serializeForSummary,
@@ -224,6 +230,19 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		priorSummary = previous.content;
 	}
 	const span = messages.slice(spanStart, cut);
+	// PROGRESS GUARD (fork, owner 2026-12-09): too little new material to
+	// summarize means the cut barely advances — a summary call that cannot
+	// shrink the context. Skipping costs nothing; the next settle or gate
+	// re-checks once more material accumulates. This is what turns any
+	// over-reported context (the 2026-12-09 Claude loop) into a no-op
+	// instead of a compaction after every turn.
+	const spanTokens = compactionSpanTokens(span, model);
+	if (spanTokens < MIN_COMPACTION_SPAN_TOKENS) {
+		console.info(
+			`[chat ${chatId}] compaction skipped — only ~${spanTokens} tokens of new material to summarize (minimum ${MIN_COMPACTION_SPAN_TOKENS}; context estimate ${tokensBefore}, threshold ${deps.thresholdTokens})`,
+		);
+		return;
+	}
 	// The separately supplied prior summary replaces all summary markers
 	// in this span. Without a resolved prior boundary, retain the existing
 	// legacy fallback rather than silently discarding summary-only context.

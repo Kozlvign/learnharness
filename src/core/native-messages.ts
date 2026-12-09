@@ -131,11 +131,25 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
 	/** CLI-reported effective context budget, not a catalog model maximum.
 	 * App-only metadata: never transmitted as provider/model message content. */
 	cliContextWindow?: number;
+	/** Fork: the context size of the response's LAST model request (input +
+	 * cache read + cache write + output). A bridge whose single response can
+	 * span several requests (Claude Code retrying a call it rejected) sums
+	 * `usage` for accounting; this field is what the model's context actually
+	 * held. App-only metadata: never transmitted as provider/model message content. */
+	contextTokens?: number;
 	/** Host-owned occurrence annotations, never model input. */
 	lhQuestions?: PluginQuestionOccurrenceMap;
 	/** Exact binding for genuine plugin-question results (details stays public envelope). */
 	lhQuestionOccurrence?: PluginQuestionOccurrence;
 };
+
+/** Fork: the bridge-reported context size of an assistant response's last
+ * request (`contextTokens`), or undefined when absent or invalid — callers
+ * then fall back to the response's usage. */
+export function reportedContextTokens(message: unknown): number | undefined {
+	const tokens = (message as { contextTokens?: unknown } | null)?.contextTokens;
+	return typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
 
 /** Latest response only: never borrow an older process/model's window when
  * a fresh response has no metadata. Compaction invalidates the old report. */
@@ -918,7 +932,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			continue;
 		}
 		// Strip app-only id/CLI context metadata: the wire carries the native shape only.
-		const { id: _id, cliContextWindow: _cliContextWindow, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, ...native } = m as LhMessage;
+		const { id: _id, cliContextWindow: _cliContextWindow, contextTokens: _contextTokens, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, ...native } = m as LhMessage;
 		// Learner citations are links in the record; the wire carries them
 		// expanded (core/citations.ts) — the one model-facing rewrite.
 		out.push(role === "user" ? expandUserCitations(native as UserMessage) : (native as Message));

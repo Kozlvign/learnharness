@@ -91,8 +91,11 @@ const REPLAY_HEADER = "This session continues an earlier conversation that could
 export const EARLIER_IMAGE_TEXT = "(earlier image omitted)";
 
 /** The whole history as one user turn, ending with the messages that need a
- * reply. Only those messages keep their images. */
-export function replayBlocks(history: readonly ConversationMessage[], latest: readonly ConversationMessage[]): ContentBlock[] {
+ * reply. Only those messages keep their images. Tool names carry the
+ * bridge's `toolPrefix`, the exact names the session can call: a bare name
+ * is copied by the model, rejected by the session ("No such tool"), and
+ * retried — a wasted request (the 2026-12-09 compaction loop). */
+export function replayBlocks(history: readonly ConversationMessage[], latest: readonly ConversationMessage[], toolPrefix: string): ContentBlock[] {
 	const out: ContentBlock[] = [];
 	const text = (value: string) => {
 		const last = out.at(-1);
@@ -115,11 +118,11 @@ export function replayBlocks(history: readonly ConversationMessage[], latest: re
 			text("<assistant>\n");
 			for (const block of message.content) {
 				if (block.type === "text") text(block.text + "\n");
-				else if (block.type === "toolCall") text(`[Tool call already executed: ${block.name} (id: ${block.id}) — arguments: ${JSON.stringify(block.arguments)}]\n`);
+				else if (block.type === "toolCall") text(`[Tool call already executed: ${toolPrefix}${block.name} (id: ${block.id}) — arguments: ${JSON.stringify(block.arguments)}]\n`);
 			}
 			text("</assistant>\n");
 		} else {
-			text(`[Tool result for ${message.toolName} (id: ${message.toolCallId})${message.isError ? ", error" : ""}]\n`);
+			text(`[Tool result for ${toolPrefix}${message.toolName} (id: ${message.toolCallId})${message.isError ? ", error" : ""}]\n`);
 			content(message.content, images);
 			text("\n[/Tool result]\n");
 		}
@@ -140,11 +143,12 @@ export function replayBlocks(history: readonly ConversationMessage[], latest: re
 }
 
 /** Results for calls that were pending when a session was paused, delivered
- * as text after resuming it. */
-export function pausedResultsBlocks(results: readonly ToolResultMessage[], users: readonly UserMessage[]): ContentBlock[] {
+ * as text after resuming it. Names carry the bridge's `toolPrefix`, as in
+ * the replay. */
+export function pausedResultsBlocks(results: readonly ToolResultMessage[], users: readonly UserMessage[], toolPrefix: string): ContentBlock[] {
 	const out: ContentBlock[] = [{ type: "text", text: "Your earlier tool calls were paused before their results arrived, so they show as interrupted above. These are their real results; continue from here. Never write tool calls as text: call tools normally.\n" }];
 	for (const result of results) {
-		out.push({ type: "text", text: `<tool_result id="${result.toolCallId}" name="${result.toolName}"${result.isError ? ' error="true"' : ""}>\n` });
+		out.push({ type: "text", text: `<tool_result id="${result.toolCallId}" name="${toolPrefix}${result.toolName}"${result.isError ? ' error="true"' : ""}>\n` });
 		out.push(...blocks(result.content));
 		out.push({ type: "text", text: "\n</tool_result>" });
 	}

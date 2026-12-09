@@ -9,6 +9,7 @@ import {
 	replayBlocks as claudeReplay, requestShape, stableFingerprints, toMcp, toolResultContent, userBlocks as claudeUserBlocks,
 	type ConversationMessage, type McpContent,
 } from "../claude/transcript.ts";
+import { TOOL_PREFIX } from "./session.ts";
 
 export { conversation, deltaAfterKnown, fingerprint, requestShape, stableFingerprints, toolResultContent, type ConversationMessage };
 /** An ACP content block, which is also an MCP tool-result block. */
@@ -17,14 +18,15 @@ export type AcpContent = McpContent;
 export function userBlocks(message: UserMessage): AcpContent[] { return claudeUserBlocks(message).map(toMcp); }
 export function attachedUserContent(messages: readonly UserMessage[]): AcpContent[] { return claudeAttached(messages); }
 
-/** The whole history as one prompt, ending with the messages that need a reply. */
+/** The whole history as one prompt, ending with the messages that need a
+ * reply. Tool names are the ones agy can call (`mcp_lh_…`). */
 export function replayBlocks(history: readonly ConversationMessage[], latest: readonly ConversationMessage[]): AcpContent[] {
-	return merge(claudeReplay(history, latest).map(toMcp));
+	return merge(claudeReplay(history, latest, TOOL_PREFIX).map(toMcp));
 }
 
 /** Results of calls that were open when a session stopped, as text. */
 export function pausedResultsBlocks(results: readonly ToolResultMessage[], users: readonly UserMessage[]): AcpContent[] {
-	return merge(claudePaused(results, users).map(toMcp));
+	return merge(claudePaused(results, users, TOOL_PREFIX).map(toMcp));
 }
 
 /** Adjacent text blocks joined, so agy receives one text part per run of text. */
