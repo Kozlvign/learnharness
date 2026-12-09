@@ -1,10 +1,12 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { LhMessage } from "./native-messages.ts";
+import { reportedContextTokens, type LhMessage } from "./native-messages.ts";
 
 /** Latest completed conversation measurement, never a request-size estimate.
  * Ordered compaction markers invalidate every earlier reading. Live callers
  * must exclude assistant slots that have not received message_end.
  * Reasoning is already inside output; totalTokens is deliberately not used.
+ * Fork: a bridge-reported last-request size (`contextTokens`) wins over the
+ * response's usage, which can sum several provider requests.
  */
 export function measuredContextTokens(
 	messages: readonly LhMessage[],
@@ -16,6 +18,8 @@ export function measuredContextTokens(
 		if (message.role !== "assistant" || incompleteIds.has(message.id)) continue;
 		const assistant = message as AssistantMessage;
 		if (!["stop", "length", "toolUse"].includes(assistant.stopReason)) continue;
+		const reported = reportedContextTokens(assistant);
+		if (reported !== undefined) return reported;
 		const usage = assistant.usage;
 		if (!usage) continue;
 		const buckets = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];

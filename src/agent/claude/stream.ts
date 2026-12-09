@@ -10,7 +10,7 @@ import type { Api, AssistantMessage, AssistantMessageEvent, Model, SimpleStreamO
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { EffortLevel, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CLAUDE_LABEL } from "../../core/contracts/claude.ts";
-import { SEND_TO_USER_TOOL } from "../../core/native-messages.ts";
+import { SEND_TO_USER_TOOL, type LhMessage } from "../../core/native-messages.ts";
 import { markRejectedSendToUser, type SendToUserRejection } from "../claude-code/rejected-output.ts";
 import { markUnadmittedUsage, type NoDispatchKind, type SubscriptionDispatchLifecycle } from "../subscription-request-cycle.ts";
 import { claudeModelValue } from "./catalog.ts";
@@ -177,7 +177,7 @@ async function prepare(messages: ConversationMessage[], fingerprints: string[], 
 		if (clean && covered && (results.length > 0 || users.length > 0)) {
 			const session = await openSession({ ...config, resume: record.sessionId });
 			session.busy = true;
-			const content: ContentBlock[] = results.length ? pausedResultsBlocks(results, users) : users.flatMap(userBlocks);
+			const content: ContentBlock[] = results.length ? pausedResultsBlocks(results, users, TOOL_PREFIX) : users.flatMap(userBlocks);
 			return { session, deliver: () => session.send(content) };
 		}
 	}
@@ -185,7 +185,7 @@ async function prepare(messages: ConversationMessage[], fingerprints: string[], 
 	session.busy = true;
 	let lastAssistant = -1;
 	messages.forEach((message, index) => { if (message.role === "assistant") lastAssistant = index; });
-	const content = replayBlocks(messages.slice(0, lastAssistant + 1), messages.slice(lastAssistant + 1));
+	const content = replayBlocks(messages.slice(0, lastAssistant + 1), messages.slice(lastAssistant + 1), TOOL_PREFIX);
 	return { session, deliver: () => session.send(content) };
 }
 
@@ -210,7 +210,7 @@ async function continueLive(session: LiveSession, delta: ConversationMessage[], 
 		const next = await openSession({ ...config, resume: session.sessionId });
 		next.known = known;
 		next.busy = true;
-		const content: ContentBlock[] = results.length ? pausedResultsBlocks(results, users) : users.flatMap(userBlocks);
+		const content: ContentBlock[] = results.length ? pausedResultsBlocks(results, users, TOOL_PREFIX) : users.flatMap(userBlocks);
 		return { session: next, deliver: () => next.send(content) };
 	}
 	session.busy = true;
@@ -262,7 +262,17 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 	let lastError: string | undefined;
 	const usage = message.usage;
 	const usageBase = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0 };
-	const settleUsage = () => { usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite; };
+	/** The current API request alone. One response can span several requests
+	 * (Claude Code answers a call it rejected and the model retries): `usage`
+	 * sums them for accounting, while `contextTokens` carries only the last
+	 * one — the context the model actually held, which compaction and the
+	 * context meter read (docs/compaction-accounting.md). */
+	const request = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	const measured = message as AssistantMessage & Pick<LhMessage, "contextTokens">;
+	const settleUsage = () => {
+		usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+		measured.contextTokens = request.input + request.output + request.cacheRead + request.cacheWrite;
+	};
 	/** This response's learner-facing output that Claude Code rejected itself
 	 * (a bare `send_to_user`, or one with invalid input); the narration guard
 	 * holds a question from the same response until it is resent. */
@@ -272,7 +282,10 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 	let refused = false;
 	/** Where the current API message began, so an attempt Claude Code abandons
 	 * (and retries whole) can be rolled back. */
-	let attempt: { content: number; usage: Usage; stopReason: string | null; rejectedSendToUser: SendToUserRejection | undefined; calls: string[] } | undefined;
+	let attempt: {
+		content: number; usage: Usage; request: typeof request; contextTokens: number | undefined;
+		stopReason: string | null; rejectedSendToUser: SendToUserRejection | undefined; calls: string[];
+	} | undefined;
 	/** A message_start was seen and its message_delta was not. */
 	let streaming = false;
 	/** The last attempt was rolled back and its retry has not started yet. */
@@ -284,6 +297,9 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 		blocks = new Map();
 		json.clear();
 		restoreUsage(usage, attempt.usage);
+		Object.assign(request, attempt.request);
+		if (attempt.contextTokens === undefined) delete measured.contextTokens;
+		else measured.contextTokens = attempt.contextTokens;
 		stopReason = attempt.stopReason;
 		rejectedSendToUser = attempt.rejectedSendToUser;
 		refusal = undefined;
@@ -301,7 +317,10 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				// dropped that attempt and is retrying it.
 				if (streaming) rollback();
 				start();
-				attempt = { content: message.content.length, usage: snapshotUsage(usage), stopReason, rejectedSendToUser, calls: [] };
+				attempt = {
+					content: message.content.length, usage: snapshotUsage(usage), request: { ...request }, contextTokens: measured.contextTokens,
+					stopReason, rejectedSendToUser, calls: [],
+				};
 				streaming = true;
 				abandoned = false;
 				refusal = undefined;
@@ -314,6 +333,10 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				usage.input = usageBase.input + Number(u.input_tokens ?? 0);
 				usage.cacheRead = usageBase.cacheRead + Number(u.cache_read_input_tokens ?? 0);
 				usage.cacheWrite = usageBase.cacheWrite + Number(u.cache_creation_input_tokens ?? 0);
+				request.input = Number(u.input_tokens ?? 0);
+				request.cacheRead = Number(u.cache_read_input_tokens ?? 0);
+				request.cacheWrite = Number(u.cache_creation_input_tokens ?? 0);
+				request.output = 0;
 				const creation = u.cache_creation as Record<string, number> | undefined;
 				if (creation && typeof creation.ephemeral_1h_input_tokens === "number") usage.cacheWrite1h = (usage.cacheWrite1h ?? 0) + creation.ephemeral_1h_input_tokens;
 				settleUsage();
@@ -396,7 +419,7 @@ async function consume(session: LiveSession, message: AssistantMessage, output: 
 				const details = stopDetails(delta.stop_details);
 				if (details) refusal = { ...refusal, ...details };
 				const u = event.usage as unknown as Record<string, number | Record<string, number> | undefined>;
-				if (typeof u.output_tokens === "number") usage.output = usageBase.output + u.output_tokens;
+				if (typeof u.output_tokens === "number") { usage.output = usageBase.output + u.output_tokens; request.output = u.output_tokens; }
 				const outputDetails = u.output_tokens_details as Record<string, number> | undefined;
 				if (typeof outputDetails?.thinking_tokens === "number") usage.reasoning = (usage.reasoning ?? 0) + outputDetails.thinking_tokens;
 				settleUsage();

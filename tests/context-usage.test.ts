@@ -52,3 +52,18 @@ test("live terminal-looking message_update is not completion; each message_end u
 	model.setMessages([assistant("old"), marker()]);
 	assert.equal(model.getState().contextTokens, null);
 });
+
+test("fork: a bridge-reported last-request size (contextTokens) is the reading, not the summed usage", () => {
+	// The 2026-12-09 Claude loop: one response spanned two requests, so usage
+	// summed 83,000 here while the context held only the last request.
+	const twoRequests = { ...assistant("claude"), contextTokens: 41_000 } as LhMessage;
+	assert.equal(measuredContextTokens([twoRequests]), 41_000);
+	assert.equal(measuredContextTokens([twoRequests, marker()]), null, "a compaction still invalidates it");
+	for (const stop of ["error", "aborted"] as const) {
+		assert.equal(measuredContextTokens([twoRequests, { ...assistant("bad", stop), contextTokens: 9 } as LhMessage]), 41_000);
+	}
+	for (const invalid of [0, -1, 2.5, Number.NaN]) {
+		assert.equal(measuredContextTokens([{ ...assistant("odd"), contextTokens: invalid } as LhMessage]), 83_000, String(invalid));
+	}
+	assert.equal(measuredContextTokens([{ ...assistant("partial"), contextTokens: 5 } as LhMessage], new Set(["partial"])), null);
+});

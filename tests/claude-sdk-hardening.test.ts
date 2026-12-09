@@ -139,6 +139,7 @@ for (const [label, marker] of [
 		assert.deepEqual(message.content.map((block) => block.type === "text" ? block.text : block.type === "toolCall" ? block.id : block.type), ["A whole explanation.", "toolu_retried"]);
 		assert.equal(message.usage.input, 5, "the dropped attempt's input is not counted twice");
 		assert.equal(message.usage.output, 7);
+		assert.equal((message as { contextTokens?: number }).contextTokens, 12, "the context measure is the retry's request alone");
 		assert.equal(noted.length, 1);
 		assert.deepEqual([...noted[0]!.awaiting], ["toolu_retried"], "the dropped call is no longer awaited");
 	});
@@ -154,6 +155,7 @@ test("a success result after an abandoned attempt, with no streamed retry, is a 
 	assert.equal(message.stopReason, "error");
 	assert.match(message.errorMessage ?? "", /Claude Code finished without streaming its response/);
 	assert.deepEqual(message.content, []);
+	assert.ok(!("contextTokens" in message), "a rolled-back first attempt leaves no context measure behind");
 });
 
 test("an ordinary end of turn is unaffected by the rollback bookkeeping", async () => {
@@ -202,6 +204,31 @@ test("a bare send_to_user beside a question marks the response; the guard names 
 test("upstream's guard reasons keep naming its own MCP server", async () => {
 	assert.ok(BARE_SEND_TO_USER_BLOCK_REASON.includes("`mcp__learnharness__send_to_user`"));
 	assert.ok(INVALID_JSON_SEND_TO_USER_BLOCK_REASON.includes("`mcp__learnharness__send_to_user`"));
+});
+
+test("a response spanning two requests sums usage for accounting, but its context measure is the last request alone (2026-12-09 compaction loop)", async () => {
+	// The real 2026-12-09 turn: after a compaction replay, the model called
+	// tools by bare names, Claude Code rejected them, and the retry used the
+	// mcp__lh__ names — two API requests inside one response.
+	const request = (usage: Record<string, number>) => ev({ type: "message_start", message: { id: `msg_${++counter}`, model: "claude-fake", usage } });
+	const stop = (output: number) => [ev({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: output } }), ev({ type: "message_stop" })];
+	const { message } = await run([
+		request({ input_tokens: 2, cache_read_input_tokens: 59_805, cache_creation_input_tokens: 43_622 }),
+		...tool(0, "toolu_bare_verdict", "record_check_verdict", "{}"),
+		...tool(1, "toolu_bare_quiz", "quiz", quizInput),
+		...stop(3_916),
+		request({ input_tokens: 2, cache_read_input_tokens: 103_427, cache_creation_input_tokens: 4_189 }),
+		...tool(0, "toolu_quiz", "mcp__lh__quiz", quizInput),
+		...stop(3_251),
+	]);
+	assert.equal(message.stopReason, "toolUse");
+	assert.deepEqual(calls(message).map((call) => call.id), ["toolu_quiz"], "the rejected bare-name calls never reach the agent loop");
+	assert.deepEqual(
+		{ input: message.usage.input, output: message.usage.output, cacheRead: message.usage.cacheRead, cacheWrite: message.usage.cacheWrite },
+		{ input: 4, output: 7_167, cacheRead: 163_232, cacheWrite: 47_811 },
+		"accounting keeps both requests (the numbers the 2026-12-09 record saved)",
+	);
+	assert.equal((message as { contextTokens?: number }).contextTokens, 2 + 103_427 + 4_189 + 3_251, "the model's context held only the last request");
 });
 
 test("calls whose input Claude Code cannot parse are dropped, not awaited, and the stream reads the retry (#1129)", async () => {

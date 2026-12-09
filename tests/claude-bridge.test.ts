@@ -194,6 +194,7 @@ test("a paused question resumes and delivers the real result as text", async () 
 	assert(fake.launches[1]!.resume);
 	const delivered = JSON.stringify(fake.inputs[1]);
 	assert(delivered.includes("Learner answered 4.") && delivered.includes("paused"));
+	assert(delivered.includes('name=\\"mcp__lh__quiz\\"'), "the paused result names the callable tool");
 });
 
 test("a changed history starts a fresh session with a text replay that avoids XML tool_call tags", async () => {
@@ -209,6 +210,11 @@ test("a changed history starts a fresh session with a text replay that avoids XM
 	assert(replay.includes("<earlier_conversation>") && replay.includes("we covered greetings") && replay.includes("What did we cover?"));
 	assert(replay.includes("lookup") && replay.includes("7x8"));
 	assert(!replay.includes("<tool_call") && !replay.includes("</tool_call>") && !replay.includes("<tool_result"));
+	// Fork (2026-12-09 compaction loop): the replay names tools as the
+	// session can call them. Bare names were copied by the model, rejected
+	// by Claude Code ("No such tool available") and retried — a wasted request.
+	assert(replay.includes("[Tool call already executed: mcp__lh__lookup (id: ") && replay.includes("[Tool result for mcp__lh__lookup (id: "), replay);
+	assert(!replay.includes("executed: lookup") && !replay.includes("Tool result for lookup"), "no bare tool names");
 });
 
 test("a replay keeps only the current images; earlier ones become a note in place", async () => {
